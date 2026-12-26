@@ -882,6 +882,18 @@ export const SCENARIOS = {
     },
   },
 
+  /** Acknowledges each turn with a distinct native id and waits for the test to finish it. */
+  'unique-turn': {
+    async onTurnStart(_params, ctx) {
+      const turnId = `unique-turn-${ctx.currentId}`;
+      ctx.reply(ctx.currentId, { turn: { id: turnId, status: 'inProgress' } });
+      ctx.notify({
+        method: 'turn/started',
+        params: { threadId: THREAD_ID, turn: { id: turnId, status: 'inProgress' } },
+      });
+    },
+  },
+
   /**
    * turn/start receives nothing at all — no ack, no notification. This is the
    * "written but identity unknown" fixture for stop semantics.
@@ -985,10 +997,190 @@ export const SCENARIOS = {
     },
   },
 
+  /** A compact item first announced without a turn id fails once its native turn binds. */
+  'compact-null-turn-fails': {
+    async onCompactStart(_params, ctx) {
+      ctx.reply(ctx.currentId, {});
+      const turnId = `compact-null-failed-${ctx.currentId}`;
+      ctx.notify({ method: 'item/started', params: { threadId: THREAD_ID, turnId: null,
+        item: { id: 'compact-null-failed-item', itemType: 'contextCompaction' } } });
+      ctx.notify({ method: 'turn/started', params: { threadId: THREAD_ID,
+        turn: { id: turnId, status: 'inProgress' } } });
+      ctx.notify({ method: 'turn/completed', params: { threadId: THREAD_ID,
+        turn: { id: turnId, status: 'failed', error: { message: 'compact failed' } } } });
+    },
+  },
+
   /** Native catalog/history responses used by read-only integration tests. */
   'native-read-only': {
     async onThreadStart(_params, ctx) {
       ctx.reply(ctx.currentId, makeThreadStartResponse());
+    },
+  },
+
+  /** Large native history fixture whose pages honor the requested limit and cursor. */
+  'large-history': {
+    async onThreadStart(params, ctx) {
+      ctx.reply(ctx.currentId, makeThreadStartResponse(params));
+    },
+    async onThreadRead(params, ctx) {
+      ctx.reply(ctx.currentId, {
+        thread: { ...makeThreadStartResponse(params).thread, id: params.threadId || THREAD_ID, turns: [] },
+      });
+    },
+    async onTurnsList(params, ctx) {
+      const limit = Math.max(1, Math.min(30, Number(params.limit) || 30));
+      const offset = params.cursor == null ? 0 : Number(params.cursor);
+      const end = Math.min(30, offset + limit);
+      const data = [];
+      for (let position = offset; position < end; position += 1) {
+        const index = 29 - position;
+        data.push({
+          id: `large-turn-${index}`,
+          status: 'completed',
+          items: [{
+            id: `large-message-${index}`,
+            type: 'agentMessage',
+            text: `${String(index).padStart(2, '0')}${'x'.repeat(144 * 1024 - 2)}`,
+          }],
+        });
+      }
+      ctx.reply(ctx.currentId, { data, nextCursor: end < 30 ? String(end) : null });
+    },
+  },
+
+  /** A single native turn that cannot be made small enough to fit one output line. */
+  'huge-single-history': {
+    async onThreadStart(params, ctx) {
+      ctx.reply(ctx.currentId, makeThreadStartResponse(params));
+    },
+    async onThreadRead(params, ctx) {
+      ctx.reply(ctx.currentId, {
+        thread: { ...makeThreadStartResponse(params).thread, id: params.threadId || THREAD_ID, turns: [] },
+      });
+    },
+    async onTurnsList(_params, ctx) {
+      ctx.reply(ctx.currentId, {
+        data: [{
+          id: 'huge-turn',
+          status: 'completed',
+          items: [{ id: 'huge-message', type: 'agentMessage', text: 'h'.repeat(9 * 1024 * 1024) }],
+        }],
+        nextCursor: null,
+      });
+    },
+  },
+
+  /** Creates stdout backlog, then asks for approval before finishing the turn. */
+  'stalled-approval': {
+    async onTurnStart(_params, ctx) {
+      const turnId = `stalled-approval-${ctx.currentId}`;
+      ctx.reply(ctx.currentId, { turn: { id: turnId, status: 'inProgress' } });
+      ctx.notify({ method: 'turn/started', params: { threadId: THREAD_ID, turn: { id: turnId, status: 'inProgress' } } });
+      ctx.notify({ method: 'item/completed', params: { threadId: THREAD_ID, turnId,
+        item: { id: 'backlog-filler', type: 'agentMessage', text: 'f'.repeat(256 * 1024) } } });
+      const requestId = ctx.nextServerId();
+      ctx.serverRequest(requestId, 'item/commandExecution/requestApproval', {
+        threadId: THREAD_ID,
+        turnId,
+        itemId: 'approval-item',
+        command: 'echo ok',
+        reason: 'needs approval',
+      });
+      const response = await ctx.waitServerResponse(requestId);
+      ctx.notify({ method: 'serverRequest/resolved', params: { requestId } });
+      ctx.notify({ method: 'item/completed', params: { threadId: THREAD_ID, turnId,
+        item: { id: 'final-answer', type: 'agentMessage', text: `decision:${response?.decision ?? 'none'}` } } });
+      ctx.notify(turnCompleted(turnId));
+    },
+  },
+
+  /** Produces a single answer larger than one daemon NDJSON line may contain. */
+  'oversized-answer': {
+    async onTurnStart(_params, ctx) {
+      const turnId = `oversized-answer-${ctx.currentId}`;
+      ctx.reply(ctx.currentId, { turn: { id: turnId, status: 'inProgress' } });
+      ctx.notify({ method: 'turn/started', params: { threadId: THREAD_ID, turn: { id: turnId, status: 'inProgress' } } });
+      ctx.notify({ method: 'item/completed', params: { threadId: THREAD_ID, turnId,
+        item: { id: 'oversized-final', type: 'agentMessage', text: 'z'.repeat(9 * 1024 * 1024) } } });
+      ctx.notify(turnCompleted(turnId));
+    },
+  },
+
+  /** Deterministic streaming burst used by output-size regression tests and benchmarks. */
+  'delta-burst': {
+    async onTurnStart(params, ctx) {
+      const mode = params.input?.[0]?.text || 'agent-200';
+      const turnId = `delta-burst-${ctx.currentId}-${mode}`;
+      const identity = { threadId: THREAD_ID, turnId };
+      ctx.reply(ctx.currentId, { turn: { id: turnId, status: 'inProgress' } });
+      ctx.notify({ method: 'turn/started', params: { threadId: THREAD_ID, turn: { id: turnId, status: 'inProgress' } } });
+      if (mode === 'reasoning-200' || mode === 'reasoning-alternating-200') {
+        const itemId = `burst-${mode}`;
+        ctx.notify({ method: 'item/started', params: { ...identity,
+          item: { id: itemId, type: 'reasoning', summary: [], content: [] } } });
+        for (let index = 0; index < 200; index += 1) {
+          if (mode === 'reasoning-alternating-200') {
+            ctx.notify({ method: index % 2 === 0 ? 'item/reasoning/summaryTextDelta' : 'item/reasoning/textDelta',
+              params: { ...identity, itemId, delta: index % 2 === 0 ? 's' : 'c' } });
+          } else {
+            ctx.notify({ method: 'item/reasoning/textDelta', params: { ...identity, itemId, delta: 'r' } });
+          }
+        }
+        ctx.notify({ method: 'item/completed', params: { ...identity,
+          item: { id: itemId, type: 'reasoning', summary: [],
+            content: mode === 'reasoning-200' ? ['r'.repeat(200)] : [] } } });
+      } else {
+        const itemId = `burst-${mode}`;
+        const count = mode === 'agent-long-2000' ? 2_000 : 200;
+        const chunk = mode === 'agent-long-2000' ? 'ab' : 'x';
+        ctx.notify({ method: 'item/started', params: { ...identity,
+          item: { id: itemId, type: 'agentMessage', content: [] } } });
+        for (let index = 0; index < count; index += 1) {
+          ctx.notify({ method: 'item/agentMessage/delta', params: { ...identity, itemId, delta: chunk } });
+        }
+        ctx.notify({ method: 'item/completed', params: { ...identity,
+          item: { id: itemId, type: 'agentMessage', text: chunk.repeat(count) } } });
+      }
+      ctx.notify(turnCompleted(turnId));
+    },
+  },
+
+  /** Emits an oversized intermediate snapshot before a small authoritative answer. */
+  'oversized-snapshot-then-final': {
+    async onTurnStart(_params, ctx) {
+      const turnId = `oversized-snapshot-${ctx.currentId}`;
+      const identity = { threadId: THREAD_ID, turnId, itemId: 'oversized-snapshot-item' };
+      ctx.reply(ctx.currentId, { turn: { id: turnId, status: 'inProgress' } });
+      ctx.notify({ method: 'turn/started', params: { threadId: THREAD_ID, turn: { id: turnId, status: 'inProgress' } } });
+      ctx.notify({ method: 'item/started', params: { ...identity,
+        item: { id: identity.itemId, type: 'agentMessage', content: [] } } });
+      ctx.notify({ method: 'item/agentMessage/delta', params: { ...identity, delta: 'seed' } });
+      for (let index = 0; index < 4; index += 1) {
+        ctx.notify({ method: 'item/agentMessage/delta', params: { ...identity, delta: 'o'.repeat(2 * 1024 * 1024) } });
+      }
+      await new Promise(resolvePromise => setTimeout(resolvePromise, 1_000));
+      ctx.notify({ method: 'item/completed', params: { ...identity,
+        item: { id: identity.itemId, type: 'agentMessage', text: 'final answer' } } });
+      ctx.notify(turnCompleted(turnId));
+    },
+  },
+
+  /** Emits an oversized intermediate snapshot that never receives an authoritative replacement. */
+  'oversized-snapshot-only': {
+    async onTurnStart(_params, ctx) {
+      const turnId = `oversized-snapshot-only-${ctx.currentId}`;
+      const identity = { threadId: THREAD_ID, turnId, itemId: 'oversized-snapshot-only-item' };
+      ctx.reply(ctx.currentId, { turn: { id: turnId, status: 'inProgress' } });
+      ctx.notify({ method: 'turn/started', params: { threadId: THREAD_ID, turn: { id: turnId, status: 'inProgress' } } });
+      ctx.notify({ method: 'item/started', params: { ...identity,
+        item: { id: identity.itemId, type: 'agentMessage', content: [] } } });
+      ctx.notify({ method: 'item/agentMessage/delta', params: { ...identity, delta: 'seed' } });
+      for (let index = 0; index < 4; index += 1) {
+        ctx.notify({ method: 'item/agentMessage/delta', params: { ...identity, delta: 'o'.repeat(2 * 1024 * 1024) } });
+      }
+      await new Promise(resolvePromise => setTimeout(resolvePromise, 1_000));
+      ctx.notify(turnCompleted(turnId));
     },
   },
 

@@ -353,31 +353,96 @@ export function tryFoldSteerFromCommandLifecycle(runtime, msg) {
   return true;
 }
 
+function settleSteerDelivery(runtime, uuid, { keepStartedFollowUp = false } = {}) {
+  if (!runtime || typeof uuid !== 'string' || !uuid) return;
+  markSettledSteer(runtime, uuid);
+  runtime.pendingSteers?.delete(uuid);
+  if (keepStartedFollowUp && runtime.followUpSteers?.get(uuid)?.started) return;
+  runtime.followUpSteers?.delete(uuid);
+}
+
+function liveSteerRecord(runtime, uuid, fallback = null) {
+  return runtime?.pendingSteers?.get(uuid) ?? runtime?.followUpSteers?.get(uuid) ?? fallback;
+}
+
+function steerTerminalReceipt(record) {
+  return record && typeof record === 'object' && record.terminalReceipt
+    && typeof record.terminalReceipt === 'object'
+    ? record.terminalReceipt
+    : null;
+}
+
+function rememberSteerTerminalReceipt(record, receipt) {
+  if (!record || typeof record !== 'object' || !receipt) return receipt;
+  const existing = steerTerminalReceipt(record);
+  if (existing) return existing;
+  record.terminalReceipt = { ...receipt };
+  return record.terminalReceipt;
+}
+
+/**
+ * Emit one terminal receipt and only settle local bookkeeping once the receipt
+ * is accepted by the output path. A queued receipt settles on delivery; a
+ * rejected one stays pending so a repeated lifecycle frame can retry it.
+ * The first reliable terminal fact is retained on the pending record so a
+ * later backpressure failure or cleanup sweep cannot downgrade it.
+ *
+ * @returns {boolean} True when the receipt was accepted (directly or queued).
+ */
+function emitTerminalSteerReceipt(runtime, uuid, record, receipt, { keepStartedFollowUp = false } = {}) {
+  if (hasSettledSteer(runtime, uuid)) return false;
+  const liveRecord = liveSteerRecord(runtime, uuid, record);
+  const effectiveReceipt = { ...rememberSteerTerminalReceipt(liveRecord, receipt) };
+  let finalized = false;
+  const isBoundedQueueFull = (reason) => reason === 'event_queue_full' || reason === 'receipt_queue_full';
+  const finalize = () => {
+    if (finalized) return;
+    finalized = true;
+    settleSteerDelivery(runtime, uuid, { keepStartedFollowUp });
+  };
+  const onDropped = (reason) => {
+    // A full bounded queue is short-term backpressure: keep the pending entry
+    // so a later lifecycle frame or the turn-end sweep can retry it.
+    if (!isBoundedQueueFull(reason)) finalize();
+  };
+  const result = emitSteerResult(runtime, effectiveReceipt, { onDelivered: finalize, onDropped });
+  if (result?.accepted === false) {
+    if (isBoundedQueueFull(result.reason)) return true;
+    // No output path will ever accept this receipt. Release local pending
+    // state so the runtime can be disposed, while the failure stays logged.
+    finalize();
+    return true;
+  }
+  if (result?.duplicate === true) return false;
+  if (result?.queued !== true) finalize();
+  return true;
+}
+
+function retryTerminalSteerReceipt(runtime, uuid, record, options = {}) {
+  const receipt = steerTerminalReceipt(record);
+  if (!receipt) return false;
+  return emitTerminalSteerReceipt(runtime, uuid, record, receipt, options);
+}
+
 /**
  * Emit a terminal `undelivered` receipt for one pending steer. Both the
  * cancelled and deferred paths refer to delivery into the original turn.
  * The reason distinguishes a failure from confirmed separate execution.
  *
- * @returns {boolean} True when this call newly settled the uuid.
+ * @returns {boolean} True when this call newly settled or queued the uuid.
  */
-function emitUndelivered(runtime, uuid, record, reason) {
-  if (!markSettledSteer(runtime, uuid)) return false;
-  runtime.pendingSteers.delete(uuid);
-  emitSteerResult(runtime, {
+function emitUndelivered(runtime, uuid, record, reason, options = {}) {
+  return emitTerminalSteerReceipt(runtime, uuid, record, {
     steerId: record?.steerId,
     steerUuid: uuid,
     status: 'undelivered',
     reason,
-  });
-  return true;
+  }, options);
 }
 
 /** A lifecycle frame, attachment and result can all name the same fold. */
 function emitFolded(runtime, uuid, record, atResult, rowUuid = record.rowUuid) {
-  if (!markSettledSteer(runtime, uuid)) return;
-  runtime.pendingSteers.delete(uuid);
-  runtime.followUpSteers.delete(uuid);
-  emitSteerResult(runtime, {
+  return emitTerminalSteerReceipt(runtime, uuid, record, {
     steerId: record.steerId,
     steerUuid: uuid,
     rowUuid,
@@ -448,9 +513,7 @@ export function observeInterTurnSteer(runtime, msg) {
     const uuid = msg.command_uuid;
     const record = runtime.pendingSteers?.get(uuid) ?? runtime.followUpSteers?.get(uuid);
     // A started follow-up already has its receipt and still owns its result.
-    if (record && emitUndelivered(runtime, uuid, record, msg.state)) {
-      runtime.followUpSteers.delete(uuid);
-    }
+    if (record) emitUndelivered(runtime, uuid, record, msg.state);
     return false;
   }
 
@@ -461,7 +524,8 @@ export function observeInterTurnSteer(runtime, msg) {
   for (const uuid of ids) {
     const record = runtime.pendingSteers?.get(uuid) ?? runtime.followUpSteers?.get(uuid);
     if (!record) continue;
-    emitUndelivered(runtime, uuid, record, STEER_UNDELIVERED.DEFERRED_TO_NEXT_TURN);
+    emitUndelivered(runtime, uuid, record, STEER_UNDELIVERED.DEFERRED_TO_NEXT_TURN,
+      { keepStartedFollowUp: started });
     if (started) runtime.followUpSteers.set(uuid, { ...record, started: true });
     else runtime.followUpSteers.delete(uuid);
   }
@@ -504,6 +568,15 @@ export async function settleSteersOnResult(runtime, resultMsg = null) {
     // for the disconnect sweep without turning the result into a Stop.
     if (runtime.closed) break;
 
+    const initialRecord = liveSteerRecord(runtime, uuid, record);
+    if (steerTerminalReceipt(initialRecord)) {
+      // A folded/cancelled outcome already exists but its receipt is waiting
+      // for output capacity. Retry that receipt instead of cancelling a steer
+      // the CLI already confirmed.
+      retryTerminalSteerReceipt(runtime, uuid, initialRecord);
+      continue;
+    }
+
     const cancel = runtime.query?.cancelAsyncMessage;
     // Three states, not two: a thrown OR timed-out cancel is a transport
     // error, so delivery is UNKNOWN. Treating it as a refused cancel folded
@@ -535,6 +608,11 @@ export async function settleSteersOnResult(runtime, resultMsg = null) {
 
     // The reader may have already observed this UUID during the await.
     if (hasSettledSteer(runtime, uuid)) continue;
+    const settledRecord = liveSteerRecord(runtime, uuid, record);
+    if (steerTerminalReceipt(settledRecord)) {
+      retryTerminalSteerReceipt(runtime, uuid, settledRecord);
+      continue;
+    }
     if (cancellation === 'cancelled') {
       // Cancellation succeeded: the CLI never took the steer. It is genuinely
       // undelivered and the row stays settled (never auto-requeued).
@@ -564,7 +642,9 @@ export function settleResidualPendingSteers(runtime, reason) {
   ensureSteerMaps(runtime);
   let settledAny = false;
   for (const [uuid, record] of [...runtime.pendingSteers.entries()]) {
-    if (emitUndelivered(runtime, uuid, record, reason)) settledAny = true;
+    const liveRecord = liveSteerRecord(runtime, uuid, record);
+    const confirmedFolded = steerTerminalReceipt(liveRecord)?.status === 'folded';
+    if (emitUndelivered(runtime, uuid, liveRecord, reason) && !confirmedFolded) settledAny = true;
   }
   return settledAny;
 }
@@ -582,8 +662,14 @@ export function dumpPendingSteersAsUndeliveredOnAbort(runtime) {
   if (!runtime) return;
   ensureSteerMaps(runtime);
   for (const [uuid, record] of [...runtime.pendingSteers.entries()]) {
+    const liveRecord = liveSteerRecord(runtime, uuid, record);
+    if (steerTerminalReceipt(liveRecord)) {
+      // An abort must never downgrade a steer the CLI already confirmed folded.
+      retryTerminalSteerReceipt(runtime, uuid, liveRecord);
+      continue;
+    }
     // emitUndelivered marks settled (skipping already-settled uuids), removes
     // the pending entry and emits exactly one process-level undelivered event.
-    emitUndelivered(runtime, uuid, record, 'aborted');
+    emitUndelivered(runtime, uuid, liveRecord, 'aborted');
   }
 }

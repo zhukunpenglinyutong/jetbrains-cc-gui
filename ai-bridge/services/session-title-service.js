@@ -85,10 +85,16 @@ function emitTitleGenerated(sessionId, title) {
  * output is tagged with the active request id; a title event emitted while an
  * unrelated request is active (e.g. an on-demand regeneration running beside a
  * streaming turn) would then be misrouted into that request's line stream and
- * never reach DaemonBridge's event dispatch. _originalStdoutWrite bypasses the
- * tagging; the raw-write fallback keeps one-shot CLI/test invocations working.
+ * never reach DaemonBridge's event dispatch. The daemon's safe writer bypasses
+ * the tagging; _originalStdoutWrite or raw stdout keeps one-shot CLI/test
+ * invocations working.
  */
 function writeDaemonEventLine(event) {
+  const safeWrite = process.stdout._safeWriteLine;
+  if (typeof safeWrite === 'function') {
+    safeWrite(event);
+    return;
+  }
   const write = process.stdout._originalStdoutWrite ?? process.stdout.write.bind(process.stdout);
   write(JSON.stringify(event) + '\n', 'utf8');
 }

@@ -12,14 +12,17 @@ import java.io.PipedOutputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertSame;
+import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 
 /**
@@ -540,6 +543,57 @@ public class DaemonBridgeTest {
             process.emitLine("{\"id\":\"1\",\"done\":true,\"success\":true}");
             assertTrue(request.get(2, TimeUnit.SECONDS));
             assertEquals(1, launchCount.get());
+        } finally {
+            bridge.stop();
+        }
+    }
+
+    /** An explicit oversized-response receipt must release the caller instead of timing out. */
+    @Test
+    public void explicitFailureDoneReleasesTheRequestAndReportsItsError() throws Exception {
+        ControlledProcess process = new ControlledProcess(206);
+        process.emitReady();
+        DaemonBridge bridge = new DaemonBridge(
+                null, null, null,
+                new MutableTimeSource(0, nanos(0)),
+                () -> process,
+                null);
+
+        try {
+            assertTrue(bridge.start());
+            AtomicReference<String> error = new AtomicReference<>();
+            AtomicReference<Boolean> completion = new AtomicReference<>();
+            DaemonBridge.DaemonOutputCallback callback = new DaemonBridge.DaemonOutputCallback() {
+                @Override
+                public void onLine(String line) {
+                }
+
+                @Override
+                public void onStderr(String text) {
+                }
+
+                @Override
+                public void onError(String message) {
+                    error.set(message);
+                }
+
+                @Override
+                public void onComplete(boolean success) {
+                    completion.set(success);
+                }
+            };
+            CompletableFuture<Boolean> request = bridge.sendCommand(
+                    "codex.readHistoryPage", new JsonObject(), callback);
+            awaitStdinContains(process, "codex.readHistoryPage");
+            process.emitLine("{\"id\":\"1\",\"done\":true,\"success\":false,"
+                    + "\"code\":\"RESPONSE_TOO_LARGE\","
+                    + "\"error\":\"Response exceeds the daemon output size limit.\"}");
+
+            ExecutionException failure = assertThrows(ExecutionException.class,
+                    () -> request.get(2, TimeUnit.SECONDS));
+            assertTrue(failure.getCause().getMessage().contains("Response exceeds the daemon output size limit."));
+            assertEquals("Response exceeds the daemon output size limit.", error.get());
+            assertEquals(Boolean.FALSE, completion.get());
         } finally {
             bridge.stop();
         }

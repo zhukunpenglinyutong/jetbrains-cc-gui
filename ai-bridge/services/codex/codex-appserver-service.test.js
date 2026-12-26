@@ -1130,6 +1130,516 @@ test('received native reasoning survives empty updated and terminal snapshots', 
   }
 });
 
+test('high-frequency reasoning deltas emit coalesced snapshots and preserve the final text', async (t) => {
+  let now = 1_000_000;
+  let clockMock = null;
+  const markers = [];
+  const { service, getClient, getPeer, events } = makeService({ scenario: 'never-respond',
+    serviceOpts: { emitMarker: (_operation, marker) => markers.push(marker) } });
+  const messages = () => markers.filter(marker => String(marker).startsWith('[MESSAGE] '))
+    .map(marker => JSON.parse(marker.slice('[MESSAGE] '.length)))
+    .filter(message => message.codexItemId === 'burst-reasoning');
+  try {
+    const send = service.send({ input: [{ type: 'text', text: 'long reasoning' }] });
+    await waitFor(() => [...service.operations.values()][0]?.nativeTurnId);
+    const operation = [...service.operations.values()][0];
+    clockMock = t.mock.method(Date, 'now', () => now);
+    for (const id of getPeer().pendingAcks.keys()) getPeer().ackPending(id, { turn: { id: operation.nativeTurnId } });
+    const identity = { threadId: operation.threadId, turnId: operation.nativeTurnId, itemId: 'burst-reasoning' };
+    getClient().emit('notification', { method: 'item/started', params: { ...identity,
+      item: { id: identity.itemId, type: 'reasoning', summary: [], content: [] } } });
+
+    const before = messages().length;
+    const deltas = Array.from({ length: 200 }, (_, index) => `d${index % 10}`);
+    for (const delta of deltas) {
+      getClient().emit('notification', { method: 'item/reasoning/textDelta', params: { ...identity, delta } });
+    }
+    assert.equal(messages().length - before, 1, 'only one snapshot emits within the interval');
+    assert.equal(events.filter(event => event.kind === 'item/reasoning/textDelta').length, 0,
+      'raw per-delta events do not flood the webview bridge');
+    assert.equal(messages().at(-1).message.content[0].thinking, deltas[0]);
+
+    now += 500;
+    getClient().emit('notification', { method: 'item/reasoning/textDelta', params: { ...identity, delta: '!' } });
+    assert.equal(messages().length - before, 2, 'the next interval emits one full snapshot');
+    assert.equal(messages().at(-1).message.content[0].thinking, `${deltas.join('')}!`);
+
+    getClient().emit('notification', { method: 'item/completed', params: { ...identity,
+      item: { id: identity.itemId, type: 'reasoning', summary: [], content: [] } } });
+    getClient().emit('notification', { method: 'turn/completed', params: {
+      threadId: operation.threadId, turn: { id: operation.nativeTurnId, status: 'completed' } } });
+    assert.equal((await send).outcome, 'completed');
+    assert.equal(messages().at(-1).message.content[0].thinking, `${deltas.join('')}!`);
+    assert.equal(messages().at(-1).codexAuthoritative, true);
+    assert.equal(service.streamBuffers.size, 0);
+  } finally { clockMock?.mock.restore(); await service.resetRuntime(); }
+});
+
+test('high-frequency agent message deltas also coalesce into throttled snapshots', async (t) => {
+  let now = 2_000_000;
+  let clockMock = null;
+  const markers = [];
+  const { service, getClient, getPeer } = makeService({ scenario: 'never-respond',
+    serviceOpts: { emitMarker: (_operation, marker) => markers.push(marker) } });
+  const messages = () => markers.filter(marker => String(marker).startsWith('[MESSAGE] '))
+    .map(marker => JSON.parse(marker.slice('[MESSAGE] '.length)))
+    .filter(message => message.codexItemId === 'burst-answer');
+  try {
+    const send = service.send({ input: [{ type: 'text', text: 'long answer' }] });
+    await waitFor(() => [...service.operations.values()][0]?.nativeTurnId);
+    const operation = [...service.operations.values()][0];
+    clockMock = t.mock.method(Date, 'now', () => now);
+    for (const id of getPeer().pendingAcks.keys()) getPeer().ackPending(id, { turn: { id: operation.nativeTurnId } });
+    const identity = { threadId: operation.threadId, turnId: operation.nativeTurnId, itemId: 'burst-answer' };
+    getClient().emit('notification', { method: 'item/started', params: { ...identity,
+      item: { id: identity.itemId, type: 'agentMessage', content: [] } } });
+
+    const before = messages().length;
+    const deltas = Array.from({ length: 100 }, (_, index) => `a${index % 10}`);
+    for (const delta of deltas) {
+      getClient().emit('notification', { method: 'item/agentMessage/delta', params: { ...identity, delta } });
+    }
+    assert.equal(messages().length - before, 1, 'only one snapshot emits within the interval');
+
+    now += 500;
+    getClient().emit('notification', { method: 'item/agentMessage/delta', params: { ...identity, delta: '!' } });
+    assert.equal(messages().at(-1).message.content[0].text, `${deltas.join('')}!`);
+  } finally { clockMock?.mock.restore(); await service.resetRuntime(); }
+});
+
+test('turn settlement flushes buffered reasoning deltas before closing the item', async (t) => {
+  let now = 3_000_000;
+  let clockMock = null;
+  const markers = [];
+  const { service, getClient, getPeer } = makeService({ scenario: 'never-respond',
+    serviceOpts: { emitMarker: (_operation, marker) => markers.push(marker) } });
+  const messages = () => markers.filter(marker => String(marker).startsWith('[MESSAGE] '))
+    .map(marker => JSON.parse(marker.slice('[MESSAGE] '.length)))
+    .filter(message => message.codexItemId === 'interrupted-reasoning');
+  try {
+    const send = service.send({ input: [{ type: 'text', text: 'interrupt reasoning' }] });
+    await waitFor(() => [...service.operations.values()][0]?.nativeTurnId);
+    const operation = [...service.operations.values()][0];
+    clockMock = t.mock.method(Date, 'now', () => now);
+    for (const id of getPeer().pendingAcks.keys()) getPeer().ackPending(id, { turn: { id: operation.nativeTurnId } });
+    const identity = { threadId: operation.threadId, turnId: operation.nativeTurnId, itemId: 'interrupted-reasoning' };
+    getClient().emit('notification', { method: 'item/started', params: { ...identity,
+      item: { id: identity.itemId, type: 'reasoning', summary: [], content: [] } } });
+    getClient().emit('notification', { method: 'item/reasoning/textDelta', params: { ...identity, delta: 'first' } });
+    getClient().emit('notification', { method: 'item/reasoning/textDelta', params: { ...identity, delta: ' tail' } });
+    getClient().emit('notification', { method: 'turn/completed', params: {
+      threadId: operation.threadId, turn: { id: operation.nativeTurnId, status: 'interrupted' } } });
+
+    assert.equal((await send).outcome, 'interrupted');
+    const terminal = messages().at(-1);
+    assert.equal(terminal.message.content[0].thinking, 'first tail');
+    assert.equal(terminal.message.content[0].status, 'interrupted');
+    assert.equal(service.streamBuffers.size, 0);
+  } finally { clockMock?.mock.restore(); await service.resetRuntime(); }
+});
+
+test('buffered answer tail survives stop, abort, and failure paths', async (t) => {
+  for (const mode of ['stop', 'aborted', 'failed']) {
+    await t.test(mode, async () => {
+      const markers = [];
+      const fixture = makeService({ scenario: 'never-respond',
+        serviceOpts: { emitMarker: (_operation, marker) => markers.push(marker) } });
+      const { service, getClient } = fixture;
+      const itemId = `tail-${mode}`;
+      const messages = () => markers.filter(marker => String(marker).startsWith('[MESSAGE] '))
+        .map(marker => JSON.parse(marker.slice('[MESSAGE] '.length)))
+        .filter(message => message.codexItemId === itemId);
+      try {
+        const { send, operation, identity } = await beginStreamingTurn(fixture);
+        getClient().emit('notification', { method: 'item/started', params: { ...identity,
+          item: { id: itemId, type: 'agentMessage', content: [] } } });
+        getClient().emit('notification', { method: 'item/agentMessage/delta', params: { ...identity, itemId, delta: 'first' } });
+        getClient().emit('notification', { method: 'item/agentMessage/delta', params: { ...identity, itemId, delta: ' tail' } });
+        if (mode === 'stop') {
+          service.stopOperation(operation.clientOperationId);
+          getClient().emit('notification', { method: 'turn/completed', params: { threadId: identity.threadId,
+            turn: { id: identity.turnId, status: 'interrupted' } } });
+        } else if (mode === 'aborted') {
+          getClient().emit('notification', { method: 'turn/aborted', params: { threadId: identity.threadId,
+            turn: { id: identity.turnId } } });
+        } else {
+          getClient().emit('notification', { method: 'turn/completed', params: { threadId: identity.threadId,
+            turn: { id: identity.turnId, status: 'failed', error: { message: 'stream failed' } } } });
+        }
+        const result = await send;
+        assert.equal(result.outcome, mode === 'failed' ? 'failed' : 'interrupted');
+        assert.equal(messages().at(-1).message.content[0].text, 'first tail');
+        assert.equal(messages().at(-1).uuid, messages()[0].uuid);
+        assert.equal(service.streamBuffers.size, 0);
+        assert.equal([...service.itemSnapshots.values()].some(item => item.id === itemId), false);
+      } finally { await service.resetRuntime(); }
+    });
+  }
+});
+
+test('normal completion without item/completed flushes every answer before stream end', { timeout: 5_000 }, async () => {
+  const markers = [];
+  const fixture = makeService({ scenario: 'never-respond',
+    serviceOpts: { emitMarker: (_operation, marker) => markers.push(marker) } });
+  const { service, getClient } = fixture;
+  const messagesFor = itemId => markers.filter(marker => String(marker).startsWith('[MESSAGE] '))
+    .map(marker => JSON.parse(marker.slice('[MESSAGE] '.length)))
+    .filter(message => message.codexItemId === itemId);
+  try {
+    const { send, identity } = await beginStreamingTurn(fixture);
+    for (const [itemId, deltas] of [['answer-a', ['a1', 'a2']], ['answer-b', ['b1', 'b2']]]) {
+      getClient().emit('notification', { method: 'item/started', params: { ...identity,
+        item: { id: itemId, type: 'agentMessage', content: [] } } });
+      for (const delta of deltas) {
+        getClient().emit('notification', { method: 'item/agentMessage/delta', params: { ...identity, itemId, delta } });
+      }
+    }
+    getClient().emit('notification', { method: 'turn/completed', params: { threadId: identity.threadId,
+      turn: { id: identity.turnId, status: 'completed' } } });
+    assert.equal((await send).outcome, 'completed');
+    assert.equal(messagesFor('answer-a').at(-1).message.content[0].text, 'a1a2');
+    assert.equal(messagesFor('answer-b').at(-1).message.content[0].text, 'b1b2');
+    const finalA = markers.findLastIndex(marker => typeof marker === 'string'
+      && marker.startsWith('[MESSAGE] ') && marker.includes('"codexItemId":"answer-a"'));
+    const streamEnd = markers.indexOf('[STREAM_END]');
+    const operationDone = markers.findIndex(marker => marker && typeof marker === 'object' && marker.marker === 'OPERATION_DONE');
+    assert.ok(finalA >= 0 && finalA < streamEnd, 'final answer precedes stream end');
+    assert.ok(streamEnd < operationDone, 'stream end precedes operation done');
+    const countAfterDone = messagesFor('answer-b').length;
+    await new Promise(resolve => setTimeout(resolve, 650));
+    assert.equal(messagesFor('answer-b').length, countAfterDone, 'terminal cleanup clears pending timers');
+    assert.equal(service.streamBuffers.size, 0);
+  } finally { await service.resetRuntime(); }
+});
+
+test('fully sent answer is not duplicated during terminal cleanup', async (t) => {
+  let now = 4_000_000;
+  let clockMock = null;
+  const markers = [];
+  const fixture = makeService({ scenario: 'never-respond',
+    serviceOpts: { emitMarker: (_operation, marker) => markers.push(marker) } });
+  const { service, getClient } = fixture;
+  const itemId = 'already-sent';
+  const messages = () => markers.filter(marker => String(marker).startsWith('[MESSAGE] '))
+    .map(marker => JSON.parse(marker.slice('[MESSAGE] '.length)))
+    .filter(message => message.codexItemId === itemId);
+  try {
+    const { send, identity } = await beginStreamingTurn(fixture);
+    clockMock = t.mock.method(Date, 'now', () => now);
+    getClient().emit('notification', { method: 'item/started', params: { ...identity,
+      item: { id: itemId, type: 'agentMessage', content: [] } } });
+    getClient().emit('notification', { method: 'item/agentMessage/delta', params: { ...identity, itemId, delta: 'first' } });
+    now += 500;
+    getClient().emit('notification', { method: 'item/agentMessage/delta', params: { ...identity, itemId, delta: ' tail' } });
+    assert.equal(messages().length, 2, 'both fragments were already emitted');
+    getClient().emit('notification', { method: 'turn/completed', params: { threadId: identity.threadId,
+      turn: { id: identity.turnId, status: 'completed' } } });
+    assert.equal((await send).outcome, 'completed');
+    assert.equal(messages().length, 2, 'terminal cleanup does not emit the same body again');
+    assert.equal(messages().at(-1).message.content[0].text, 'first tail');
+  } finally { clockMock?.mock.restore(); await service.resetRuntime(); }
+});
+
+test('authoritative final items override buffered text and handle empty corrections', async (t) => {
+  const cases = [
+    { label: 'different text', item: { text: 'final' }, expected: 'final' },
+    { label: 'empty text', item: { text: '' }, expected: '' },
+    { label: 'empty content array', item: { content: [] }, expected: '' },
+    { label: 'different content array', item: { content: [{ type: 'text', text: 'final content' }] }, expected: 'final content' },
+    { label: 'missing body', item: {}, expected: 'first tail' },
+  ];
+  for (const testCase of cases) {
+    await t.test(testCase.label, async () => {
+      const markers = [];
+      const fixture = makeService({ scenario: 'never-respond',
+        serviceOpts: { emitMarker: (_operation, marker) => markers.push(marker) } });
+      const { service, getClient } = fixture;
+      const itemId = `authoritative-${testCase.label.replaceAll(' ', '-')}`;
+      const messages = () => markers.filter(marker => String(marker).startsWith('[MESSAGE] '))
+        .map(marker => JSON.parse(marker.slice('[MESSAGE] '.length)))
+        .filter(message => message.codexItemId === itemId);
+      try {
+        const { send, identity } = await beginStreamingTurn(fixture);
+        getClient().emit('notification', { method: 'item/started', params: { ...identity,
+          item: { id: itemId, type: 'agentMessage', content: [] } } });
+        getClient().emit('notification', { method: 'item/agentMessage/delta', params: { ...identity, itemId, delta: 'first' } });
+        getClient().emit('notification', { method: 'item/agentMessage/delta', params: { ...identity, itemId, delta: ' tail' } });
+        getClient().emit('notification', { method: 'item/completed', params: { ...identity,
+          item: { id: itemId, type: 'agentMessage', ...testCase.item } } });
+        getClient().emit('notification', { method: 'turn/completed', params: { threadId: identity.threadId,
+          turn: { id: identity.turnId, status: 'completed' } } });
+        assert.equal((await send).outcome, 'completed');
+        const final = messages().at(-1);
+        assert.equal(final.codexAuthoritative, true);
+        assert.equal(final.message.content[0].text, testCase.expected);
+      } finally { await service.resetRuntime(); }
+    });
+  }
+});
+
+test('authoritative completion without turnId resolves the active buffered item', async (t) => {
+  const cases = [
+    { label: 'final text', item: { text: 'final' }, expected: 'final', texts: ['first', 'final'] },
+    { label: 'empty text', item: { text: '' }, expected: '', texts: ['first', ''] },
+    { label: 'empty content array', item: { content: [] }, expected: '', texts: ['first', ''] },
+    { label: 'content array', item: { content: [{ type: 'text', text: 'final content' }] },
+      expected: 'final content', texts: ['first', 'final content'] },
+    { label: 'string content', item: { content: 'final' }, expected: 'final', texts: ['first', 'final'] },
+    { label: 'empty string content', item: { content: '' }, expected: '', texts: ['first', ''] },
+    { label: 'missing body', item: {}, expected: 'first tail', texts: ['first', 'first tail'] },
+  ];
+  for (const testCase of cases) {
+    await t.test(testCase.label, async () => {
+      const markers = [];
+      const fixture = makeService({ scenario: 'never-respond',
+        serviceOpts: { emitMarker: (_operation, marker) => markers.push(marker) } });
+      const { service, getClient } = fixture;
+      const itemId = `missing-turn-${testCase.label.replaceAll(' ', '-')}`;
+      const messages = () => markers.filter(marker => String(marker).startsWith('[MESSAGE] '))
+        .map(marker => JSON.parse(marker.slice('[MESSAGE] '.length)))
+        .filter(message => message.codexItemId === itemId);
+      const texts = () => messages().map(message => message.message.content[0].text);
+      try {
+        const { send, identity } = await beginStreamingTurn(fixture);
+        getClient().emit('notification', { method: 'item/started', params: { ...identity,
+          item: { id: itemId, type: 'agentMessage', content: [] } } });
+        getClient().emit('notification', { method: 'item/agentMessage/delta', params: { ...identity, itemId, delta: 'first' } });
+        getClient().emit('notification', { method: 'item/agentMessage/delta', params: { ...identity, itemId, delta: ' tail' } });
+        getClient().emit('notification', { method: 'item/completed', params: {
+          threadId: identity.threadId,
+          item: { id: itemId, type: 'agentMessage', ...testCase.item },
+        } });
+        getClient().emit('notification', { method: 'turn/completed', params: { threadId: identity.threadId,
+          turn: { id: identity.turnId, status: 'completed' } } });
+        assert.equal((await send).outcome, 'completed');
+        const beforeWait = texts();
+        assert.deepEqual(beforeWait, testCase.texts);
+        await new Promise(resolve => setTimeout(resolve, 650));
+        assert.deepEqual(texts(), beforeWait, 'terminal cleanup must not resend the stale buffer');
+        assert.equal(messages().at(-1).message.content[0].text, testCase.expected);
+        assert.equal(messages().at(-1).codexAuthoritative, true);
+      } finally {
+        await service.resetRuntime();
+      }
+    });
+  }
+});
+
+test('a missing-turn completion cannot pick between two turns that reused an item id', { timeout: 5_000 }, async () => {
+  const markers = [];
+  const fixture = makeService({ scenario: 'never-respond',
+    serviceOpts: { emitMarker: (_operation, marker) => markers.push(marker) } });
+  const { service, getClient } = fixture;
+  const itemId = 'reused-missing-turn-item';
+  const oldTurnId = 'old-turn-reused-item';
+  const messages = () => markers.filter(marker => String(marker).startsWith('[MESSAGE] '))
+    .map(marker => JSON.parse(marker.slice('[MESSAGE] '.length)))
+    .filter(message => message.codexItemId === itemId);
+  try {
+    const { send, identity } = await beginStreamingTurn(fixture);
+    getClient().emit('notification', { method: 'item/started', params: { ...identity,
+      item: { id: itemId, type: 'agentMessage', content: [] } } });
+    getClient().emit('notification', { method: 'item/agentMessage/delta', params: { ...identity, itemId, delta: 'first' } });
+    getClient().emit('notification', { method: 'item/agentMessage/delta', params: { ...identity, itemId, delta: ' tail' } });
+    // A late started frame from an older turn leaves a second possible owner
+    // for this item id. A turnId-less completion is now ambiguous and must not
+    // overwrite the active turn.
+    getClient().emit('notification', { method: 'item/started', params: {
+      threadId: identity.threadId, turnId: oldTurnId,
+      item: { id: itemId, type: 'agentMessage', text: 'stale' },
+    } });
+    getClient().emit('notification', { method: 'item/completed', params: {
+      threadId: identity.threadId,
+      item: { id: itemId, type: 'agentMessage', text: 'stale-final' },
+    } });
+    getClient().emit('notification', { method: 'turn/completed', params: { threadId: identity.threadId,
+      turn: { id: identity.turnId, status: 'completed' } } });
+    assert.equal((await send).outcome, 'completed');
+    const beforeWait = messages().map(message => message.message.content[0].text);
+    assert.deepEqual(beforeWait, ['first', 'first tail']);
+    await new Promise(resolve => setTimeout(resolve, 650));
+    assert.deepEqual(messages().map(message => message.message.content[0].text), beforeWait,
+      'the ambiguous completion must not mutate or resend the active item');
+  } finally {
+    await service.resetRuntime();
+  }
+});
+
+test('authoritative string content and completed items reject late deltas', async (t) => {
+  for (const [label, content, expected] of [
+    ['string content', 'final', 'final'],
+    ['empty string content', '', ''],
+  ]) {
+    await t.test(label, async () => {
+      const markers = [];
+      const fixture = makeService({ scenario: 'never-respond',
+        serviceOpts: { emitMarker: (_operation, marker) => markers.push(marker) } });
+      const { service, getClient } = fixture;
+      const itemId = `string-content-${label.replaceAll(' ', '-')}`;
+      const messages = () => markers.filter(marker => String(marker).startsWith('[MESSAGE] '))
+        .map(marker => JSON.parse(marker.slice('[MESSAGE] '.length)))
+        .filter(message => message.codexItemId === itemId);
+      try {
+        const { send, identity } = await beginStreamingTurn(fixture);
+        getClient().emit('notification', { method: 'item/started', params: { ...identity,
+          item: { id: itemId, type: 'agentMessage', content: [] } } });
+        getClient().emit('notification', { method: 'item/agentMessage/delta', params: { ...identity, itemId, delta: 'first' } });
+        getClient().emit('notification', { method: 'item/agentMessage/delta', params: { ...identity, itemId, delta: ' tail' } });
+        getClient().emit('notification', { method: 'item/completed', params: { ...identity,
+          item: { id: itemId, type: 'agentMessage', content } } });
+        getClient().emit('notification', { method: 'turn/completed', params: { threadId: identity.threadId,
+          turn: { id: identity.turnId, status: 'completed' } } });
+        assert.equal((await send).outcome, 'completed');
+        assert.deepEqual(messages().map(message => message.message.content[0].text), ['first', expected]);
+        assert.equal(messages().at(-1).codexAuthoritative, true);
+      } finally {
+        await service.resetRuntime();
+      }
+    });
+  }
+});
+
+test('a late delta cannot modify an authoritatively completed item', { timeout: 5_000 }, async () => {
+  const markers = [];
+  const fixture = makeService({ scenario: 'never-respond',
+    serviceOpts: { emitMarker: (_operation, marker) => markers.push(marker) } });
+  const { service, getClient } = fixture;
+  const itemId = 'completed-before-late-delta';
+  const messages = () => markers.filter(marker => String(marker).startsWith('[MESSAGE] '))
+    .map(marker => JSON.parse(marker.slice('[MESSAGE] '.length)))
+    .filter(message => message.codexItemId === itemId);
+  try {
+    const { send, identity } = await beginStreamingTurn(fixture);
+    getClient().emit('notification', { method: 'item/started', params: { ...identity,
+      item: { id: itemId, type: 'agentMessage', content: [] } } });
+    getClient().emit('notification', { method: 'item/agentMessage/delta', params: { ...identity, itemId, delta: 'first' } });
+    getClient().emit('notification', { method: 'item/agentMessage/delta', params: { ...identity, itemId, delta: ' tail' } });
+    getClient().emit('notification', { method: 'item/completed', params: { ...identity,
+      item: { id: itemId, type: 'agentMessage', text: 'final' } } });
+    getClient().emit('notification', { method: 'item/agentMessage/delta', params: { ...identity, itemId, delta: 'late' } });
+    getClient().emit('notification', { method: 'turn/completed', params: { threadId: identity.threadId,
+      turn: { id: identity.turnId, status: 'completed' } } });
+    assert.equal((await send).outcome, 'completed');
+    await new Promise(resolve => setTimeout(resolve, 650));
+    assert.deepEqual(messages().map(message => message.message.content[0].text), ['first', 'final']);
+  } finally {
+    await service.resetRuntime();
+  }
+});
+
+test('alternating reasoning fields share one clock and keep both fields intact', async (t) => {
+  let now = 5_000_000;
+  let clockMock = null;
+  const markers = [];
+  const fixture = makeService({ scenario: 'never-respond',
+    serviceOpts: { emitMarker: (_operation, marker) => markers.push(marker) } });
+  const { service, getClient } = fixture;
+  const itemId = 'alternating-reasoning';
+  const messages = () => markers.filter(marker => String(marker).startsWith('[MESSAGE] '))
+    .map(marker => JSON.parse(marker.slice('[MESSAGE] '.length)))
+    .filter(message => message.codexItemId === itemId);
+  try {
+    const { send, identity } = await beginStreamingTurn(fixture);
+    clockMock = t.mock.method(Date, 'now', () => now);
+    getClient().emit('notification', { method: 'item/started', params: { ...identity,
+      item: { id: itemId, type: 'reasoning', summary: [], content: [] } } });
+    let expectedSummary = '';
+    let expectedContent = '';
+    for (let index = 0; index < 200; index += 1) {
+      if (index % 2 === 0) {
+        const delta = `s${index}`;
+        expectedSummary += delta;
+        getClient().emit('notification', { method: 'item/reasoning/summaryTextDelta',
+          params: { ...identity, itemId, delta } });
+      } else {
+        const delta = `c${index}`;
+        expectedContent += delta;
+        getClient().emit('notification', { method: 'item/reasoning/textDelta',
+          params: { ...identity, itemId, delta } });
+      }
+    }
+    assert.equal(messages().length, 2, 'started plus the first delta snapshot only');
+    getClient().emit('notification', { method: 'item/completed', params: { ...identity,
+      item: { id: itemId, type: 'reasoning', summary: [], content: [] } } });
+    getClient().emit('notification', { method: 'turn/completed', params: { threadId: identity.threadId,
+      turn: { id: identity.turnId, status: 'completed' } } });
+    assert.equal((await send).outcome, 'completed');
+    assert.equal(messages().length, 3, 'started, first update, and completion');
+    const final = messages().at(-1);
+    assert.deepEqual(final.message.content.map(block => block.thinking), [expectedSummary, expectedContent]);
+  } finally { clockMock?.mock.restore(); await service.resetRuntime(); }
+});
+
+test('late events from an old turn cannot flush or overwrite a reused item id', { timeout: 10_000 }, async () => {
+  const markers = [];
+  const fixture = makeService({ scenario: 'unique-turn',
+    serviceOpts: { emitMarker: (_operation, marker) => markers.push(marker) } });
+  const { service, getClient } = fixture;
+  try {
+    const first = await beginStreamingTurn(fixture);
+    getClient().emit('notification', { method: 'turn/completed', params: { threadId: first.identity.threadId,
+      turn: { id: first.identity.turnId, status: 'completed' } } });
+    await first.send;
+
+    const second = await beginStreamingTurn(fixture, { threadId: first.identity.threadId });
+    const itemId = 'shared-item';
+    getClient().emit('notification', { method: 'item/started', params: { ...second.identity,
+      item: { id: itemId, type: 'agentMessage', content: [] } } });
+    getClient().emit('notification', { method: 'item/agentMessage/delta', params: { ...second.identity, itemId, delta: 'first' } });
+    getClient().emit('notification', { method: 'item/agentMessage/delta', params: { ...second.identity, itemId, delta: ' tail' } });
+    getClient().emit('notification', { method: 'item/agentMessage/delta', params: {
+      ...first.identity, itemId, delta: ' stale-delta',
+    } });
+    getClient().emit('notification', { method: 'item/updated', params: {
+      ...first.identity, item: { id: itemId, type: 'agentMessage', text: 'stale-update' },
+    } });
+    getClient().emit('notification', { method: 'item/completed', params: { threadId: first.identity.threadId,
+      turnId: first.identity.turnId, item: { id: itemId, type: 'agentMessage', text: 'stale' } } });
+
+    await new Promise(resolve => setTimeout(resolve, 700));
+    const turnMessages = markers.filter(marker => typeof marker === 'string' && marker.startsWith('[MESSAGE] '))
+      .map(marker => JSON.parse(marker.slice('[MESSAGE] '.length)))
+      .filter(message => message.codexItemId === itemId && message.codexTurnId === second.identity.turnId);
+    assert.equal(turnMessages.at(-1).message.content[0].text, 'first tail');
+    assert.equal(turnMessages.some(message => message.message.content[0].text === 'stale'), false);
+    assert.equal(turnMessages.some(message => message.message.content[0].text.includes('stale')), false);
+    assert.equal(service.streamBuffers.size, 1, 'the new turn buffer remains active');
+
+    getClient().emit('notification', { method: 'turn/completed', params: { threadId: second.identity.threadId,
+      turn: { id: second.identity.turnId, status: 'completed' } } });
+    await second.send;
+    assert.equal(service.streamBuffers.size, 0);
+  } finally { await service.resetRuntime(); }
+});
+
+test('buffered answer tail survives runtime exit, reset, and thread release', async (t) => {
+  for (const mode of ['exit', 'reset', 'release']) {
+    await t.test(mode, async () => {
+      const markers = [];
+      const fixture = makeService({ scenario: 'never-respond',
+        serviceOpts: { emitMarker: (_operation, marker) => markers.push(marker) } });
+      const { service, getClient } = fixture;
+      const itemId = `runtime-${mode}`;
+      const messages = () => markers.filter(marker => String(marker).startsWith('[MESSAGE] '))
+        .map(marker => JSON.parse(marker.slice('[MESSAGE] '.length)))
+        .filter(message => message.codexItemId === itemId);
+      try {
+        const { send, identity } = await beginStreamingTurn(fixture);
+        getClient().emit('notification', { method: 'item/started', params: { ...identity,
+          item: { id: itemId, type: 'agentMessage', content: [] } } });
+        getClient().emit('notification', { method: 'item/agentMessage/delta', params: { ...identity, itemId, delta: 'first' } });
+        getClient().emit('notification', { method: 'item/agentMessage/delta', params: { ...identity, itemId, delta: ' tail' } });
+        if (mode === 'exit') getClient().child.emit('exit', 1, null);
+        else if (mode === 'reset') await service.resetRuntime({ reason: 'test-reset' });
+        else await service.releaseThread(identity.threadId);
+        await send;
+        assert.equal(messages().at(-1).message.content[0].text, 'first tail');
+        assert.equal(service.streamBuffers.size, 0);
+      } finally { await service.resetRuntime(); }
+    });
+  }
+});
+
 test('nonempty native reasoning completion remains authoritative over streamed text', async () => {
   const markers = [];
   const { service, getClient, getPeer } = makeService({ scenario: 'never-respond',
@@ -1369,6 +1879,21 @@ async function waitFor(predicate, timeoutMs = 4000, message = 'condition') {
     await new Promise((r) => setTimeout(r, 20));
   }
   throw new Error(`timeout waiting for ${message}`);
+}
+
+async function beginStreamingTurn(fixture, { threadId = null } = {}) {
+  const { service, getPeer } = fixture;
+  const send = service.send({ threadId, input: [{ type: 'text', text: 'stream' }] });
+  await waitFor(() => [...service.operations.values()].find(operation => !operation.settled && operation.nativeTurnId));
+  const operation = [...service.operations.values()].find(candidate => !candidate.settled && candidate.nativeTurnId);
+  for (const id of getPeer().pendingAcks.keys()) {
+    getPeer().ackPending(id, { turn: { id: operation.nativeTurnId } });
+  }
+  return {
+    send,
+    operation,
+    identity: { threadId: operation.threadId, turnId: operation.nativeTurnId },
+  };
 }
 
 test('a confirmed long turn survives the dispatch confirmation budget', async () => {
@@ -2811,6 +3336,7 @@ test('manual compact exposes the native contextCompaction item before terminal',
     assert.equal(JSON.parse(compactItems[0].slice('[MESSAGE] '.length)).uuid,
       JSON.parse(compactItem.slice('[MESSAGE] '.length)).uuid);
     assert.equal(eventsOf(events, 'operationDone').at(-1).payload.kind, 'compact');
+    assert.equal(service.itemSnapshots.size, 0, 'a turnId-less compact snapshot is removed at settlement');
   } finally {
     await service.resetRuntime();
   }
@@ -2869,6 +3395,27 @@ test('summaryless thread/compacted emits a completed native boundary without fin
   } finally { await service.resetRuntime(); }
 });
 
+test('a compact item announced before its turn binds still closes when that turn fails', async () => {
+  const markers = [];
+  const { service } = makeService({
+    scenario: 'compact-null-turn-fails',
+    serviceOpts: { emitMarker: (_operation, event) => markers.push(event) },
+  });
+  try {
+    const result = await service.compact({ threadId: 'th-test-root-0001' });
+    assert.equal(result.outcome, 'failed');
+    const compactMessages = markers.filter(marker => String(marker).startsWith('[MESSAGE] '))
+      .map(marker => JSON.parse(marker.slice('[MESSAGE] '.length)))
+      .filter(message => message.codexItemId === 'compact-null-failed-item');
+    assert.ok(compactMessages.length >= 2, 'started and terminal compact snapshots are both emitted');
+    assert.equal(compactMessages.at(-1).codexAuthoritative, true);
+    assert.equal(compactMessages.at(-1).summarizeMetadata.status, 'failed');
+    assert.equal(service.itemSnapshots.size, 0);
+  } finally {
+    await service.resetRuntime();
+  }
+});
+
 test('a legacy empty content snapshot cannot mask the subsequent native text deltas', async () => {
   const markers = [];
   const { service, events } = makeService({ scenario: 'streaming-before-terminal',
@@ -2877,7 +3424,8 @@ test('a legacy empty content snapshot cannot mask the subsequent native text del
     const send = service.send({ input: [{ type: 'text', text: 'show live text' }], clientMessageId: 'cm-live-text' });
     await waitFor(() => eventsOf(events, 'interactionRequested').length === 1, 3000, 'terminal gate');
     assert.equal(service.busy, true);
-    assert.ok(markers.some(marker => String(marker).includes('first and second')));
+    await waitFor(() => markers.some(marker => String(marker).includes('first and second')),
+      1500, 'coalesced live text');
     const emptyReasoning = () => markers.filter(marker => String(marker).startsWith('[MESSAGE] '))
       .map(marker => JSON.parse(marker.slice('[MESSAGE] '.length)))
       .filter(message => message.codexItemId === 'empty-reasoning');
@@ -3211,7 +3759,7 @@ test('an interrupted turn closes unfinished tool cards and drops only its cached
     }
     assert.equal(messages.filter((message) => message.codexItemId === 'running-edit').at(-1).message.content[0].input.status, 'interrupted');
     assert.equal([...service.itemSnapshots.values()].some((item) => item.threadId === service.rootThreadId), false);
-    assert.equal(service.itemSnapshots.get('child-fixture:child-running').status, 'inProgress');
+    assert.equal(service.itemSnapshots.get('child-fixture:child-turn:child-running').status, 'inProgress');
   } finally { await service.resetRuntime(); }
 });
 
@@ -3849,6 +4397,7 @@ for (const reply of ['timeout', 'wrong turn', 'refusal']) {
       const notify = scope => client.emit('notification', { method: 'item/completed', params: {
         ...scope, item: { id: 'user-steer', type: 'userMessage', clientId: steerUuid, content: [] },
       } });
+      notify({ threadId: target.threadId }); // An inferred turn cannot prove steer delivery.
       notify({ ...target, threadId: 'other' });
       notify({ ...target, turnId: 'other' });
       assert.equal(eventsOf(events, 'steerResult').length, 0);
