@@ -83,7 +83,7 @@ async function openChat(page: Page) {
   await page.addInitScript((appVersion) => {
     localStorage.setItem('lastSeenChangelogVersion', appVersion);
     localStorage.setItem('model-selection-state', JSON.stringify({
-      provider: 'claude',
+      provider: localStorage.getItem('test-initial-provider') ?? 'claude',
       ...(localStorage.getItem('codex-custom-models') ? { codexModel: 'flash' } : {}),
       claudeModel: 'claude-sonnet-4-6',
       claudePermissionMode: 'bypassPermissions',
@@ -363,34 +363,41 @@ async function deliverScreenshot(page: Page, requestId: string) {
   await expect(page.locator('.chat-input-box .attachment-item')).toHaveCount(1);
 }
 
-test('a bound Codex first send holds the draft and screenshot until the pair is acknowledged', async ({ page }) => {
-  await page.evaluate(() => localStorage.setItem('codex-custom-models', JSON.stringify([
-    { id: 'flash', label: 'Flash', supplierId: 'b' },
-  ])));
-  await page.reload();
-  const editable = page.locator('.input-editable');
-  await editable.fill('first message');
-  await deliverScreenshot(page, await requestScreenshot(page));
-  await switchToCodex(page);
-  const selections = () => page.evaluate(() => (window as InputTestWindow).__bridgeMessages
-    .filter(line => line.startsWith('set_session_supplier:')).map(line => JSON.parse(line.slice('set_session_supplier:'.length))));
-  await expect.poll(selections).toHaveLength(1);
-  const [selection] = await selections();
-  expect(selection).toMatchObject({ provider: 'codex', modelId: 'flash', supplierId: 'b' });
-  await editable.press('Enter');
-  expect(await sentMessages(page)).toEqual([]);
-  await expect(editable).toHaveText('first message');
-  await expect(page.locator('.attachment-item')).toHaveCount(1);
-  await page.evaluate(request => {
-    window.onSessionSuppliers?.(JSON.stringify({ ...request, activeSupplierId: 'b',
-      suppliers: [{ id: 'b', name: 'Supplier B', available: true }] }));
-    window.onModelConfirmed?.('old-model', 'codex');
-  }, selection);
-  await editable.press('Enter');
-  await expect.poll(() => sentMessages(page)).toEqual(['first message']);
-  expect(await page.evaluate(() => (window as InputTestWindow).__sentAttachments[0])).toHaveLength(1);
-  expect(await selections()).toHaveLength(1);
-});
+for (const initialProvider of ['claude', 'codex']) {
+  test(`a bound Codex first send from ${initialProvider} holds the draft and screenshot until confirmation`, async ({ page }) => {
+    await page.evaluate(provider => {
+      localStorage.setItem('test-initial-provider', provider);
+      localStorage.setItem('codex-custom-models', JSON.stringify([
+        { id: 'flash', label: 'Flash', supplierId: 'b' },
+      ]));
+    }, initialProvider);
+    await page.reload();
+    const editable = page.locator('.input-editable');
+    await editable.fill('first message');
+    await deliverScreenshot(page, await requestScreenshot(page));
+    if (initialProvider === 'claude') await switchToCodex(page);
+    const selections = () => page.evaluate(() => (window as InputTestWindow).__bridgeMessages
+      .filter(line => line.startsWith('set_session_supplier:')).map(line => JSON.parse(line.slice('set_session_supplier:'.length))));
+    await expect.poll(selections).toHaveLength(1);
+    const [selection] = await selections();
+    expect(selection).toMatchObject({ provider: 'codex', modelId: 'flash', supplierId: 'b' });
+    await editable.press('Enter');
+    expect(await sentMessages(page)).toEqual([]);
+    await expect(editable).toHaveText('first message');
+    await expect(page.locator('.attachment-item')).toHaveCount(1);
+    await page.evaluate(request => {
+      window.onSessionSuppliers?.(JSON.stringify({ ...request, activeSupplierId: 'b',
+        suppliers: [{ id: 'b', name: 'Supplier B', available: true }] }));
+      window.onModelConfirmed?.('old-model', 'codex');
+    }, selection);
+    await editable.press('Enter');
+    await expect.poll(() => sentMessages(page)).toEqual(['first message']);
+    expect(await page.evaluate(() => (window as InputTestWindow).__sentAttachments[0])).toHaveLength(1);
+    expect(await selections()).toHaveLength(1);
+    await expect.poll(() => page.evaluate(() =>
+      JSON.parse(localStorage.getItem('model-selection-state') ?? '{}').codexModel)).toBe('flash');
+  });
+}
 
 test('switching CLI in a conversation keeps a multiline draft and its screenshot until submit', async ({ page }) => {
   await page.evaluate(() => {
