@@ -50,7 +50,7 @@ function isQuotaExceededError(err: unknown): boolean {
 /**
  * Validate if an object is a valid Attachment
  */
-function isValidAttachment(obj: unknown): obj is Attachment {
+export function isValidAttachment(obj: unknown): obj is Attachment {
   if (typeof obj !== 'object' || obj === null) return false;
   const att = obj as Record<string, unknown>;
   return (
@@ -229,8 +229,7 @@ export function useAttachmentPersistence({
 
   // Restore draft on mount (uncontrolled mode only)
   useEffect(() => {
-    if (!isFirstMountRef.current) return;
-    if (isControlled) return;
+    if (isControlled || (!isFirstMountRef.current && !recovered?.current)) return;
 
     isFirstMountRef.current = false;
 

@@ -33,7 +33,7 @@ import { parseCodexCommand } from '../../codexCommandDispatcher';
 /** A steer without delivery evidence becomes unconfirmed after this long. */
 export const STEER_TTL_MS = 60_000;
 
-/** Bound on the attempt map; a session cannot have more live steers than this. */
+/** Evict older unconfirmed attempts without stranding in-flight rows. */
 const MAX_STEER_ATTEMPTS = 64;
 
 /**
@@ -45,15 +45,6 @@ export interface SteerQueueApi {
   peekQueuedMessage: (id: string) => QueuedMessage | undefined;
   /** Row is injected into the live turn and waits for a receipt. */
   markSteering: (id: string, attemptId?: string) => void;
-  /**
-   * Row was confirmed inserted into the live turn; it never auto-sends.
-   *
-   * The row stays visible and names its outcome. A confirmed fold uses
-   * `removeSteeredRow` for every provider (the transcript carries the badge),
-   * so this primitive is kept for a provider that records no steer marker in
-   * its own transcript.
-   */
-  markSteered: (id: string) => void;
   /**
    * Row was sent but the CLI never confirmed the insertion (TTL or turn-end
    * backstop). It never auto-sends and must not claim an insertion.
@@ -158,7 +149,7 @@ interface SteerReceiptPayload {
   reason?: string;
 }
 
-type AttemptStatus = 'steering' | 'steered' | 'steered-failed' | 'rejected';
+type AttemptStatus = 'steering' | 'unconfirmed';
 
 interface SteerAttempt {
   /** Wire id: the attempt id, echoed back by every layer. */
@@ -181,11 +172,9 @@ interface SteerAttempt {
   nativeTurnId: string;
   runtimeSessionEpoch: string;
   timer: ReturnType<typeof setTimeout> | null;
-  /** Recovery copy of the queued row; kept until the session switches. */
+  /** Retain the recovery copy only until an authoritative receipt or a session switch. */
   backup: QueuedMessage;
   status: AttemptStatus;
-  /** The CLI confirmed a fold or started a separate turn for this UUID. */
-  deliveryConfirmed: boolean;
   /**
    * True when the row was removed by our own TTL / turn-end delivery backstop
    * (not by the user deleting it). Only then may a late authoritative
@@ -458,7 +447,7 @@ export function registerSteerCallbacks(
    */
   const settleAttemptAsUnconfirmed = (attempt: SteerAttempt, keepRow = false): void => {
     if (attempt.status !== 'steering') return;
-    attempt.status = 'steered';
+    attempt.status = 'unconfirmed';
     disarm(attempt);
     const queue = queueFor(attempt);
     if (keepsSettledRow(attempt)) {
@@ -477,8 +466,6 @@ export function registerSteerCallbacks(
     // row must show a neutral "Sent, not confirmed" label instead of the
     // confirmed "Inserted into this turn" badge (review round 2, item 4).
     // A real fold receipt still upgrades it to the confirmed badge.
-    // Clearing is idempotent; do NOT touch deliveryConfirmed — a late authoritative
-    // `undelivered` must still be able to override this row to `steered-failed`.
     options.setMessages(prev => markSteerUnconfirmed(prev, attempt.steerId));
   };
 
@@ -531,7 +518,6 @@ export function registerSteerCallbacks(
       timer: null,
       backup: cloneQueuedMessage(item),
       status: 'steering',
-      deliveryConfirmed: false,
       removedBySteer: false,
     };
     attempts.set(steerId, attempt);
@@ -561,7 +547,7 @@ export function registerSteerCallbacks(
       queueFor(attempt)?.restore(attempt.backup);
       return outcome;
     }
-    armTtl(attempt);
+    if (attempts.get(steerId) === attempt && attempt.status === 'steering') armTtl(attempt);
     return 'started';
   };
 
@@ -591,17 +577,11 @@ export function registerSteerCallbacks(
     // running the same message separately, so offering a retry would duplicate it.
     const deferred = payload.status === 'undelivered' && payload.reason === 'deferred_to_next_turn';
     if (payload.status === 'folded' || deferred) {
-      if (attempt.deliveryConfirmed || attempt.status === 'rejected' || attempt.status === 'steered-failed') return;
-      attempt.deliveryConfirmed = true;
+      // Terminal attempts need neither a recovery copy nor a tombstone.
+      // A missing ID already makes duplicate and out-of-order receipts no-ops.
+      attempts.delete(steerId);
       disarm(attempt);
-      // Also retires the copy an unconfirmed delivery left in the queue.
-      if (attempt.status !== 'steered' || queue?.peekQueuedMessage(attempt.rowId)) {
-        attempt.status = 'steered';
-        // A confirmed insertion is the terminal state of this row, and every
-        // provider now persists the steer badge in the transcript (the live
-        // bubble plus the history rewrite), so the queue row retires rather
-        // than repeat what the transcript already says. The unconfirmed
-        // backstops below still keep a Codex row, where no badge landed.
+      if (attempt.status === 'steering' || queue?.peekQueuedMessage(attempt.rowId)) {
         queue?.removeSteeredRow(attempt.rowId);
       }
       // The CLI folds a steer with the next tool result, so the assistant can
@@ -639,8 +619,6 @@ export function registerSteerCallbacks(
       // A rejection after the TTL backstop is authoritative: the CLI never took
       // the message, so the row goes back to the queue (LOW-1). A fold always
       // wins — the CLI already read it.
-      if (attempt.deliveryConfirmed) return;
-      if (attempt.status === 'rejected' || attempt.status === 'steered-failed') return;
       // `duplicate_steer_id` is not an ordinary refusal: the daemon already
       // injected this steer, so the reply only names a duplicate replay of the
       // same attempt. Restoring the backup here would hand the message back to
@@ -658,7 +636,7 @@ export function registerSteerCallbacks(
         );
         return;
       }
-      attempt.status = 'rejected';
+      attempts.delete(steerId);
       disarm(attempt);
       // The CLI never took the message: retract the bubble and put the row
       // back. A new steer click starts a fresh attempt id (R2-1).
@@ -693,7 +671,6 @@ export function registerSteerCallbacks(
       // Losing the transport does not prove whether the message was read: keep
       // the neutral bubble, and a copy the user may deliberately send again
       // (requeue asks first, since it may already have run).
-      if (attempt.deliveryConfirmed || attempt.status === 'rejected' || attempt.status === 'steered-failed') return;
       // Mark the row in place; restore (at the head) only if a backstop already removed it.
       const present = !!queue?.peekQueuedMessage(attempt.rowId);
       settleAttemptAsUnconfirmed(attempt, present);
@@ -706,10 +683,8 @@ export function registerSteerCallbacks(
       // Authoritative "not delivered" may override a TTL-settled `steered`
       // row, but never a fold (the CLI already read it) or an earlier
       // terminal receipt.
-      if (attempt.status === 'rejected' || attempt.status === 'steered-failed') return;
-      if (attempt.deliveryConfirmed) return;
       disarm(attempt);
-      attempt.status = 'steered-failed';
+      attempts.delete(steerId);
       // The webview bubble is retracted; a row the provider already persisted
       // for this attempt stays visible with a neutral badge.
       options.setMessages(prev => withoutSteerBubble(prev, steerId, true));

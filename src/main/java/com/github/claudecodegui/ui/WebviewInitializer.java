@@ -508,6 +508,15 @@ public class WebviewInitializer {
                 // that races this gap is caught by the gate: runInDispatch refuses once
                 // beginTeardown has flipped disposed.
                 if (dispatch && message.startsWith("recovery_draft_")) {
+                    UUID token = recoveryDraftToken;
+                    if (token != null && message.equals("recovery_draft_consumed:" + token)) {
+                        runOnEventDispatchThread(() -> {
+                            if (token.equals(recoveryDraftToken) && isCurrentBrowser(currentBridges)
+                                    && currentBridges.isCurrentPage(createdBrowser, pageGeneration)) {
+                                recoveryDraftToken = null;
+                            }
+                        });
+                    }
                     RecoveryDraftHandoff pending = pendingHandoff.get();
                     if (pending != null) {
                         pending.handleMessage(message);
@@ -518,7 +527,6 @@ public class WebviewInitializer {
                         logStartupProgress("frontend_ready", currentBridges);
                         runOnEventDispatchThread(() -> {
                             if (isCurrentBrowser(currentBridges) && currentBridges.isCurrentPage(createdBrowser, pageGeneration)) {
-                                recoveryDraftToken = null;
                                 clearStartupFailureNotice(currentBridges, pageGeneration);
                             }
                         });

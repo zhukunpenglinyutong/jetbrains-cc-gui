@@ -81,23 +81,26 @@ final class CodexSteerLedger {
             if (ledger == null || !Files.isRegularFile(ledger)) {
                 return ids;
             }
-            for (String line : Files.readAllLines(ledger, StandardCharsets.UTF_8)) {
-                if (line.isBlank()) {
-                    continue;
-                }
-                try {
-                    JsonObject entry = JsonParser.parseString(line).getAsJsonObject();
-                    String id = entry.has("steerId") && !entry.get("steerId").isJsonNull()
-                            ? entry.get("steerId").getAsString() : null;
-                    if (id == null || id.isBlank()) {
-                        id = entry.has("steerUuid") && !entry.get("steerUuid").isJsonNull()
-                                ? entry.get("steerUuid").getAsString() : null;
+            try (var reader = Files.newBufferedReader(ledger, StandardCharsets.UTF_8)) {
+                String line;
+                while ((line = reader.readLine()) != null) {
+                    if (line.isBlank()) {
+                        continue;
                     }
-                    if (id != null && !id.isBlank()) {
-                        ids.add(id);
+                    try {
+                        JsonObject entry = JsonParser.parseString(line).getAsJsonObject();
+                        String id = entry.has("steerId") && !entry.get("steerId").isJsonNull()
+                                ? entry.get("steerId").getAsString() : null;
+                        if (id == null || id.isBlank()) {
+                            id = entry.has("steerUuid") && !entry.get("steerUuid").isJsonNull()
+                                    ? entry.get("steerUuid").getAsString() : null;
+                        }
+                        if (id != null && !id.isBlank()) {
+                            ids.add(id);
+                        }
+                    } catch (RuntimeException ignored) {
+                        // One malformed line must not hide the ids recorded around it.
                     }
-                } catch (RuntimeException ignored) {
-                    // One malformed line must not hide the ids recorded around it.
                 }
             }
         } catch (RuntimeException | IOException ignored) {

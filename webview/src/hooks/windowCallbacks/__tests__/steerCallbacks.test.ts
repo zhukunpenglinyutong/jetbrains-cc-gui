@@ -129,6 +129,20 @@ describe('steerCallbacks state machine', () => {
     expect(before.id).toBe(id);
   });
 
+  it('does not arm a new recovery timer after a synchronous terminal receipt', () => {
+    const { harness, hook } = renderSteer();
+    act(() => { hook.result.current.queue.enqueue('fast'); });
+    const id = hook.result.current.queue.queue[0].id;
+    harness.sender.steerMessage.mockImplementationOnce((_item, payload) => {
+      window.onSteerReceipt?.(JSON.stringify({ steerId: payload.steerId, sessionId: 'session-a', status: 'folded' }));
+      return 'started';
+    });
+    const initialTimers = vi.getTimerCount();
+    act(() => { harness.steer.handleSteerFromQueue(id); });
+    expect(vi.getTimerCount()).toBe(initialTimers);
+    expect(hook.result.current.queue.queue).toHaveLength(0);
+  });
+
   it('R1-3: an accepted receipt keeps the row steering and settles once at the TTL', () => {
     const { harness, hook } = renderSteer();
     act(() => { hook.result.current.queue.enqueue('accepted row'); });
@@ -425,15 +439,15 @@ describe('steerCallbacks state machine', () => {
     });
     act(() => {
       hook.result.current.queue.markSteering(ids[0]);
-      hook.result.current.queue.markSteered(ids[1]);
+      hook.result.current.queue.removeSteeredRow(ids[1]);
       hook.result.current.queue.markSteeredFailed(ids[2]);
     });
     act(() => { hook.result.current.setLoading(false); });
 
     expect(onExecute).toHaveBeenCalledExactlyOnceWith('queued', undefined, {});
-    // A delivered steer row keeps its terminal state and is never dispatched.
+    // A delivered steer leaves the queue and is never dispatched.
     expect(hook.result.current.queue.queue.map(item => item.content)).toEqual([
-      'steering', 'steered', 'failed',
+      'steering', 'failed',
     ]);
   });
 
@@ -735,7 +749,7 @@ describe('steerCallbacks state machine', () => {
     const { harness, hook } = renderSteer();
     act(() => { hook.result.current.queue.enqueue('busy row'); });
     const id = hook.result.current.queue.queue[0].id;
-    act(() => { hook.result.current.queue.markSteered(id); });
+    act(() => { hook.result.current.queue.markSteeredUnconfirmed(id); });
 
     act(() => { expect(harness.steer.handleSteerFromQueue(id)).toBe('blocked'); });
     expect(harness.sender.steerMessage).not.toHaveBeenCalled();

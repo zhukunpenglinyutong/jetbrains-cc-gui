@@ -905,6 +905,45 @@ test('frame recovery keeps the latest draft and screenshot with the running chat
   }
 });
 
+test('a slow replacement recovers images without overwriting new input', async ({ page, context }) => {
+  await page.addInitScript(() => { window.__CCGUI_DRAFT_CACHE_KEY__ = 'slow-tab'; });
+  await page.reload();
+  const editor = page.locator('.input-editable');
+  await editor.fill('original');
+  await deliverScreenshot(page, await requestScreenshot(page));
+  const token = await page.evaluate(async () => {
+    const ticket = crypto.randomUUID();
+    await window.__ccguiPrepareRecoveryDraft!(ticket, false);
+    return ticket;
+  });
+  await page.close();
+  const replacement = await context.newPage();
+  await replacement.addInitScript(ticket => {
+    window.__CCGUI_DRAFT_CACHE_KEY__ = 'slow-tab';
+    window.__CCGUI_RECOVERY_DRAFT_TOKEN__ = ticket;
+    const gate = new Promise<void>(resolve => window.addEventListener('releaseRecovery', () => resolve(), { once: true }));
+    const match = Cache.prototype.match;
+    Cache.prototype.match = async function (request, options) {
+      if (request instanceof Request && request.url.includes('?recovery=')) await gate;
+      return match.call(this, request, options);
+    };
+  }, token);
+  await openChat(replacement);
+  const input = replacement.locator('.input-editable');
+  await input.fill('new input');
+  await replacement.evaluate(() => window.dispatchEvent(new Event('releaseRecovery')));
+  const merge = replacement.locator('.draft-recovery button').first();
+  await expect(merge).toBeVisible();
+  await expect(input).toHaveText('new input');
+  await merge.click();
+  await expect(input).toHaveText('new input original', { useInnerText: true });
+  await expect(replacement.locator('.attachment-item')).toHaveCount(1);
+  await expect(merge).toHaveCount(0);
+  await expect.poll(() => replacement.evaluate(() => (window as InputTestWindow).__bridgeMessages))
+    .toContain('recovery_draft_consumed:' + token);
+  await replacement.close();
+});
+
 test('denied client draft storage does not prevent typing or sending', async ({ page }) => {
   await page.addInitScript(() => {
     window.__CCGUI_DRAFT_CACHE_KEY__ = 'storage-denied';

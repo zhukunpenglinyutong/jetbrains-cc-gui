@@ -298,7 +298,7 @@ public final class SelectionFloatingToolbarController implements Disposable {
                 tracker.clear();
                 return;
             }
-            obstacles.attach(editor, popup, () -> repositionIfOverlapping(editor, popup));
+            obstacles.attach(editor, popup, () -> scheduleRepositionCheck(editor, popup, 16));
             if (obstacle == null) {
                 scheduleRepositionCheck(editor, popup, RECHECK_OBSTACLE_DELAY_MS);
             }
@@ -339,8 +339,8 @@ public final class SelectionFloatingToolbarController implements Disposable {
     }
 
     private void scheduleRepositionCheck(@NotNull Editor editor, @NotNull JBPopup popup, int delayMs) {
-        repositionAlarm.cancelAllRequests();
         if (!disposed && !project.isDisposed() && activePopup == popup) {
+            repositionAlarm.cancelAllRequests();
             repositionAlarm.addRequest(() -> repositionIfOverlapping(editor, popup), delayMs);
         }
     }

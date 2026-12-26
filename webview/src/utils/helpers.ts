@@ -48,17 +48,6 @@ export const truncatePathFromStart = (path: string, maxLength = 36) => {
   return `…${separator}${tail}${trailingSeparator}`;
 };
 
-/** Format SDK timestamps and Java epoch milliseconds in the current local time zone. */
-export const formatTime = (timestamp?: string | number | Date, timeZone?: string): string => {
-  if (timestamp == null || timestamp === '') return '';
-  const date = timestamp instanceof Date ? timestamp : new Date(timestamp);
-  if (!Number.isFinite(date.getTime())) return '';
-  return date.toLocaleString(undefined, {
-    timeZone, year: 'numeric', month: '2-digit', day: '2-digit',
-    hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
-  });
-};
-
 /**
  * Format seconds to countdown string (mm:ss)
  * @param seconds - Total seconds to format

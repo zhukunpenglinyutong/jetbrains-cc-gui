@@ -609,7 +609,10 @@ public class HistoryMessageInjectorTest {
         assertTrue(accumulator.retainedBytes() > budget - 500_000);
         accumulator.accept(responseItemUserRecord("中".repeat(1_500_000)));
         assertTrue(accumulator.retainedBytes() <= budget);
-        assertNull(accumulator.pendingMessage());
+        try (accumulator) {
+            assertEquals(1_500_000, accumulator.pendingMessage().get("content").getAsString().length());
+            assertTrue(accumulator.retainedBytes() <= budget);
+        }
     }
 
     @Test

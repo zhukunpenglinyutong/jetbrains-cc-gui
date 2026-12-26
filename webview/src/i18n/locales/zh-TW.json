@@ -87,6 +87,8 @@
     "optional": "Optional"
   },
   "chat": {
+    "mergeRecoveredDraft": "將復原的草稿附加到目前輸入",
+    "discardRecoveredDraft": "捨棄復原的草稿",
     "planUsage": {
       "title": "Claude 額度詳情",
       "balanceLabel": "餘額：",

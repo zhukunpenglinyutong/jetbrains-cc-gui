@@ -125,6 +125,8 @@
     "optional": "可选"
   },
   "chat": {
+    "mergeRecoveredDraft": "将恢复的草稿追加到当前输入",
+    "discardRecoveredDraft": "丢弃恢复的草稿",
     "codexImageRequired": "Codex 无法发送 {{file}}。请改用非空图片或移除此文件。",
     "queueRecovery": {
       "label": "队列恢复",

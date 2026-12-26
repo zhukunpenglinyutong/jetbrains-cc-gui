@@ -47,9 +47,9 @@ const normalizeToolUseId = (toolUseId) => toolUseId?.trim() || undefined;
 // Java claims the request by renaming it to .pending. Only a consumed
 // approval may commit a remembered decision. Older watchers delete the
 // request on dispatch and need no acknowledgement.
-function acknowledgeApproval(requestFile) {
+function acknowledgeApproval(requestFile, required = false) {
   const pending = requestFile + '.pending';
-  if (existsSync(pending)) renameSync(pending, requestFile + '.accepted');
+  if (required || existsSync(pending)) renameSync(pending, requestFile + '.accepted');
 }
 
 function finishExchange(requestFile, responseFile) {
@@ -239,7 +239,7 @@ export async function requestAskUserQuestionAnswers(input, toolUseId, signal) {
  * @param {Object} input - ExitPlanMode tool parameters (contains allowedPrompts)
  * @param {string} [toolUseId] Claude call owning the approval in the transcript
  * @param {AbortSignal} [signal] SDK cancellation
- * @param {(mode: string) => Promise<string>} [applyMode] Mode accepted by the runtime
+ * @param {(mode: string, confirm: () => boolean) => Promise<string|null>} [applyMode] Mode accepted by the runtime
  * @returns {Promise<Object>} - { approved: boolean, targetMode: string, message?: string }
  */
 export async function requestPlanApproval(input, toolUseId, signal, applyMode) {
@@ -323,9 +323,24 @@ export async function requestPlanApproval(input, toolUseId, signal, applyMode) {
           });
 
           if (approved) {
-            if (applyMode && await applyMode(targetMode) !== targetMode) return { approved: false };
-            if (signal?.aborted) return { approved: false };
-            acknowledgeApproval(requestFile);
+            // The live runtime confirms inside its transition queue. Keep the legacy
+            // callback path for callers without a persistent runtime.
+            // If Java retires a claimed request during the SDK call, the rename must fail.
+            const claimed = existsSync(requestFile + '.pending');
+            let confirmed = false;
+            const confirm = () => {
+              if (confirmed) return true;
+              if (signal?.aborted) return false;
+              try {
+                acknowledgeApproval(requestFile, claimed);
+                confirmed = true;
+                return true;
+              } catch {
+                return false;
+              }
+            };
+            if (applyMode && await applyMode(targetMode, confirm) !== targetMode) return { approved: false };
+            if (!confirm()) return { approved: false };
           }
           return { approved, targetMode, message };
         } catch (e) {

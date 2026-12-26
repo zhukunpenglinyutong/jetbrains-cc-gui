@@ -194,6 +194,24 @@ public class CodexMcpServerManagerTest {
     }
 
     @Test
+    public void endpointChangeRequiresTheWholeOriginalRevision() throws Exception {
+        String original = "[mcp_servers.a]\nurl='https://a.invalid'\n";
+        CodexSettingsManager settings = settingsWithConfig(original);
+        CodexMcpServerManager manager = new CodexMcpServerManager(settings, () -> true);
+        JsonObject request = manager.getMcpServers().get(0);
+        request.add("originalConfig", request.deepCopy());
+        request.getAsJsonObject("server").addProperty("url", "https://b.invalid");
+        for (String extra : new String[]{"required = true\n", "[mcp_servers.a.http_headers]\nX='new'\n"}) {
+            Files.writeString(settings.getConfigTomlPath(), original + extra);
+            assertThrows(IOException.class, () -> manager.upsertMcpServer(request));
+            assertEquals(original + extra, Files.readString(settings.getConfigTomlPath()));
+        }
+        Files.writeString(settings.getConfigTomlPath(), original);
+        manager.upsertMcpServer(request);
+        assertEquals(request.get("server"), manager.getMcpServers().get(0).get("server"));
+    }
+
+    @Test
     public void switchRejectsChangesToArgumentsAndUnmodelledOptions() throws Exception {
         String initial = "[mcp_servers.a]\ncommand='node'\nargs=['first.js']\nenabled=false\nrequired=true\n";
         CodexSettingsManager settings = settingsWithConfig(initial);

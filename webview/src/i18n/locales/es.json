@@ -89,6 +89,8 @@
     "optional": "Optional"
   },
   "chat": {
+    "mergeRecoveredDraft": "Añadir el borrador recuperado al texto actual",
+    "discardRecoveredDraft": "Descartar el borrador recuperado",
     "codexImageRequired": "Codex no puede enviar {{file}}. Adjunta una imagen no vacía o quita el archivo.",
     "queueRecovery": {
       "label": "Recuperación de la cola",

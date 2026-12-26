@@ -89,6 +89,8 @@
     "optional": "Optional"
   },
   "chat": {
+    "mergeRecoveredDraft": "मौजूदा इनपुट में पुनर्प्राप्त ड्राफ़्ट जोड़ें",
+    "discardRecoveredDraft": "पुनर्प्राप्त ड्राफ़्ट हटाएँ",
     "codexImageRequired": "Codex {{file}} नहीं भेज सकता। कोई ऐसी इमेज जोड़ें जो खाली न हो या फ़ाइल हटाएँ।",
     "queueRecovery": {
       "label": "कतार की बहाली",

@@ -11,10 +11,10 @@ import com.intellij.openapi.diagnostic.Logger;
 
 import javax.swing.*;
 import java.io.IOException;
-import java.util.List;
 import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * MCP server management message handler.
@@ -22,6 +22,8 @@ import java.util.concurrent.TimeUnit;
 public class McpServerHandler extends BaseMessageHandler {
 
     private static final Logger LOG = Logger.getInstance(McpServerHandler.class);
+
+    private final AtomicLong listGeneration = new AtomicLong();
 
     private static final String[] SUPPORTED_TYPES = {
         "get_mcp_servers",
@@ -79,27 +81,38 @@ public class McpServerHandler extends BaseMessageHandler {
      * Get all MCP servers.
      */
     private void handleGetMcpServers() {
+        long generation = listGeneration.incrementAndGet();
+        ApplicationManager.getApplication().executeOnPooledThread(() -> loadServers(generation));
+    }
+
+    private void publishServers(long generation, Runnable publish) {
+        ApplicationManager.getApplication().invokeLater(() -> {
+            if (!context.isDisposed() && generation == listGeneration.get()) {
+                publish.run();
+            }
+        });
+    }
+
+    private void loadServers(long generation) {
+        if (context.isDisposed() || generation != listGeneration.get()) {
+            return;
+        }
         try {
             // Get project path for reading project-level MCP configuration
             String projectPath = context.getProject() != null
                 ? context.getProject().getBasePath()
                 : null;
 
-            String token = context.getSettingsService().mcpSourceToken(projectPath);
-            List<JsonObject> servers = context.getSettingsService().getMcpServersWithProjectPath(projectPath);
-            if (!token.equals(context.getSettingsService().mcpSourceToken(projectPath))) {
-                throw new IOException("MCP source changed while loading");
-            }
-            Gson gson = new Gson();
-            String serversJson = gson.toJson(servers);
+            var snapshot = context.getSettingsService().getMcpServerSnapshot(projectPath);
+            String serversJson = escapeJs(new Gson().toJson(snapshot.servers()));
             JsonObject syncStatus = new JsonObject();
             syncStatus.addProperty("syncPending", context.getSettingsService().isMcpSyncPending());
 
-            LOG.info("[McpServerHandler] Loaded " + servers.size() + " MCP servers for project: "
+            LOG.info("[McpServerHandler] Loaded " + snapshot.servers().size() + " MCP servers for project: "
                 + (projectPath != null ? projectPath : "(no project)"));
 
-            ApplicationManager.getApplication().invokeLater(() -> {
-                callJavaScript("window.updateMcpServers", escapeJs(serversJson), token);
+            publishServers(generation, () -> {
+                callJavaScript("window.updateMcpServers", serversJson, snapshot.sourceToken());
                 callJavaScript("window.onMcpMutationResult", escapeJs(syncStatus.toString()));
             });
         } catch (Exception e) {
@@ -113,7 +126,7 @@ public class McpServerHandler extends BaseMessageHandler {
             }
             // Send empty array so frontend exits loading state instead of hanging,
             // and say why: a silent empty list looks exactly like lost servers.
-            ApplicationManager.getApplication().invokeLater(() -> {
+            publishServers(generation, () -> {
                 callJavaScript("window.updateMcpServers", escapeJs("[]"));
                 String errorMsg = escapeJs(com.github.claudecodegui.i18n.ClaudeCodeGuiBundle.message(
                         "mcp.loadServersFailedWithReason", reason));
@@ -297,6 +310,10 @@ public class McpServerHandler extends BaseMessageHandler {
             }
             String id = server.get("id").getAsString();
             reply.addProperty("id", id);
+            if ("add".equals(operation) && reply.has("requestId") && server.has("deferRefresh")
+                    && server.remove("deferRefresh").getAsBoolean()) {
+                reply.addProperty("deferRefresh", true);
+            }
             String project = context.getProject() == null ? null : context.getProject().getBasePath();
             server.remove("deleteOnly");
             server.remove("createOnly");
@@ -344,7 +361,7 @@ public class McpServerHandler extends BaseMessageHandler {
             } else if (!reply.get("ok").getAsBoolean()) {
                 callJavaScript("window.showError", escapeJs("MCP operation failed"));
             }
-            if (reply.get("ok").getAsBoolean()) {
+            if (reply.get("ok").getAsBoolean() && !reply.has("deferRefresh")) {
                 handleGetMcpServers();
                 if ("toggle".equals(operation)) {
                     handleGetMcpServerStatus();
