@@ -196,7 +196,7 @@ const testPackagedTabs = (cacheMode: 'enabled' | 'unavailable' | 'write-denied')
       // This lazy chunk imports React from the entry module. Reopening it must
       // reuse the running app rather than evaluate a second entry/React copy.
       const back = page.locator('button:has(.codicon-arrow-left)');
-      const usageTab = page.locator('.codicon-graph');
+      const usageTab = page.locator('[data-settings-tab=usage]');
       for (let visit = 0; visit < 2; visit++) {
         await page.locator('.header button:has(.codicon-settings-gear)').click();
         if (!visit) {
@@ -506,7 +506,7 @@ const testPackagedTabs = (cacheMode: 'enabled' | 'unavailable' | 'write-denied')
           await expect(preview).toHaveAttribute('alt', /2025-02-03 – 2025-02-09/);
           await page.keyboard.press('Escape');
           await back.click();
-          await expect(page.getByRole('heading', { name: 'Basic Configuration' })).toBeVisible();
+          await expect(page.getByRole('group', { name: 'Basic Configuration', exact: true })).toBeVisible();
           await page.setViewportSize({ width: 1280, height: 900 });
           await usageTab.click();
           await usageTab.click();
@@ -532,7 +532,7 @@ const testPackagedTabs = (cacheMode: 'enabled' | 'unavailable' | 'write-denied')
         await back.click();
         await expect(root).toHaveCount(0);
         await expect(usageTab).toBeVisible();
-        await expect(page.getByRole('heading', {name: visit ? 'Basic Configuration' : 'Community', exact: true})).toBeVisible();
+        await expect(page.getByRole(visit ? 'group' : 'heading', {name: visit ? 'Basic Configuration' : 'Community', exact: true})).toBeVisible();
         await back.click();
         await expect(input).toBeVisible();
         if (!visit) {

@@ -14,9 +14,8 @@ export function emitSendError(message, label = 'CLI') {
 }
 
 export function emitSessionId(sessionId) {
-  if (sessionId) {
-    console.log(`[SESSION_ID] ${sessionId}`);
-  }
+  const id = normalizeSessionId(sessionId);
+  if (id) console.log(`[SESSION_ID] ${id}`);
 }
 
 export function emitUsage(usage) {
@@ -115,10 +114,27 @@ export function safePromptArg(text) {
   return text ?? '';
 }
 
-export function isNonEmptySessionId(value) {
-  if (typeof value !== 'string') return false;
+/** Validate the original value before trimming can hide a line break. */
+export function normalizeSessionId(value) {
+  if (typeof value !== 'string' || /[\r\n]/.test(value)) return '';
   const trimmed = value.trim();
-  if (!trimmed || trimmed === '.' || trimmed.includes('..')) return false;
-  if (trimmed.includes('/') || trimmed.includes('\\')) return false;
-  return true;
+  if (trimmed === '.' || trimmed.includes('..')) return '';
+  if (trimmed.includes('/') || trimmed.includes('\\')) return '';
+  return trimmed;
+}
+
+export function isNonEmptySessionId(value) {
+  return normalizeSessionId(value) !== '';
+}
+
+/** An invalid resume must fail before a CLI can silently start a fresh conversation. */
+export function rejectInvalidResume(sessionId) {
+  if (sessionId == null || isNonEmptySessionId(sessionId)) return null;
+  if (typeof sessionId === 'string' && /^[ \t]*$/.test(sessionId)) return null;
+
+  const error = 'Cannot resume the conversation because the session ID is invalid.';
+  beginStream();
+  emitSendError(error);
+  endStream();
+  return { outcome: 'error', error };
 }

@@ -129,7 +129,9 @@ export function PlanUsageTooltip({ tooltip, details, summary, className, childre
       trigger={pinned ? [] : ['hover', 'focus']}
       placement={layout.placement}
       color="var(--dropdown-bg)"
-      classNames={{ root: 'plan-usage-tooltip' }}
+      // Skip the default zoom and its startup frames. The card fades in on mount.
+      motion={details ? { motionName: '' } : undefined}
+      classNames={{ root: details ? 'plan-usage-tooltip plan-usage-card' : 'plan-usage-tooltip' }}
       styles={{ root: { width: details ? TOOLTIP_WIDTH : undefined, maxWidth: TOOLTIP_WIDTH } }}
       mouseEnterDelay={0.15}
       mouseLeaveDelay={0.2}

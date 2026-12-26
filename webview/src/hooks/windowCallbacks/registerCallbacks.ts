@@ -117,7 +117,7 @@ export function registerWindowCallbacks(
   const flushDeferredInterTurnOutput = registerMessageCallbacks(options, resetTransientUiState, requestHistoryRenderCommit);
   const disposeStreamingReplay = registerStreamingCallbacks(options, flushDeferredInterTurnOutput);
 
-  // Steer capability probe (design §2.1): once per foreground Claude turn, on
+  // Steer capability probe (design §2.1): once per foreground turn, on
   // `onStreamStart`. The answer is the only source of `capabilities.steer`, so
   // nothing is cached here and a turn with no live runtime answers false. A
   // replay re-establishes a turn whose page was reloaded, so it probes too —
@@ -127,15 +127,20 @@ export function registerWindowCallbacks(
     window.onStreamStart = (...args) => {
       streamStartHandler(...args);
       if (window.__sessionTransitioning) return;
-      if (options.currentProviderRef.current !== 'claude') return;
-      // A Claude turn with a live CLI supports steer (the daemon's own gate is
-      // cancelAsyncMessage, which a live Claude SDK runtime always has). The
-      // request/response probe can be lost in the daemon-start race, so enable
-      // optimistically and let an explicit `steer:false` answer turn it off.
-      // A click against an unsupported runtime is rejected and requeued, never
-      // dropped, so a briefly stale button is safe.
-      options.applySteerCapabilities?.({ steer: true });
-      sendBridgeEvent('steerCapabilitiesRequest', '');
+      const provider = options.currentProviderRef.current;
+      if (provider !== 'claude' && provider !== 'codex') return;
+      // A new turn invalidates the previous turn's native binding, so the probe
+      // is re-armed from empty below. Clearing first means a late answer for the
+      // turn that just ended cannot be mistaken for this turn's binding, and a
+      // binding left over from a session/provider switch never survives here.
+      const requestId = provider === 'codex' ? `probe-${Date.now()}-${Math.random().toString(36).slice(2)}` : '';
+      if (options.steerTurnRef) {
+        options.steerTurnRef.current = provider === 'codex'
+          ? { threadId: '', turnId: '', requestId, sessionId: options.currentSessionIdRef.current }
+          : { threadId: '', turnId: '' };
+      }
+      options.applySteerCapabilities?.({ steer: provider === 'claude' });
+      sendBridgeEvent('steerCapabilitiesRequest', requestId);
     };
   }
   registerSessionAndSdkCallbacks(options, tRef);
@@ -158,6 +163,8 @@ export function registerWindowCallbacks(
       addToast: options.addToast,
       setMessages: options.setMessages,
       currentSessionIdRef: options.currentSessionIdRef,
+      currentProviderRef: options.currentProviderRef,
+      steerTurnRef: options.steerTurnRef,
       streamingTurnIdRef: options.streamingTurnIdRef,
       captureStreamingAssistantPatch: options.captureStreamingAssistantPatch,
       steerQueueRef: options.steerQueueRef,
@@ -179,10 +186,26 @@ export function registerWindowCallbacks(
   }
   window.onSteerCapabilities = (json: string) => {
     try {
-      const capabilities = JSON.parse(json) as { steer?: unknown; sessionId?: string };
-      if (options.currentProviderRef.current !== 'claude') return;
+      const capabilities = JSON.parse(json);
+      const provider = options.currentProviderRef.current;
+      if (provider !== 'claude' && provider !== 'codex') return;
+      if (capabilities.provider && provider !== capabilities.provider) return;
       const sessionId = options.currentSessionIdRef.current;
       if (sessionId && capabilities.sessionId && capabilities.sessionId !== sessionId) return;
+      if (provider === 'codex') {
+        const probe = options.steerTurnRef?.current;
+        if (!probe?.requestId || capabilities.requestId !== probe.requestId || !sessionId
+            || capabilities.sessionId !== sessionId || (probe.sessionId && probe.sessionId !== sessionId)) return;
+        const { threadId, turnId, runtimeSessionEpoch } = capabilities;
+        const enabled = capabilities.steer === true && threadId === sessionId
+          && typeof turnId === 'string' && !!turnId.trim()
+          && typeof runtimeSessionEpoch === 'string' && !!runtimeSessionEpoch.trim();
+        options.steerTurnRef!.current = enabled ? { threadId, turnId, runtimeSessionEpoch }
+          : { threadId: '', turnId: '' };
+        options.applySteerCapabilities?.({ steer: enabled });
+        return;
+      }
+      if (capabilities.requestId) return;
       options.applySteerCapabilities?.({ steer: capabilities.steer === true });
     } catch {
       // Ignore malformed capability answers; the probe runs again next turn.

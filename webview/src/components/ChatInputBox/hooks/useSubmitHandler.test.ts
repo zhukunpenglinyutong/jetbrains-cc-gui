@@ -2,6 +2,7 @@ import { bindSideQuestionSession } from '../../../utils/sideQuestionStore';
 import { renderHook } from '@testing-library/react';
 import type { Attachment } from '../types.js';
 import { useSubmitHandler } from './useSubmitHandler.js';
+import { publishNativeCodexSkills, rememberNativeCodexSkill } from '../providers/dollarCommandProvider';
 import { updateCodexReasoningCapabilities } from '../../../utils/codexReasoningCapabilities';
 import { advanceTranscriptIdentity, finishSessionTransition, prepareSessionTransition } from '../../../utils/sessionTransitionState';
 
@@ -33,6 +34,32 @@ function createAttachment(id: string): Attachment {
 }
 
 describe('useSubmitHandler', () => {
+  it('captures the chosen skill before the deferred submit runs, even without file chips', () => {
+    vi.useFakeTimers();
+    try {
+      publishNativeCodexSkills(['/one/SKILL.md', '/two/SKILL.md'].map(path => ({ name: 'check', path })));
+      const select = (path: string) => rememberNativeCodexSkill({
+        id: path, label: '$check', nativeSkillPath: path, description: '', contentType: 'skill', category: 'skill',
+      });
+      const onSubmit = vi.fn();
+      const close = vi.fn();
+      const { result } = renderHook(() => useSubmitHandler({
+        getTextContent: () => '$check', invalidateCache: vi.fn(), attachments: [],
+        sdkStatusLoading: false, sdkInstalled: true, currentProvider: 'codex', clearInput: vi.fn(),
+        externalAttachments: undefined, setInternalAttachments: vi.fn(),
+        fileCompletion: { close }, commandCompletion: { close }, agentCompletion: { close },
+        promptCompletion: { close }, dollarCommandCompletion: { close }, recordInputHistory: vi.fn(),
+        onSubmit, t: key => key,
+      }));
+      select('/one/SKILL.md');
+      result.current();
+      select('/two/SKILL.md');
+      vi.runAllTimers();
+      expect(onSubmit).toHaveBeenCalledWith('$check', undefined,
+        expect.objectContaining({ skills: [{ name: 'check', path: '/one/SKILL.md' }] }));
+    } finally { vi.useRealTimers(); }
+  });
+
   it('preserves the text and attachment draft while restored Ultra awaits native capabilities', () => {
     vi.useFakeTimers();
     try {
@@ -44,7 +71,7 @@ describe('useSubmitHandler', () => {
       const onSubmit = vi.fn();
       const addToast = vi.fn();
       const close = vi.fn();
-      const attachments = [createAttachment('a1')];
+      const attachments = [{ ...createAttachment('a1'), fileName: 'a1.png', mediaType: 'image/png' }];
       const { result } = renderHook(() => useSubmitHandler({
         getTextContent: () => 'keep this draft', invalidateCache: vi.fn(), attachments,
         sdkStatusLoading: false, sdkInstalled: true, currentProvider: 'codex',

@@ -3,6 +3,7 @@ import {
   buildVersionOptions,
   getRequestedVersion,
   getVersionAction,
+  resolveVersionSelection,
 } from './versioning';
 
 describe('DependencySection versioning helpers', () => {
@@ -46,4 +47,16 @@ describe('DependencySection versioning helpers', () => {
     })).toEqual(['0.2.90', '0.2.89', '0.2.88', '0.2.81']);
   });
 
+  it('prefers the remote stable tag to a newer release and preserves a deliberate rollback', () => {
+    const options = ['0.3.360', '0.3.358', '0.3.311', '0.3.220'];
+    expect(resolveVersionSelection(options, 'v0.3.311', 'v0.3.358').target).toBe('0.3.358');
+    expect(resolveVersionSelection(options, '0.3.311', '0.3.358', '0.3.220').target).toBe('0.3.220');
+    expect(resolveVersionSelection(options, '0.3.360', '0.3.358').target).toBe('0.3.360');
+  });
+
+  it('does not advertise an unavailable stable version or keep an invalid selection', () => {
+    expect(resolveVersionSelection(['0.3.311'], '0.3.311', '0.3.358', '0.3.220')).toEqual({
+      current: '0.3.311', stable: undefined, target: '0.3.311',
+    });
+  });
 });

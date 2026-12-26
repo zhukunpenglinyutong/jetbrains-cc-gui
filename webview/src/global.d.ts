@@ -11,6 +11,8 @@ interface Window {
   /** Legacy windowed-JCEF repaint requested after its IntelliJ content tab is activated. */
   onTabActivated?: (remote?: boolean | string) => void;
   __CCGUI_DRAFT_CACHE_KEY__?: string;
+  __CCGUI_RECOVERY_DRAFT_TOKEN__?: string;
+  __ccguiPrepareRecoveryDraft?: (token: string, reload?: boolean) => Promise<void>;
   /** Java's open chat windows; deletes persisted drafts of closed windows in the same scope. */
   pruneClosedDrafts?: (json: string) => void;
 
@@ -107,6 +109,7 @@ interface Window {
   /** Answer (or error) for a /btw side question, correlated by requestId. */
   onSideQuestionResult?: (json: string) => void;
 
+  onMcpMutationResult?: (json: string) => void;
   onSubagentHistoryChunk?: (transferId: string, chunk: string, isFinal: string | boolean) => void;
   beginCodexHistoryPage?: (json: string) => void;
   appendCodexHistoryPageBatch?: (pageId: string, json: string, batchIndex?: string) => void;
@@ -374,7 +377,7 @@ interface Window {
   /**
    * Update MCP servers list
    */
-  updateMcpServers?: (json: string) => void;
+  updateMcpServers?: (json: string, sourceToken?: string) => void;
 
   /**
    * Update MCP server connection status
@@ -392,7 +395,7 @@ interface Window {
   /**
    * Update Codex MCP servers list (from ~/.codex/config.toml)
    */
-  updateCodexMcpServers?: (json: string) => void;
+  updateCodexMcpServers?: (json: string, sourceToken?: string) => void;
 
   /**
    * Update Codex MCP server connection status

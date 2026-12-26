@@ -1,7 +1,10 @@
 import { useState, useCallback, useEffect, useRef } from 'react';
+import { invalidateRecoveryDraft } from '../contexts/draftStorage';
+import { useRecoveryDraftGuard } from '../components/ChatInputBox/hooks/useAttachmentPersistence';
 import type { Attachment, FileTagSpan, QueueMessageMetadata } from '../components/ChatInputBox/types';
 import { makeQuoteToken, quoteTokenRegex, registerQuote, restoreQuotes, snapshotQuotes } from '../components/ChatInputBox/utils/quoteRegistry';
 import { checkPendingRows, setQueuePending } from './queueRecoveryPending';
+import { selectedCodexSkillInputs } from '../components/ChatInputBox/providers/codexSkillSelection';
 import { useQueueRecovery } from './useQueueRecovery';
 import type { QueueRecoveryScope } from './useQueueRecovery';
 import type { QueueBackup } from './queueRecoveryBridge';
@@ -10,22 +13,40 @@ import type { QueueBackup } from './queueRecoveryBridge';
  * Delivery state of a queued row.
  * - `queued` waits for the idle dispatcher (absent means `queued`).
  * - `steering` is already injected into the live turn and waits for a receipt.
- * - `steered` was settled as delivered by a fold or the turn-end backstop.
+ * - `steered` is a legacy status. A confirmed fold now removes the queue row.
+ * - `steered-unconfirmed` was sent, but the CLI never confirmed the insertion.
  * - `steered-failed` was authoritatively not delivered; it never auto-sends.
+ *
+ * Every steered row keeps its own state: the row a user steered first never
+ * hides or steals the state of a row steered after it.
  */
-export type QueuedMessageStatus = 'queued' | 'steering' | 'steered' | 'steered-failed';
+export type QueuedMessageStatus =
+  | 'queued'
+  | 'steering'
+  | 'steered'
+  | 'steered-unconfirmed'
+  | 'steered-failed';
 
 export interface QueuedMessage extends QueueMessageMetadata {
   id: string;
   content: string;
   attachments?: Attachment[];
   dispatching?: boolean;
+  steerAttemptId?: string;
   queuedAt: number;
   /**
    * Absent means `queued`, so rows created before steering existed stay valid.
    * Only `queued` (and absent) rows are handed to the idle dispatcher.
    */
   status?: QueuedMessageStatus;
+  /**
+   * Why the last steer attempt on this row ended the way it did.
+   *
+   * Set for `steered-failed` (not delivered) and `steered-rejected` (refused
+   * before injection) so the row can name the reason instead of only
+   * colouring its border.
+   */
+  steerReason?: string;
 }
 
 // A recovered quote must not overwrite a token still in the open draft.
@@ -69,7 +90,7 @@ export interface UseMessageQueueOptions {
   /** Whether AI is currently processing */
   isLoading: boolean;
   /** Synchronous handoff: started a turn, handled locally, or refused the message. */
-  onExecute: (content: string, attachments?: Attachment[], fileReferences?: QueuedMessage['fileReferences']) => MessageDispatchResult;
+  onExecute: (content: string, attachments?: Attachment[], fileReferences?: QueuedMessage['fileReferences'], metadata?: QueueMessageMetadata) => MessageDispatchResult;
   /** Changes only when a condition that refused dispatch can have changed. */
   retryKey?: unknown;
   recoveryScope?: QueueRecoveryScope;
@@ -95,11 +116,26 @@ export interface UseMessageQueueReturn {
   /** Reorder the queue by an ordered list of ids (index 0 executes first) */
   reorder: (orderedIds: string[]) => void;
   /** Mark a row as injected into the live turn and waiting for a receipt */
-  markSteering: (id: string) => void;
-  /** Settle a row as delivered (fold or turn-end backstop); it never auto-sends */
-  markSteered: (id: string) => void;
+  markSteering: (id: string, attemptId?: string) => void;
+  /**
+   * Settle a row as sent but not confirmed (TTL or turn-end backstop).
+   *
+   * The CLI may still hold the message, so the row must not claim it was
+   * inserted. It stays visible and never auto-sends.
+   */
+  markSteeredUnconfirmed: (id: string) => void;
   /** Settle a row as authoritatively not delivered; it never auto-sends */
-  markSteeredFailed: (id: string) => void;
+  markSteeredFailed: (id: string, reason?: string) => void;
+  /**
+   * Settle a row as refused before injection.
+   *
+   * The row goes back to the queue so it can be sent again — the CLI never took
+   * it — but it keeps the refusal reason, so the row can say why instead of
+   * silently looking like an untouched message.
+   */
+  markSteeredRejected: (id: string, reason?: string) => void;
+  /** A confirmed insertion is represented only by its transcript row. */
+  removeSteeredRow: (id: string) => void;
   /**
    * Turn a `steered-failed` row back into `queued` in place (same id, quotes
    * and attachments). Any other status is left untouched.
@@ -128,10 +164,30 @@ export interface UseMessageQueueReturn {
   };
 }
 
-/** Copy of the item with no `status`, i.e. back to the default `queued` state. */
+/**
+ * Copy of the item with no `status`, i.e. back to the default `queued` state.
+ *
+ * The previous steer outcome is dropped as well: a row that returns to the
+ * queue must not keep the reason of an attempt that never happened.
+ */
 function withoutStatus(item: QueuedMessage): QueuedMessage {
   const next = { ...item };
   delete next.status;
+  delete next.steerAttemptId;
+  delete next.steerReason;
+  return next;
+}
+
+/**
+ * Explicit-retry copy: `queued` with the recovery `dispatching` marker cleared,
+ * keeping id / attachments / quotes / position. Used by every surface that
+ * retries a settled steer row (the queue row button and the recovery notice),
+ * so ONE confirmation is enough — the previous two-step behaviour (restore to
+ * review state, then requeue again) left orphan rows stuck.
+ */
+function requeuedCopy(item: QueuedMessage): QueuedMessage {
+  const next = withoutStatus(item);
+  delete next.dispatching;
   return next;
 }
 
@@ -197,7 +253,7 @@ export function useMessageQueue({
   const [busy, setBusy] = useState(false);
   const restoringRef = useRef(false);
   const dispatchingRef = useRef(false);
-  const unresolvedRestoreRef = useRef<{ owner: string; requestedIds: Set<string> } | null>(null);
+  const unresolvedRestoreRef = useRef<{ owner: string; requestedIds: Set<string>; retryId?: string } | null>(null);
   const [queue, setQueue] = useState<QueuedMessage[]>([]);
   const paused = restoredIdsRef.current.size > 0;
   const latest = useRef({ isLoading, onExecute, paused, backend, retryKey });
@@ -225,6 +281,10 @@ export function useMessageQueue({
   // never sends a message an edit already took, even when either lands
   // between a render and its effects.
   const queueRef = useRef<QueuedMessage[]>(queue);
+  // A queued message belongs to this page until the host confirms its attachments and manifest.
+  const queueSaved = useRef(true);
+  useRecoveryDraftGuard(useCallback(() =>
+    restoringRef.current || dispatchingRef.current || !queueSaved.current, []));
 
   useEffect(() => {
     // A rejected switch can return to an owner whose restore committed without a reply.
@@ -237,10 +297,13 @@ export function useMessageQueue({
   const save = useCallback((items: QueuedMessage[]) => {
     const current = latest.current.backend;
     if (!current.enabled || !current.ready || restoringRef.current || dispatchingRef.current) return;
-    void current.request('write', items).catch(() => {});
+    void current.request('write', items).then(() => {
+      if (latest.current.backend.token === current.token && items === queueRef.current) queueSaved.current = true;
+    }).catch(() => {});
   }, []);
 
   const commitQueue = useCallback((next: QueuedMessage[], persist = true) => {
+    invalidateRecoveryDraft();
     if (latest.current.backend.enabled) {
       // Update eligibility synchronously. A delayed backup must never authorize a sent row again.
       const previous = new Set(queueRef.current);
@@ -251,6 +314,7 @@ export function useMessageQueue({
       }
     }
     queueRef.current = next;
+    queueSaved.current = next.length === 0;
     if (restoredIdsRef.current.size > 0) {
       const retained = new Set(next.map(item => item.id));
       for (const id of restoredIdsRef.current) {
@@ -282,7 +346,11 @@ export function useMessageQueue({
         ...(metadata.draftFileReferences ? { draftFileReferences: { ...metadata.draftFileReferences } } : {}),
       } : {}),
       ...(metadata?.draftFileSpans ? { draftFileSpans: metadata.draftFileSpans } : {}),
-      ...(metadata?.fileReferences ? { fileReferences: metadata.fileReferences } : {}),
+      ...(metadata?.fileReferences ? { fileReferences: { ...metadata.fileReferences } } : {}),
+      ...(metadata?.fileTags ? { fileTags: metadata.fileTags.map(tag => ({ ...tag })) } : {}),
+      ...(metadata?.skills || (recoveryScope?.provider === 'codex' && content.includes('$')) ? {
+        skills: (metadata?.skills ?? selectedCodexSkillInputs(content)).map(skill => ({ ...skill })),
+      } : {}),
       queuedAt: Date.now(),
     };
     if (refusal) {
@@ -293,7 +361,7 @@ export function useMessageQueue({
     }
     commitQueue([...queueRef.current, newItem]);
     return newItem.id;
-  }, [generateId, commitQueue]);
+  }, [generateId, commitQueue, recoveryScope?.provider]);
 
   // Remove a message for editing: the caller gets its payload back so the
   // draft can be restored in the same interaction (same semantics as dequeue
@@ -345,9 +413,13 @@ export function useMessageQueue({
 
   const recover = useCallback(async (action: 'restore' | 'retryItem' | 'discard' | 'list', owner?: string, itemId?: string) => {
     if (owner === '' && itemId) {
-      if (action !== 'discard') restoredIdsRef.current.add(itemId);
+      if (action === 'retryItem') restoredIdsRef.current.add(itemId);
       commitQueue(action === 'discard' ? queueRef.current.filter(item => item.id !== itemId)
-        : queueRef.current.map(item => item.id === itemId ? { ...item, dispatching: false } : item));
+        // A live row put back through the recovery surface is an explicit retry
+        // behind its confirm dialog: clear the steer outcome AND the recovery
+        // marker in one step so it becomes a plain queued row immediately
+        // (one Requeue, not two), keeping id / attachments / quotes / position.
+        : queueRef.current.map(item => item.id === itemId ? requeuedCopy(item) : item));
       return;
     }
     if ((restoringRef.current && action !== 'list') || dispatchingRef.current) return;
@@ -365,9 +437,10 @@ export function useMessageQueue({
         if (!requestedIds.size) return;
         selection = [...requestedIds];
       }
-      unresolvedRestoreRef.current = { owner: current.owner, requestedIds };
+      unresolvedRestoreRef.current = { owner: current.owner, requestedIds, retryId: itemId };
     }
     restoringRef.current = true;
+    invalidateRecoveryDraft();
     setBusy(true);
     try {
       const reply = await current.request(action, before, owners, itemId, selection);
@@ -379,6 +452,20 @@ export function useMessageQueue({
         for (const item of restored) {
           restoredIdsRef.current.add(item.id);
           rekeyRestoredQuotes(item);
+          // An explicit single-row retry (the recovery notice's Requeue) is a
+          // confirmed decision behind its own dialog: the host row comes back
+          // carrying the saved steer outcome and the `dispatching` review
+          // marker, so without this the row would need a SECOND requeue click
+          // in the live queue before it can be dispatched. Strip the outcome,
+          // the reason and the marker here so ONE retry returns a plain queued
+          // row — attachments, quotes, ids and the append position are kept.
+          // A bulk restore keeps the review state untouched.
+          if (item.id === unresolvedRestoreRef.current?.retryId || (item.status === 'steering' && !item.dispatching)) {
+            delete item.steerAttemptId;
+            delete item.status;
+            delete item.steerReason;
+            delete item.dispatching;
+          }
         }
         commitQueue([...queueRef.current, ...restored], false);
       }
@@ -409,51 +496,111 @@ export function useMessageQueue({
     if (queueRef.current.length) save(queueRef.current);
   }, [backend.generation, backend.ready, backend.owner, recover, save]);
 
-  /** Change one row's status in place, leaving the rest of the queue untouched. */
-  const setStatus = useCallback((id: string, status: QueuedMessageStatus) => {
+  /**
+   * Change one row's status in place, leaving the rest of the queue untouched.
+   *
+   * `reason` records why a steer attempt ended the way it did; a status
+   * without a reason clears the previous one.
+   */
+  const setStatus = useCallback((id: string, status: QueuedMessageStatus, reason?: string, attemptId?: string) => {
     let changed = false;
     const next = queueRef.current.map(item => {
       if (item.id !== id) return item;
       changed = true;
-      return { ...item, status };
+      const updated = { ...item, status };
+      if (attemptId) updated.steerAttemptId = attemptId;
+      if (reason) updated.steerReason = reason;
+      else delete updated.steerReason;
+      return updated;
     });
     if (changed) commitQueue(next);
   }, [commitQueue]);
 
-  /** A steer was injected into the live turn; the row waits for a receipt. */
-  const markSteering = useCallback((id: string) => {
+  /**
+   * A steer was injected into the live turn; the row waits for a receipt.
+   *
+   * The previous attempt's reason is dropped: the row is in flight again, so
+   * the old outcome no longer describes it.
+   */
+  const markSteering = useCallback((id: string, attemptId?: string) => {
     const current = latest.current.backend;
     if (current.ready && peekQueuedMessage(id)) {
       void current.request('markDispatch', undefined, undefined, id).catch(() => {});
     }
-    setStatus(id, 'steering');
+    setStatus(id, 'steering', undefined, attemptId);
   }, [peekQueuedMessage, setStatus]);
 
   /**
-   * Delivered: a fold or the turn-end backstop settled it. The CLI has already
-   * consumed the message and it lives in the conversation, so drop the queue
-   * row entirely — a dead "steered" row is just clutter. The steer layer keeps
-   * its own backup for a late authoritative `undelivered`, which can re-insert
-   * the row if delivery turns out to have failed after all.
+   * Sent but not confirmed: the TTL or the turn-end backstop settled it.
+   *
+   * The CLI may still be holding the message, so this is deliberately NOT the
+   * confirmed `steered` state: claiming an insertion nobody confirmed would
+   * be a false terminal marker. The row stays visible, never auto-sends and
+   * says so.
    */
-  const markSteered = useCallback((id: string) => {
+  const markSteeredUnconfirmed = useCallback(
+    (id: string) => setStatus(id, 'steered-unconfirmed'),
+    [setStatus],
+  );
+
+  /**
+   * Authoritatively not delivered: visible, never auto-sends, user may requeue.
+   *
+   * The reason travels with the row so the row can name it.
+   */
+  const markSteeredFailed = useCallback((id: string, reason?: string) => {
+    setStatus(id, 'steered-failed', reason);
+  }, [setStatus]);
+
+  /**
+   * Refused before injection: the row goes back to `queued` so the dispatcher
+   * can send it later, and it keeps the refusal reason so the row can say why
+   * the insertion never happened.
+   */
+  const markSteeredRejected = useCallback((id: string, reason?: string) => {
+    let changed = false;
+    const next = queueRef.current.map(item => {
+      if (item.id !== id) return item;
+      changed = true;
+      const restored = withoutStatus(item);
+      if (reason) restored.steerReason = reason;
+      else delete restored.steerReason;
+      return restored;
+    });
+    if (changed) commitQueue(next);
+  }, [commitQueue]);
+
+  /** A confirmed insertion is represented only by its transcript row. */
+  const removeSteeredRow = useCallback((id: string) => {
     commitQueue(queueRef.current.filter(item => item.id !== id));
   }, [commitQueue]);
 
-  /** Authoritatively not delivered: visible, never auto-sends, user may requeue. */
-  const markSteeredFailed = useCallback((id: string) => setStatus(id, 'steered-failed'), [setStatus]);
-
   /**
-   * Turn a `steered-failed` row back into `queued` in place. The id, quotes and
+   * Turn a settled steer row back into `queued` in place. The id, quotes and
    * attachments are kept and the row is not re-enqueued (so it cannot move to
-   * the tail). Rows in any other status are ignored.
+   * the tail). One call is enough: it clears the delivery status, the reason
+   * and the recovery `dispatching` marker so the idle dispatcher can pick the
+   * row up again immediately (orphan steer rows come back from a cold-restart
+   * backup carrying `dispatching: true`, and leaving it set made the row look
+   * stuck and required a second action).
+   *
+   * Retryable states:
+   * - `steered-failed` / `steered-unconfirmed`: settled, always retryable;
+   * - `steering`: only when the row was restored from a backup
+   *   (`dispatching === true`). A live in-flight steer keeps its attempt
+   *   (opinion R1: never requeue what the CLI may already have read), so a
+   *   steering row without the recovery marker is left untouched.
    */
   const requeue = useCallback((id: string) => {
     let changed = false;
     const next = queueRef.current.map(item => {
-      if (item.id !== id || item.status !== 'steered-failed') return item;
+      if (item.id !== id) return item;
+      const retryable = item.status === 'steered-failed'
+        || item.status === 'steered-unconfirmed'
+        || (item.status === 'steering' && item.dispatching === true);
+      if (!retryable) return item;
       changed = true;
-      return withoutStatus(item);
+      return requeuedCopy(item);
     });
     if (changed) commitQueue(next);
   }, [commitQueue]);
@@ -519,7 +666,8 @@ export function useMessageQueue({
     const execute = () => {
       restoreQuotes(nextMessage.quotes);
       if (backend.enabled) setQueuePending(nextMessage.id, false);
-      const result = latest.current.onExecute(nextMessage.content, nextMessage.attachments, nextMessage.fileReferences ?? {});
+      const result = latest.current.onExecute(nextMessage.content, nextMessage.attachments, nextMessage.fileReferences ?? {},
+        ...(nextMessage.skills || nextMessage.fileTags ? [nextMessage] : []));
       if (result !== 'started' && result !== 'handled') {
         if (backend.enabled) setQueuePending(nextMessage.id, true);
         if (result === 'refused') bridgeRefusals.current.add(nextMessage);
@@ -538,6 +686,7 @@ export function useMessageQueue({
     if (!backend.enabled) { execute(); return; }
     const binding = latest.current.backend;
     dispatchingRef.current = true;
+    invalidateRecoveryDraft();
     void (async () => {
       if (binding.ready) await binding.request('markDispatch', undefined, undefined, nextMessage.id).catch(() => {});
       if (latest.current.backend.token !== binding.token) return;
@@ -568,8 +717,10 @@ export function useMessageQueue({
     clearQueue,
     reorder,
     markSteering,
-    markSteered,
+    markSteeredUnconfirmed,
     markSteeredFailed,
+    markSteeredRejected,
+    removeSteeredRow,
     requeue,
     restore,
     isSteering,

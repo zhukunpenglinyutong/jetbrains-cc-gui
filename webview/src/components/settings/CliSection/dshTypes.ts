@@ -25,4 +25,4 @@ export interface DshStatusPayload {
   };
 }
 
-export type DshStateKey = 'checking' | 'notInstalled' | 'notRunning' | 'connected';
+export type DshStateKey = 'checking' | 'notInstalled' | 'notRunning' | 'connectionFailed' | 'connected';

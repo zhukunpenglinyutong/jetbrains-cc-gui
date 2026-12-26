@@ -28,6 +28,8 @@ const {
   codexPreconnectPersistent,
   codexUpdateSettingsPersistent,
   codexRespondInteractionPersistent,
+  codexSteerPersistent,
+  codexGetCapabilities,
   codexAbortTurnPersistent,
   codexResetRuntimePersistent,
   codexReleaseThreadPersistent,
@@ -1015,6 +1017,57 @@ function codexEvents() {
     })
     .filter((obj) => obj?.event === 'codex_event');
 }
+
+test('steer and capability commands route to the service registered by codex.send', async () => {
+  const data = { channelId: 'steer-routing', sessionEpoch: 'epoch-routing', cwd: testCwd,
+    codexCommandPrefix: peerCommandPrefix('early-notification'), message: 'hello' };
+  const originalSteer = CodexAppServerService.prototype.steerActiveTurn;
+  const originalCanSteer = CodexAppServerService.prototype.canSteerActiveTurn;
+  const calls = [];
+  CodexAppServerService.prototype.steerActiveTurn = async function (call) {
+    calls.push(call);
+    return { steerUuid: call.steerUuid, threadId: 'thread-routed', turnId: 'turn-routed' };
+  };
+  CodexAppServerService.prototype.canSteerActiveTurn = function () { return true; };
+  try {
+    await codexSendPersistent(data, { titleDependencies: { enabled: async () => false } });
+    assert.equal(codexGetCapabilities(data).steer, true);
+    const result = await codexSteerPersistent({ ...data, steerId: 'steer-routed-1',
+      message: 'Use B', sessionId: 'session-routed', threadId: 'session-routed', turnId: 'turn-routed' });
+    assert.equal(result.accepted, true);
+    assert.equal(result.steerUuid, 'steer-routed-1');
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].steerUuid, 'steer-routed-1');
+    assert.equal(calls[0].sessionId, 'session-routed');
+  } finally {
+    CodexAppServerService.prototype.steerActiveTurn = originalSteer;
+    CodexAppServerService.prototype.canSteerActiveTurn = originalCanSteer;
+    await codexResetRuntimePersistent({ ...data, dispose: true });
+  }
+});
+
+test('a steer refusal names the outcome the host can act on', async () => {
+  // The webview localizes the refusal reason, so it must be an outcome name
+  // and never an internal error code.
+  await assert.rejects(codexSteerPersistent({ channelId: 'steer-missing-runtime', sessionEpoch: 'epoch-missing',
+    cwd: testCwd, message: 'Use B' }), { code: 'runtime_closed' });
+
+  const data = { channelId: 'steer-no-turn', sessionEpoch: 'epoch-no-turn', cwd: testCwd,
+    codexCommandPrefix: peerCommandPrefix('early-notification'), message: 'hello' };
+  const originalSteer = CodexAppServerService.prototype.steerActiveTurn;
+  const originalCanSteer = CodexAppServerService.prototype.canSteerActiveTurn;
+  CodexAppServerService.prototype.steerActiveTurn = async () => null;
+  CodexAppServerService.prototype.canSteerActiveTurn = function () { return true; };
+  try {
+    await codexSendPersistent(data, { titleDependencies: { enabled: async () => false } });
+    await assert.rejects(codexSteerPersistent({ ...data, steerId: 'steer-no-turn-1', message: 'Use B' }),
+      { code: 'no_active_turn' });
+  } finally {
+    CodexAppServerService.prototype.steerActiveTurn = originalSteer;
+    CodexAppServerService.prototype.canSteerActiveTurn = originalCanSteer;
+    await codexResetRuntimePersistent({ ...data, dispose: true });
+  }
+});
 
 test.afterEach(async () => {
   await codexShutdownPersistentRuntimes();

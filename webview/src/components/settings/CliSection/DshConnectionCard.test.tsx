@@ -4,6 +4,7 @@ import { openBrowser } from '../../../utils/bridge';
 import DshConnectionCard from './DshConnectionCard';
 
 const translations: Record<string, string> = {
+  'common.retry': 'Retry',
   'settings.cli.dsh.groupTitle': 'DeepSeek Harness',
   'settings.cli.dsh.cardTitle': 'Local host',
   'settings.cli.dsh.rowHint': 'Start or adopt the local dsh web host',
@@ -11,6 +12,7 @@ const translations: Record<string, string> = {
   'settings.cli.dsh.state.checking': 'Checking…',
   'settings.cli.dsh.state.notInstalled': 'Not installed',
   'settings.cli.dsh.state.notRunning': 'Not running',
+  'settings.cli.dsh.state.connectionFailed': 'Connection failed',
   'settings.cli.dsh.state.connected': 'Connected',
   'settings.cli.dsh.adopted': 'adopted',
   'settings.cli.dsh.adoptedHint': 'Adopted an already-running host',
@@ -100,6 +102,66 @@ describe('DshConnectionCard', () => {
     fireEvent.click(screen.getByRole('button', { name: 'More' }));
     fireEvent.click(screen.getByRole('button', { name: 'Stop host (plugin-spawned only)' }));
     expect(window.sendToJava).toHaveBeenCalledWith('stop_dsh_host');
+
+    pushStatus({ success: true, stopped: true, hostRunning: false });
+    expect(screen.getByText('Not running')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Start host' })).toBeTruthy();
+    expect(screen.queryByText(/deepseek\/v3/)).toBeNull();
+  });
+
+  it('keeps the CLI version on a failed start and clears the error when retry adopts a host', () => {
+    render(<DshConnectionCard />);
+    pushStatus({ success: true, installed: true, version: '0.3.0-rc.4', hostRunning: false });
+    fireEvent.click(screen.getByRole('button', { name: 'Start host' }));
+
+    const error = 'dsh HTTP 404: not found';
+    pushStatus({ success: false, provider: 'dsh', error });
+    expect(screen.getByText('Connection failed')).toBeTruthy();
+    expect(screen.getByText(error)).toBeTruthy();
+    expect(screen.getByText('v0.3.0-rc.4')).toBeTruthy();
+    expect(screen.queryByText('Not installed')).toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    expect(window.sendToJava).toHaveBeenLastCalledWith('start_dsh_host');
+    pushStatus({
+      success: true,
+      hostRunning: true,
+      origin: connectedPayload.origin,
+      ownership: 'adopted',
+      describe: connectedPayload.describe,
+    });
+    expect(screen.getByText('Connected')).toBeTruthy();
+    expect(screen.getByText('· adopted')).toBeTruthy();
+    expect(screen.queryByText(error)).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull();
+  });
+
+  it('rechecks a failed status probe without starting a host', () => {
+    render(<DshConnectionCard nested />);
+    pushStatus({ success: true, installed: true, hostRunning: false, error: 'DSH rejected the cookie' });
+    expect(screen.getByText('Connection failed')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    expect(window.sendToJava).toHaveBeenLastCalledWith('get_dsh_status');
+  });
+
+  it('rechecks the host after a failed stop without restarting it', () => {
+    render(<DshConnectionCard nested />);
+    pushStatus(connectedPayload);
+    fireEvent.click(screen.getByRole('button', { name: 'More' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Stop host (plugin-spawned only)' }));
+    pushStatus({ success: false, stopped: false, error: 'Could not stop host' });
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    expect(window.sendToJava).toHaveBeenLastCalledWith('get_dsh_status');
+  });
+
+  it('disables startup when the CLI is explicitly missing but still shows an adopted host', () => {
+    render(<DshConnectionCard nested />);
+    pushStatus({ success: true, installed: false, hostRunning: false });
+    expect(screen.getByText('Not installed')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Start host' })).toBeNull();
+
+    pushStatus({ ...connectedPayload, installed: false, ownership: 'adopted' });
+    expect(screen.getByText('Connected')).toBeTruthy();
   });
 
   it('toggles auto-start from the more menu without closing it', () => {
@@ -130,7 +192,7 @@ describe('DshConnectionCard', () => {
     expect(screen.queryByText('Stop host (plugin-spawned only)')).toBeNull();
 
     fireEvent.click(screen.getByRole('button', { name: 'More' }));
-    expect(screen.getByText('Auto-start when needed')).toBeTruthy();
+    expect(screen.getByRole('checkbox', { name: 'Auto-start when needed' })).toBeTruthy();
     expect(screen.queryByText('Open DSH Web UI')).toBeNull();
   });
 

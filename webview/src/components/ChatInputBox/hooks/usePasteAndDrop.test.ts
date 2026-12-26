@@ -4,6 +4,7 @@ import type { Attachment } from '../types.js';
 import { usePasteAndDrop } from './usePasteAndDrop.js';
 import { useResetAttachmentsOnSessionChange } from './useResetAttachmentsOnSessionChange.js';
 import { useSubmitHandler } from './useSubmitHandler.js';
+import { captureRecoveryAttachments } from './useAttachmentPersistence.js';
 import { BRIDGE_READY_EVENT } from '../../../utils/bridgeStartup.js';
 
 const { fingerprint } = vi.hoisted(() => ({ fingerprint: vi.fn() }));
@@ -335,6 +336,27 @@ describe('usePasteAndDrop clipboard images', () => {
     expect(message).toMatch(/^paste_image:.+/);
     return message.slice('paste_image:'.length);
   }
+
+  it('blocks recovery until native image delivery and the deferred submit have finished', async () => {
+    vi.useFakeTimers();
+    const editable = createEditable();
+    editable.textContent = 'prompt';
+    const { result, onSubmit, unmount } = setupDraftHook(editable);
+    const requestId = requestNativeImage(result);
+    expect(captureRecoveryAttachments()).toBeNull();
+
+    await act(async () => dispatchJavaPasteImage('c2hvdA==', requestId));
+    expect(captureRecoveryAttachments()).not.toBeNull();
+    act(() => result.current.submit());
+    expect(editable.textContent).toBe('');
+    expect(onSubmit).not.toHaveBeenCalled();
+    unmount();
+    expect(captureRecoveryAttachments()).toBeNull();
+
+    await act(() => vi.advanceTimersByTimeAsync(10));
+    expect(onSubmit).toHaveBeenCalledExactlyOnceWith('prompt', [expect.objectContaining({ data: 'c2hvdA==' })]);
+    expect(captureRecoveryAttachments()).not.toBeNull();
+  });
 
   it('keeps native clipboard encoding in the submit guard before Java replies', async () => {
     vi.useFakeTimers();

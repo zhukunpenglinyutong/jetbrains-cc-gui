@@ -114,6 +114,33 @@ public class ChatWindowDelegateTest {
         assertTrue(streamStartIndex > flushIndex);
     }
 
+    /** Each replacement must reattach the original session and stream without ending the turn. */
+    @Test
+    public void repeatedSurfaceRecoveriesReplayTheSameLiveTurn() {
+        List<String> calls = new ArrayList<>();
+        List<String> epochs = new ArrayList<>();
+        ClaudeSDKBridge bridge = new ClaudeSDKBridge() {
+            @Override
+            public void replayFollowUpActivity(String sessionId, String runtimeSessionEpoch, Consumer<Boolean> enqueue) {
+                assertEquals("running-follow-up", sessionId);
+                epochs.add(runtimeSessionEpoch);
+            }
+        };
+        ChatWindowDelegate delegate = createFrontendReadyDelegate(true, false, calls, true, true, bridge);
+        for (int attempt = 0; attempt < 3; attempt++) {
+            calls.clear();
+            // The host checks the replay marker, original stream ID and text on each stream start.
+            delegate.handleFrontendReady();
+            assertEquals(1, Collections.frequency(calls, "setSessionId"));
+            assertEquals(1, Collections.frequency(calls, "onStreamStart"));
+            assertTrue(calls.contains("showLoading:true"));
+            assertFalse(calls.contains("onStreamEnd"));
+            assertFalse(calls.contains("showLoading:false"));
+        }
+        assertEquals(3, epochs.size());
+        assertEquals(1, epochs.stream().distinct().count());
+    }
+
     /** A reloaded page keeps the stop control even when the turn's loading flag already cleared. */
     @Test
     public void replayKeepsLoadingAssertedWhileAStreamIsStillActive() {
@@ -286,21 +313,19 @@ public class ChatWindowDelegateTest {
      * no longer treats a {@code gemini-*} id as 1M.
      */
     @Test
-    public void geminiRecoveryLimitKeepsPrefixOnlyForGeminiProvider() {
-        assertEquals(1_000_000, ChatWindowDelegate.resolveModelContextLimitForRecovery(
-                "gemini",
-                "gemini-2.5-pro",
-                null,
-                null,
-                null
-        ));
-        assertEquals(200_000, ChatWindowDelegate.resolveModelContextLimitForRecovery(
-                "claude",
-                "gemini-2.5-pro",
-                null,
-                null,
-                null
-        ));
+    public void geminiRecoveryLimitKeepsPrefixOnlyForGeminiProvider() throws Exception {
+        Path settings = Files.createTempFile("claude-recovery", ".json");
+        Files.writeString(settings, "{\"env\":{\"CLAUDE_CODE_MAX_CONTEXT_TOKENS\":\"\"}}");
+        ClaudeContextWindowOverrideProvider.setInstanceForTests(ClaudeContextWindowOverrideProvider.createForTests(settings));
+        try {
+            assertEquals(1_000_000, ChatWindowDelegate.resolveModelContextLimitForRecovery(
+                    "gemini", "gemini-2.5-pro", null, null, null));
+            assertEquals(200_000, ChatWindowDelegate.resolveModelContextLimitForRecovery(
+                    "claude", "gemini-2.5-pro", null, null, null));
+        } finally {
+            ClaudeContextWindowOverrideProvider.setInstanceForTests(null);
+            Files.deleteIfExists(settings);
+        }
     }
 
     /**

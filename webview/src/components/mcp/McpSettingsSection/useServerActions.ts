@@ -2,27 +2,29 @@
  * Dialog visibility state and server action handlers for the MCP settings panel
  */
 
-import { useState, useCallback } from 'react';
+import { useState, useCallback, useEffect, useRef } from 'react';
 import type { McpServer, McpPreset } from '../../../types/mcp';
-import { sendToJava } from '../../../utils/bridge';
+import { sendBridgeEvent } from '../../../utils/bridge';
 import { copyToClipboard } from '../../../utils/copyUtils';
 import type { ToastMessage } from '../../Toast';
 
 export interface UseServerActionsOptions {
+  sourceToken?: string;
   messagePrefix: string;
   isCodexMode: boolean;
   addToast: (message: string, type?: ToastMessage['type']) => void;
   loadServers: () => void;
-  closeDropdown: () => void;
+  reloadNative?: () => void;
   t: (key: string, options?: Record<string, unknown>) => string;
 }
 
 export function useServerActions({
+  sourceToken,
   messagePrefix,
   isCodexMode,
   addToast,
   loadServers,
-  closeDropdown,
+  reloadNative,
   t,
 }: UseServerActionsOptions) {
   // Dialog state
@@ -36,98 +38,170 @@ export function useServerActions({
   const [editingServer, setEditingServer] = useState<McpServer | null>(null);
   const [deletingServer, setDeletingServer] = useState<McpServer | null>(null);
 
+  const [syncPending, setSyncPending] = useState(false);
+  const generation = useRef(0);
+  // The dialog can close while a write is in flight. Its provider may still need a refresh.
+  const providerGeneration = useRef(0);
+  const createSource = useRef<string | undefined>(undefined);
+  const savedEdit = useRef<McpServer | null>(null);
+  const inFlight = useRef(new Map<string, Promise<boolean>>());
+  const pending = useRef(new Map<string, (ok: boolean, syncFailed?: boolean, timedOut?: boolean, revision?: string) => void>());
+  useEffect(() => {
+    setSyncPending(false);
+    const requests = pending.current;
+    const receive = (json: string) => {
+      try {
+        const result = JSON.parse(json);
+        if (!isCodexMode && !result.requestId && typeof result.syncPending === 'boolean') {
+          setSyncPending(result.syncPending);
+          return;
+        }
+        requests.get(result.requestId)?.(result.ok === true, result.syncPending, false, result.entryRevision);
+      } catch { /* A malformed response is resolved by the timeout. */ }
+    };
+    window.onMcpMutationResult = receive;
+    return () => {
+      generation.current++;
+      providerGeneration.current++;
+      if (window.onMcpMutationResult === receive) delete window.onMcpMutationResult;
+      requests.forEach(resolve => resolve(false));
+    };
+  }, [isCodexMode]);
+
+  const mutate = useCallback((operation: 'add' | 'update' | 'delete' | 'retry' | 'toggle',
+    server: Pick<McpServer, 'id'> & Partial<McpServer> & { deferRefresh?: boolean }, onSaved?: (revision?: string) => void) => {
+    if (operation === 'add') server = { ...server, sourceToken: createSource.current };
+    const command = `${operation}_${messagePrefix}mcp_server`;
+    const key = JSON.stringify([generation.current, command, server]);
+    const existing = inFlight.current.get(key);
+    if (existing) return existing;
+    const result = new Promise<boolean>(resolve => {
+      const requestId = crypto.randomUUID();
+      const timer = window.setTimeout(() => {
+        if (!server.deferRefresh) loadServers();
+        pending.current.get(requestId)?.(false, undefined, true);
+      }, 15000);
+      const finish = (ok: boolean, syncFailed?: boolean, timedOut?: boolean, revision?: string) => {
+        window.clearTimeout(timer);
+        pending.current.delete(requestId);
+        if (ok) onSaved?.(revision);
+        const label = operation === 'toggle' ? (server.enabled ? 'mcp.enabled' : 'mcp.disabled')
+          : operation === 'delete' ? 'mcp.deleted' : operation === 'add' ? 'mcp.added' : 'mcp.saved';
+        if (syncFailed !== undefined) setSyncPending(syncFailed);
+        if (timedOut) addToast(t('mcp.checkResult'), 'error');
+        else if (!ok) addToast(`${t('toast.operationFailed')} ${server.id}`, 'error');
+        else if (!server.deferRefresh && !isCodexMode && !syncFailed) addToast(`${t(label)} ${server.id}`, 'success');
+        resolve(ok);
+      };
+      pending.current.set(requestId, finish);
+      if (!sendBridgeEvent(command, JSON.stringify({ ...server, requestId }))) finish(false);
+    }).finally(() => inFlight.current.delete(key));
+    inFlight.current.set(key, result);
+    return result;
+  }, [messagePrefix, isCodexMode, loadServers, t, addToast]);
+
   // Edit server
   const handleEdit = useCallback((server: McpServer) => {
+    generation.current++;
+    savedEdit.current = null;
     setEditingServer(server);
     setShowServerDialog(true);
   }, []);
 
   // Delete server
   const handleDelete = useCallback((server: McpServer) => {
+    generation.current++;
     setDeletingServer(server);
     setShowConfirmDialog(true);
   }, []);
 
   // Confirm deletion
-  const confirmDelete = useCallback(() => {
-    if (deletingServer) {
-      sendToJava(`delete_${messagePrefix}mcp_server`, { id: deletingServer.id });
-      if (!isCodexMode) {
-        addToast(`${t('mcp.deleted')} ${deletingServer.name || deletingServer.id}`, 'success');
-        setTimeout(() => loadServers(), 100);
-      }
-    }
+  const confirmDelete = useCallback(async () => {
+    const operation = generation.current;
+    if (deletingServer && !await mutate('delete', {
+      id: deletingServer.id, sourceToken: deletingServer.sourceToken, sourceScope: deletingServer.sourceScope, originalSpec: deletingServer.server,
+      ...(isCodexMode ? { originalConfig: deletingServer } : {}),
+    })) return;
+    if (generation.current !== operation) return;
     setShowConfirmDialog(false);
     setDeletingServer(null);
-  }, [deletingServer, messagePrefix, isCodexMode, addToast, t, loadServers]);
+  }, [deletingServer, isCodexMode, mutate]);
 
   // Cancel deletion
   const cancelDelete = useCallback(() => {
+    generation.current++;
     setShowConfirmDialog(false);
     setDeletingServer(null);
   }, []);
 
   // Add server manually
   const handleAddManual = useCallback(() => {
-    closeDropdown();
+    createSource.current = sourceToken;
+    generation.current++;
     setEditingServer(null);
     setShowServerDialog(true);
-  }, [closeDropdown]);
+  }, [sourceToken]);
 
   // Add server from marketplace
   const handleAddFromMarket = useCallback(() => {
-    closeDropdown();
+    createSource.current = sourceToken;
     setShowMarketplaceDialog(true);
-  }, [closeDropdown]);
+  }, [sourceToken]);
 
   // Import servers from a GitHub Copilot configuration
   const handleImportFromCopilot = useCallback(() => {
-    closeDropdown();
+    createSource.current = sourceToken;
     setShowImportDialog(true);
-  }, [closeDropdown]);
+  }, [sourceToken]);
 
   // Persist imported servers via the same save path as handleSaveServer
-  const handleImportServers = useCallback((importedServers: McpServer[]) => {
-    importedServers.forEach((server) => {
-      sendToJava(`add_${messagePrefix}mcp_server`, server);
-    });
-    if (!isCodexMode) {
-      addToast(`${t('mcp.added')} ${importedServers.length}`, 'success');
-      setTimeout(() => loadServers(), 100);
+  const handleImportServers = useCallback(async (importedServers: McpServer[]) => {
+    const batch = ++generation.current;
+    const provider = providerGeneration.current;
+    let saved = 0;
+    try {
+      for (const server of importedServers) {
+        if (batch !== generation.current || !await mutate('add', { ...server, deferRefresh: true })) break;
+        saved++;
+      }
+      return saved;
+    } finally {
+      // Refresh a partially saved batch too, including ambiguous timeout results.
+      if (provider === providerGeneration.current && importedServers.length) {
+        loadServers();
+        if (isCodexMode) reloadNative?.();
+        if (batch === generation.current && saved === importedServers.length) {
+          addToast(t('mcp.added') + ' ' + saved, 'success');
+        }
+      }
     }
-  }, [messagePrefix, isCodexMode, addToast, t, loadServers]);
+  }, [mutate, loadServers, isCodexMode, reloadNative, addToast, t]);
 
   // Save server
-  const handleSaveServer = useCallback((server: McpServer) => {
+  const handleSaveServer = useCallback(async (server: McpServer) => {
     if (editingServer) {
-      if (editingServer.id !== server.id) {
-        if (isCodexMode) {
-          sendToJava('update_codex_mcp_server', { ...server, oldId: editingServer.id });
-        } else {
-          sendToJava(`delete_${messagePrefix}mcp_server`, { id: editingServer.id });
-          sendToJava(`add_${messagePrefix}mcp_server`, server);
-          addToast(`${t('mcp.updated')} ${server.name || server.id}`, 'success');
+      const batch = generation.current;
+      const original = savedEdit.current ?? editingServer;
+      const shadowed = server.editShadowedGlobal && original.shadowedGlobal;
+      return mutate('update', {
+        ...server,
+        oldId: original.id,
+        sourceToken: editingServer.sourceToken,
+        ...(isCodexMode ? { originalConfig: original } : {
+          sourceScope: shadowed ? 'global' as const : original.sourceScope,
+          originalSpec: shadowed || original.server,
+          editShadowedGlobal: !!shadowed,
+          originalEnabled: shadowed ? !original.globalDisabled : original.enabled ?? true,
+        }),
+      }, entryRevision => {
+        // Keep the React prop stable so a late acknowledgement cannot reset the live text.
+        if (generation.current === batch && original.id === server.id && !original.shadowedGlobal) {
+          savedEdit.current = { ...server, sourceScope: original.sourceScope, sourceToken: original.sourceToken, entryRevision };
         }
-      } else {
-        sendToJava(`update_${messagePrefix}mcp_server`, server);
-        if (!isCodexMode) {
-          addToast(`${t('mcp.saved')} ${server.name || server.id}`, 'success');
-        }
-      }
-    } else {
-      sendToJava(`add_${messagePrefix}mcp_server`, server);
-      if (!isCodexMode) {
-        addToast(`${t('mcp.added')} ${server.name || server.id}`, 'success');
-      }
+      });
     }
-
-    if (!isCodexMode) {
-      setTimeout(() => loadServers(), 100);
-    }
-
-    setShowServerDialog(false);
-    setEditingServer(null);
-  }, [editingServer, messagePrefix, isCodexMode, addToast, t, loadServers]);
+    return mutate('add', server);
+  }, [editingServer, isCodexMode, mutate]);
 
   // Select preset
   const handleSelectPreset = useCallback((preset: McpPreset) => {
@@ -146,14 +220,8 @@ export function useServerActions({
       docs: preset.docs,
       enabled: true,
     };
-    sendToJava(`add_${messagePrefix}mcp_server`, server);
-    if (!isCodexMode) {
-      addToast(`${t('mcp.added')} ${preset.name}`, 'success');
-      setTimeout(() => loadServers(), 100);
-    }
-
-    setShowPresetDialog(false);
-  }, [isCodexMode, messagePrefix, addToast, t, loadServers]);
+    void mutate('add', server).then(ok => { if (ok) setShowPresetDialog(false); });
+  }, [isCodexMode, mutate]);
 
   // Copy URL
   const handleCopyUrl = useCallback(async (url: string) => {
@@ -167,7 +235,7 @@ export function useServerActions({
 
   // Copy server config (redact sensitive values in env/headers)
   const handleCopyConfig = useCallback(async (server: McpServer) => {
-    const { env, headers, ...safeFields } = server.server;
+    const { env, headers, http_headers, ...safeFields } = server.server;
     const serverConfig: Record<string, unknown> = { ...safeFields };
     if (env) {
       serverConfig.env = Object.fromEntries(
@@ -178,6 +246,9 @@ export function useServerActions({
       serverConfig.headers = Object.fromEntries(
         Object.keys(headers).map(k => [k, '***'])
       );
+    }
+    if (http_headers) {
+      serverConfig.http_headers = Object.fromEntries(Object.keys(http_headers).map(k => [k, '***']));
     }
     const config = {
       mcpServers: {
@@ -194,14 +265,23 @@ export function useServerActions({
   }, [addToast, t]);
 
   return {
+    syncPending: syncPending && !isCodexMode,
+    toggleClaude: (server: McpServer) => mutate('toggle', server),
+    retrySync: () => mutate('retry', { id: '', sourceToken }),
     showServerDialog,
     setShowServerDialog,
     showPresetDialog,
-    setShowPresetDialog,
+    setShowPresetDialog: (open: boolean) => {
+      if (open) createSource.current = sourceToken;
+      setShowPresetDialog(open);
+    },
     showMarketplaceDialog,
     setShowMarketplaceDialog,
     showImportDialog,
-    setShowImportDialog,
+    setShowImportDialog: (open: boolean) => {
+      if (!open) generation.current++;
+      setShowImportDialog(open);
+    },
     showHelpDialog,
     setShowHelpDialog,
     showConfirmDialog,

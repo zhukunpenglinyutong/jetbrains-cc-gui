@@ -400,10 +400,11 @@ public class CodexHistoryPageIndexTest {
     @Before
     public void setup() throws Exception {
         directory = Files.createTempDirectory("codex-page-index-test");
-        session = directory.resolve("rollout-fixture.jsonl");
+        Path sessions = Files.createDirectory(directory.resolve("sessions"));
+        session = sessions.resolve("rollout-fixture.jsonl");
         var constructor = CodexHistoryReader.class.getDeclaredConstructor(Path.class, Gson.class);
         constructor.setAccessible(true);
-        reader = constructor.newInstance(directory, new Gson());
+        reader = constructor.newInstance(sessions, new Gson());
     }
 
     @After
@@ -757,7 +758,7 @@ public class CodexHistoryPageIndexTest {
         Path firstSpool = index.spoolFiles().get(0);
         for (int number = 0; number < 3; number++) {
             String id = "other-" + number;
-            Files.writeString(directory.resolve(id + ".jsonl"), user(id));
+            Files.writeString(session.resolveSibling(id + ".jsonl"), user(id));
             index.read(reader, id, null, 1, () -> true);
         }
         assertEquals(2, index.size());
@@ -878,6 +879,87 @@ public class CodexHistoryPageIndexTest {
         assertEquals(second, HistoryTurnDirectory.codexPrompt(selected.messages.get(0), 1));
         assertEquals("second", selected.messages.get(1).get("content").getAsString());
         assertTrue(selected.directory.isEmpty());
+    }
+
+    @Test
+    public void oversizedDualUserRowsPairEvenAcrossAnAppend() throws Exception {
+        String text = "中".repeat(1_500_000);
+        String event = "{\"type\":\"event_msg\",\"payload\":{\"type\":\"user_message\",\"message\":\"" + text + "\"}}\n";
+        String response = "{\"type\":\"response_item\",\"payload\":{\"type\":\"message\",\"role\":\"user\","
+                + "\"content\":[{\"type\":\"input_text\",\"text\":\"" + text + "\"}]}}\n";
+        for (boolean eventFirst : new boolean[]{true, false}) {
+            Files.writeString(session, eventFirst ? event : response);
+            assertEquals(1, index.read(reader, "fixture", null, 5, () -> true).totalTurns);
+            Files.writeString(session, eventFirst ? response : event, StandardOpenOption.APPEND);
+            var page = index.read(reader, "fixture", null, 5, () -> true);
+            assertEquals(1, page.totalTurns);
+            assertEquals(text.length(), page.messages.get(0).get("content").getAsString().length());
+            assertEquals(1, HistoryMessageInjector.scanCodexHistoryPageUncached(reader, "fixture", null, 5, () -> true).totalTurns);
+        }
+
+        // Independent sends can have identical text. Preserve their IDs even when both spill to disk.
+        String first = event.replace("\"message\":", "\"client_id\":\"one\",\"message\":");
+        String next = response.replace("\"role\":", "\"client_id\":\"two\",\"role\":");
+        Files.writeString(session, first + next);
+        var separate = index.read(reader, "fixture", null, 5, () -> true);
+        assertEquals(2, separate.totalTurns);
+        assertEquals("one", separate.messages.get(0).getAsJsonObject("raw").get("clientMessageId").getAsString());
+        assertEquals("two", separate.messages.get(1).getAsJsonObject("raw").get("clientMessageId").getAsString());
+    }
+
+    @Test
+    public void appendedCorrectionKeepsOneDirectoryEntryAndPreviewAcrossPages() throws Exception {
+        Path ledger = Files.createDirectories(directory.resolve("steer-ledger")).resolve("codex-fixture.jsonl");
+        CodexSteerLedger.setBaseDir(directory);
+        try {
+            Files.writeString(session, """
+                    {"type":"event_msg","payload":{"type":"user_message","message":"question","client_id":"ordinary"}}
+                    """);
+            assertEquals(1, index.read(reader, "fixture", null, 1, () -> true).totalTurns);
+            Files.writeString(ledger, """
+                    {"steerId":"steer-1"}
+                    """);
+            Files.writeString(session, """
+                    {"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"correction"}]}}
+                    {"type":"event_msg","payload":{"type":"item_completed","thread_id":"fixture","item":{"type":"UserMessage","client_id":"steer-1","content":[{"type":"text","text":"correction"}]}}}
+                    """ + assistant("answer") + user("next"), StandardOpenOption.APPEND);
+            var page = index.read(reader, "fixture", null, 1, () -> true);
+            assertEquals(4, page.rawRecordCount);
+            assertEquals(2, page.totalTurns);
+            assertEquals(1, page.directory.size());
+            var preview = index.read(reader, "fixture", 1, 1, () -> true);
+            assertEquals(3, preview.messages.size());
+            assertEquals("steer-1", preview.messages.get(1).getAsJsonObject("raw").get("steerId").getAsString());
+            assertEquals(preview.messages, HistoryMessageInjector.scanCodexHistoryPageUncached(
+                    reader, "fixture", 1, 1, () -> true).messages);
+        } finally {
+            CodexSteerLedger.setBaseDir(null);
+        }
+    }
+
+    @Test
+    public void lateLedgerReclassifiesExistingPagesWithAndWithoutAnAppend() throws Exception {
+        Path ledger = Files.createDirectories(directory.resolve("steer-ledger")).resolve("codex-fixture.jsonl");
+        CodexSteerLedger.setBaseDir(directory);
+        try {
+            Files.writeString(session, user("question") + """
+                    {"type":"event_msg","payload":{"type":"user_message","message":"correction","client_id":"steer-1"}}
+                    """ + assistant("answer"));
+            assertEquals(session.toRealPath(), reader.resolveSessionFile("fixture").toRealPath());
+            assertEquals(2, index.read(reader, "fixture", null, 30, () -> true).totalTurns);
+            Files.writeString(ledger, """
+                    {"steerId":"steer-1"}
+                    """);
+            var updated = index.read(reader, "fixture", null, 30, () -> true);
+            assertEquals(1, updated.totalTurns);
+            assertEquals("steer-1", updated.messages.get(1).getAsJsonObject("raw").get("steerId").getAsString());
+            Files.writeString(session, user("next"), StandardOpenOption.APPEND);
+            assertEquals(2, index.read(reader, "fixture", null, 30, () -> true).totalTurns);
+            Files.delete(ledger);
+            assertEquals(3, index.read(reader, "fixture", null, 30, () -> true).totalTurns);
+        } finally {
+            CodexSteerLedger.setBaseDir(null);
+        }
     }
 
     static String user(String text) {

@@ -1,4 +1,214 @@
 {
+  "preview": {
+    "skill": {
+      "name": "Ativar habilidade"
+    },
+    "hook": {
+      "name": "Ativar hook"
+    },
+    "stream": {
+      "name": "Mostrar a resposta em tempo real"
+    },
+    "files": {
+      "name": "Anexar contexto do editor",
+      "hint": "Pode enviar caminhos e código selecionado."
+    },
+    "usage": {
+      "name": "Mostrar custos e uso do cache"
+    },
+    "title": {
+      "name": "Nomear sessões com IA",
+      "hint": "A chamada após a primeira resposta pode gerar custos."
+    },
+    "confirm": {
+      "name": "Confirmar nova sessão"
+    },
+    "restore": {
+      "name": "Restaurar conversas ao iniciar"
+    },
+    "repo": {
+      "name": "Buscar sessões em outras pastas",
+      "hint": "Apenas para o mesmo remoto Git."
+    },
+    "suggest": {
+      "name": "Completar a partir do histórico"
+    },
+    "status": {
+      "name": "Modelo na barra de status"
+    },
+    "wall": {
+      "name": "Usar fundo da IDE"
+    },
+    "ask": {
+      "name": "Aviso de pergunta",
+      "event": "Pergunta do Claude"
+    },
+    "askSound": {
+      "name": "Som de pergunta"
+    },
+    "done": {
+      "name": "Aviso de conclusão",
+      "event": "Fim da tarefa"
+    },
+    "doneSound": {
+      "name": "Som de conclusão"
+    },
+    "focus": {
+      "name": "Avisos só fora da IDE",
+      "event": "Só fora da IDE"
+    },
+    "quiet": {
+      "name": "Sons só fora da IDE"
+    },
+    "diff": {
+      "name": "Expandir diferenças"
+    },
+    "expand": {
+      "name": "Expandir grupos de ferramentas",
+      "hint": "As opções de recolher abaixo têm prioridade."
+    },
+    "tools": {
+      "name": "Recolher resumos"
+    },
+    "batch": {
+      "name": "Recolher edições em lote"
+    },
+    "commit": {
+      "name": "Gerar mensagem de commit com IA",
+      "hint": "Adiciona um botão na janela de commit."
+    },
+    "review": {
+      "name": "Comentar na prévia",
+      "hint": "Reabra a prévia depois de ativar."
+    },
+    "draft": {
+      "name": "Adicionar comentários ao rascunho"
+    },
+    "orphan": {
+      "name": "Excluir comentários sem referência",
+      "hint": "Só se toda a referência for perdida."
+    },
+    "keep": {
+      "name": "Manter comentários após reiniciar",
+      "hint": "Inclui rascunhos não enviados."
+    },
+    "context": {
+      "name": "Contexto de 1M",
+      "hint": "Apenas modelos compatíveis."
+    },
+    "thinking": {
+      "name": "Raciocínio"
+    },
+    "ultra": {
+      "name": "Delegar subtarefas",
+      "hint": "Claude decide como dividir a tarefa."
+    },
+    "sandbox": {
+      "name": "Sandbox do Gemini",
+      "hint": "A partir do próximo turno."
+    },
+    "updates": {
+      "name": "Avisar sobre atualizações da CLI",
+      "hint": "Verifica a cada 6 h, sem instalar."
+    },
+    "visible": {
+      "name": "Mostrar CLI no menu"
+    },
+    "dsh": {
+      "name": "Iniciar DSH quando necessário"
+    },
+    "mcp": {
+      "name": "Ativar servidor MCP",
+      "hint": "Permite usar as ferramentas do servidor."
+    },
+    "pet": {
+      "name": "Exibir mascote"
+    },
+    "dot": {
+      "name": "Indicador de status"
+    },
+    "bubble": {
+      "name": "Mostrar balões"
+    },
+    "background": {
+      "name": "Balões em segundo plano"
+    },
+    "remove": {
+      "name": "Confirmar exclusão do mascote",
+      "hint": "Não é possível desfazer."
+    },
+    "idle": {
+      "name": "Inatividade do Gemini"
+    },
+    "fast": {
+      "name": "Modo rápido do Codex"
+    },
+    "enhance": {
+      "name": "Melhorar prompt"
+    },
+    "plaintext": {
+      "name": "Permitir exportação sem criptografia"
+    },
+    "scope": {
+      "name": "Acesso do Codex"
+    },
+    "permission": {
+      "name": "Perguntas e permissões",
+      "hint": "Ao expirar, cancela a pergunta ou ignora a permissão."
+    },
+    "history": {
+      "name": "Carregar histórico",
+      "hint": "É possível tentar de novo."
+    },
+    "shortcut": {
+      "name": "Envio"
+    },
+    "reviewKey": {
+      "name": "Salvar comentário"
+    },
+    "groups": {
+      "skills": "Skills",
+      "hooks": "Hooks",
+      "replies": "Envio e respostas",
+      "sessions": "Sessões e histórico",
+      "alerts": "Avisos e sons",
+      "time": "Limites de tempo",
+      "tools": "Código e ferramentas",
+      "markdown": "Comentários Markdown",
+      "appearance": "Aparência",
+      "model": "Opções do modelo",
+      "cli": "Opções da CLI",
+      "mcp": "Servidores MCP",
+      "other": "Outros ajustes",
+      "pets": "Mascote",
+      "permissions": "Permissões",
+      "promptEnhancer": "Melhoria de prompts",
+      "providers": "Provedores"
+    },
+    "show": "Prévia de {{name}}",
+    "tip": "Clique para testar",
+    "search": "Buscar ajustes",
+    "clear": "Limpar busca",
+    "results": "Resultados · {{count}}",
+    "empty": "Nenhum resultado",
+    "when": "Quando",
+    "notification": "Aviso",
+    "audio": "Som",
+    "close": "Fechar prévia",
+    "ok": "Entendi",
+    "safe": "A prévia não altera os ajustes.",
+    "off": "Não",
+    "on": "Sim",
+    "state": "Estado da prévia",
+    "replay": "Repetir",
+    "reset": "Reiniciar",
+    "listen": "Ouvir",
+    "soundError": "Não foi possível reproduzir o som",
+    "shiftBreak": "Shift + Enter para nova linha",
+    "enterBreak": "Enter para nova linha",
+    "timeout": "Simular tempo esgotado",
+    "retry": "Tentar de novo"
+  },
   "startupHistory": {
     "unloaded": "O histórico desta sessão restaurada ainda não foi carregado.",
     "loading": "Carregando histórico…",
@@ -89,6 +299,9 @@
     "optional": "Opcional"
   },
   "chat": {
+    "mergeRecoveredDraft": "Adicionar rascunho recuperado ao texto atual",
+    "discardRecoveredDraft": "Descartar rascunho recuperado",
+    "codexImageRequired": "O Codex não pode enviar {{file}}. Anexe uma imagem não vazia ou remova o arquivo.",
     "queueRecovery": {
       "label": "Recuperação da fila",
       "retrying": "Tentando fazer o backup novamente…",
@@ -136,11 +349,15 @@
       "reorderHint": "Arraste para reordenar ou use as setas após focar",
       "mergedIntoDraft": "A mensagem na fila foi adicionada ao rascunho atual",
       "attachmentsNotRestored": "Os anexos da mensagem na fila não foram restaurados",
+      "skillEditBlocked": "A habilidade está indisponível ou em conflito com o rascunho. A mensagem permanece na fila.",
       "editBlockedAttachments": "Seus anexos não podem ser restaurados aqui, a mensagem permanece na fila",
       "steerNow": "Inserir no turno em execução",
       "steerLabel": "Inserir mensagem {{position}} no turno",
       "steering": "Inserindo neste turno…",
       "steered": "Inserido neste turno",
+      "steeredFailed": "Não entregue",
+      "steeredUnconfirmed": "Enviado, não confirmado",
+      "steerRejected": "Inserção recusada",
       "requeueNow": "Colocar de volta na fila",
       "requeueConfirm": "Esta mensagem pode já ter sido executada. Colocá-la de volta na fila pode executá-la uma segunda vez. Continuar?",
       "steer": "Inserir no turno em execução",
@@ -153,6 +370,11 @@
       "badgeSteered": "Inserido neste turno",
       "badgePending": "Inserindo neste turno…",
       "undelivered": "A mensagem inserida não foi entregue. Ela permanece na fila para você enviá-la de novo.",
+      "undeliveredReason": {
+        "turn_failed": "o turno falhou",
+        "cancelled": "o turno foi cancelado",
+        "deferred_to_next_turn": "começou como um turno separado"
+      },
       "rejected": {
         "no_active_turn": "Não há nenhum turno em execução para inserir esta mensagem.",
         "session_mismatch": "A sessão mudou antes que esta mensagem pudesse ser inserida.",
@@ -163,7 +385,10 @@
         "attachment_limit": "Anexos demais para inserir em um turno em execução (limite 10).",
         "message_too_large": "Esta mensagem é grande demais para ser inserida em um turno em execução.",
         "unsupported_provider": "Este provedor não pode inserir mensagens em um turno em execução.",
-        "duplicate_steer_id": "Esta mensagem já foi inserida no turno em execução, não repita."
+        "duplicate_steer_id": "Esta mensagem já foi inserida no turno em execução, não repita.",
+        "attachment_failed": "Os anexos não puderam ser preparados, então esta mensagem não foi inserida no turno em execução.",
+        "skill_requires_turn": "Habilidade no próximo turno",
+        "codex_runtime_closed": "O runtime do Codex foi fechado antes que esta mensagem pudesse ser inserida no turno em execução."
       }
     },
     "closePreview": "Fechar visualização",
@@ -344,6 +569,16 @@
     }
   },
   "settings": {
+    "lists": {
+      "tip": "Expanda para visualizar",
+      "total": "Total {{count}}",
+      "import": "Importar",
+      "preview": "Prévia",
+      "allStates": "Todos os estados",
+      "serverSearch": "Buscar servidores ou ferramentas",
+      "empty": "Nenhum resultado",
+      "clear": "Limpar filtros"
+    },
     "title": "Configurações",
     "basic": {
       "bashGroupCollapsed": {
@@ -355,7 +590,7 @@
       "title": "Configuração Básica",
       "description": "Configurar tema da página, idioma e ambiente Node.js",
       "tabs": {
-        "appearance": "Aparência",
+        "appearance": "Visual",
         "behavior": "Comportamento",
         "environment": "Ambiente"
       },
@@ -664,12 +899,26 @@
     "dependencies": "Dependências do SDK",
     "dependenciesDesc": "Gerenciar instalações e atualizações de dependências de SDK de IA",
     "dependency": {
-      "title": "Gerenciamento de Dependências do SDK",
+      "title": "Dependências do SDK",
       "description": "Gerenciar dependências de SDK de IA. Instale o SDK necessário antes do primeiro uso.",
       "installPolicyTip": "Problemas na instalação? Copie o erro para um CLI de IA no terminal para resolver",
       "claudeSdkName": "Claude Code SDK",
       "claudeSdkDescription": "Necessário para os recursos de IA do Claude. Inclui o Claude Code SDK e dependências relacionadas.",
-      "codexMigratedTitle": "O Codex foi movido para Gerenciamento de Provedores → CLI",
+      "codexMigratedTitle": "Agora em Gerenciamento de Provedores → CLI",
+      "manage": "Gerenciar",
+      "version": "Versão",
+      "upToDate": "Atualizado",
+      "latestStable": "Estável mais recente",
+      "rollback": "Reverter",
+      "more": "Mais ações",
+      "copyPackage": "Copiar nome do pacote",
+      "installHelp": "Ajuda de instalação",
+      "copyLogs": "Copiar logs",
+      "noLogs": "Ainda não há logs de instalação.",
+      "configure": "Configurar",
+      "uninstallTitle": "Desinstalar {{name}}?",
+      "uninstallWarning": "Os recursos do Claude que exigem este SDK ficarão indisponíveis até a reinstalação. O Codex CLI não será afetado.",
+      "operationFailed": "A operação falhou. Verifique os logs de instalação e tente novamente.",
       "codexMigratedDesc": "O Codex não instala mais um SDK aqui: ele usa a CLI do Codex já instalada na sua máquina (@openai/codex) e o chat roda pelo app-server oficial. Veja o status em Gerenciamento de Provedores → CLI; se ainda não estiver instalada, execute npm install -g @openai/codex no terminal e clique em Re-check nessa página.",
       "loading": "Carregando status das dependências...",
       "install": "Instalar",
@@ -1674,6 +1923,12 @@
     }
   },
   "askUserQuestion": {
+    "codexTitle": "O Codex tem algumas perguntas para você",
+    "dshTitle": "O DeepSeek Harness tem algumas perguntas para você",
+    "grokTitle": "O Grok tem algumas perguntas para você",
+    "planDetail": "Detalhes do plano",
+    "loading": "Carregando perguntas...",
+    "invalidFormat": "Formato de pergunta não suportado. Cancele e tente novamente.",
     "ompTitle": "O OMP tem algumas perguntas para você",
     "title": "Claude tem algumas perguntas para você",
     "progress": "Pergunta {{current}} / {{total}}",
@@ -1750,8 +2005,10 @@
       "cliMissing": "Instale o Antigravity CLI (agy) para consultar a cota.",
       "cliOutdated": "É necessário o Antigravity CLI {{version}} ou posterior. Execute agy update.",
       "noQuota": "Nenhuma cota foi retornada. Confira qual conta está conectada ao agy.",
-      "timeout": "A consulta da cota expirou. Reabra este painel para tentar novamente.",
-      "queryFailed": "Não foi possível consultar a cota. Reabra este painel para tentar novamente.",
+      "authRequired": "A consulta automática de cota está pausada. Entre no agy e tente novamente.",
+      "timeout": "A consulta da cota expirou.",
+      "queryFailed": "Não foi possível consultar a cota. Verifique sua conexão.",
+      "retry": "Tentar novamente",
       "buckets": {
         "gemini-5h": "Gemini · 5 horas",
         "gemini-weekly": "Gemini · Semanal",

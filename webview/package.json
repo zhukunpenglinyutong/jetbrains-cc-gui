@@ -41,6 +41,7 @@
     "highlight.js": "^11.11.1",
     "i18next": "^25.7.2",
     "katex": "^0.16.47",
+    "kubai-icons-react": "0.33.1",
     "lucide-react": "^0.562.0",
     "marked": "^17.0.1",
     "marked-highlight": "^2.2.3",

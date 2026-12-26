@@ -32,7 +32,7 @@ import java.util.function.Supplier;
  *
  * OSR mode behavior:
  * - macOS: OSR disabled (uses native rendering)
- * - Windows: OSR disabled
+ * - Windows: OSR disabled unless a chat tab requests compatibility mode
  * - Linux/Unix: OSR enabled for IDEA 2023+, disabled for earlier versions
  */
 public final class JBCefBrowserFactory {
@@ -142,7 +142,31 @@ public final class JBCefBrowserFactory {
      * @return a configured JBCefBrowser instance.
      */
     public static JBCefBrowser create(JBCefOSRHandlerFactory osrHandlerFactory) {
-        boolean isOffScreenRendering = determineOsrMode();
+        return createBrowser(osrHandlerFactory, determineOsrMode(), false);
+    }
+
+    /** Only this chat browser may opt into OSR. Other tabs and permission dialogs keep their defaults. */
+    public static JBCefBrowser createChatBrowser(JBCefOSRHandlerFactory osrHandlerFactory, boolean requestWindowsOsr) {
+        boolean platformDefault = determineOsrMode();
+        boolean osr = chatOsrMode(platformDefault, SystemInfo.isWindows, requestWindowsOsr);
+        return createBrowser(osrHandlerFactory, osr, osr && !platformDefault);
+    }
+
+    static boolean chatOsrMode(boolean platformDefault, boolean windows, boolean requestWindowsOsr) {
+        return platformDefault || (windows && requestWindowsOsr);
+    }
+
+    /** Notify a local OSR chat browser using the same logical-size lookup as the IDE. */
+    public static void notifyChatOsrResize(JBCefBrowser browser) {
+        CefBrowser cefBrowser = browser.getCefBrowser();
+        if (!isBrowserClosed(cefBrowser)) {
+            OsrFrameRateLimiter.onChatResize(browser.getComponent());
+            cefBrowser.wasResized(0, 0);
+        }
+    }
+
+    private static JBCefBrowser createBrowser(JBCefOSRHandlerFactory osrHandlerFactory, boolean isOffScreenRendering,
+                                              boolean allowWindowedRetry) {
         boolean isDevMode = PlatformUtils.isPluginDevMode();
         LOG.info("Creating JBCefBrowser with OSR=" + isOffScreenRendering
                 + " (platform=" + getPlatformName() + ", ideaVersion=" + getIdeaMajorVersion()
@@ -161,11 +185,15 @@ public final class JBCefBrowserFactory {
                         OsrFrameRateLimiter.install(value);
                     },
                     failure -> {
+                        if (allowWindowedRetry) {
+                            LOG.warn("OSR unavailable for this chat; retrying with windowed rendering", failure);
+                            return configureBuilder(JBCefBrowser.createBuilder(), false, isDevMode, osrHandlerFactory).build();
+                        }
                         LOG.warn("JBCefBrowser builder failed; creating a default browser after cleanup", failure);
                         return new JBCefBrowser();
                     },
                     JBCefBrowser::dispose,
-                    osrHandlerFactory == null);
+                    allowWindowedRetry || osrHandlerFactory == null);
             LOG.info("JBCefBrowser created successfully, browserId=" + System.identityHashCode(browser)
                     + ", osrFactoryInstalled=" + (osrHandlerFactory != null));
             return browser;

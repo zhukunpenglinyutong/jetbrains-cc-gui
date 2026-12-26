@@ -1,4 +1,525 @@
 {
+  "preview": {
+    "skill": {
+      "name": "啟用技能",
+      "off": "Codex 候選清單中沒有這個路徑下的 $review。",
+      "on": "輸入 $rev 可以找到並選取這個技能。",
+      "note": "Codex 在 config.toml 中記錄停用路徑。Claude 會將停用的技能移到管理目錄，重新啟用後可再次使用。"
+    },
+    "hook": {
+      "name": "啟用掛鉤",
+      "off": "事件符合時跳過這個掛鉤。",
+      "on": "範例中的掛鉤會在工具執行前檢查命令。",
+      "note": "實際掛鉤可能執行命令，請檢查來源和信任原則。修改 Claude 共用設定可能影響團隊成員。",
+      "warning": "執行命令",
+      "check": "依專案規則檢查命令"
+    },
+    "title": {
+      "name": "用 AI 命名工作階段",
+      "keywords": "AI 工作階段標題自動生成 Haiku",
+      "off": "歷史列表直接顯示你的第一則訊息。",
+      "on": "AI 用第一則訊息生成簡短的工作階段標題。",
+      "note": "Claude Code 會把第一則訊息發給設定的 Haiku 模型，可能收費。僅用 CLI 登入時會跳過。",
+      "warning": "額外呼叫",
+      "hint": "首次回覆後呼叫模型，可能收費"
+    },
+    "confirm": {
+      "name": "新建工作階段前確認",
+      "keywords": "新建工作階段時二次確認",
+      "off": "直接進入空白工作階段。",
+      "on": "選「取消」可以繼續目前對話。",
+      "note": "只在目前工作階段已有訊息時詢問。"
+    },
+    "restore": {
+      "name": "啟動時恢復對話",
+      "keywords": "啟動時載入工作階段歷史",
+      "off": "先開啟工作階段，等你手動載入歷史訊息。",
+      "on": "開啟工作階段後，之前的問答會自動出現。",
+      "note": "長工作階段載入較慢時，可以關掉自動載入。已儲存的訊息仍然保留。"
+    },
+    "repo": {
+      "name": "跨目錄查找工作階段",
+      "keywords": "按 Git 遠端儲存庫匹配歷史工作階段 Codex Claude Code",
+      "off": "只顯示目前工作目錄的工作階段。",
+      "on": "同一遠端儲存庫的不同目錄可以共享工作階段。",
+      "note": "適用於 Codex 和 Claude Code。主機、所有者、儲存庫名都要相同。讀不到 Git 資訊時，仍按工作目錄查找。",
+      "hint": "僅匹配同一個 Git 遠端儲存庫"
+    },
+    "suggest": {
+      "name": "歷史輸入補全",
+      "keywords": "其他設定 Tab",
+      "off": "輸入框里只有你剛打出的兩個字。",
+      "on": "灰字是歷史建議，按 Tab 補全整句。",
+      "note": "接受建議只會填入輸入框，仍需你自己傳送。"
+    },
+    "usage": {
+      "name": "顯示費用與快取命中",
+      "keywords": "詳細輸出資訊 預估費用 Token",
+      "off": "仍能看到耗時、輸入和輸出的 Token 數。",
+      "on": "輸入量旁會標出命中快取的部分，末尾顯示預估費用。",
+      "note": "只在供應商返回相應資料時顯示。切換展示方式不會改變實際用量。"
+    },
+    "stream": {
+      "name": "邊生成邊顯示回覆",
+      "keywords": "流式傳輸",
+      "off": "等整段生成完成後，回覆一次出現。",
+      "on": "可以邊生成邊閱讀，無需等整段寫完。",
+      "note": "頻繁重新整理可能佔用更多介面資源。"
+    },
+    "files": {
+      "name": "附上編輯器資訊",
+      "keywords": "選區 上下文",
+      "off": "本次請求不自動附加編輯器中的檔案資訊。",
+      "on": "AI 會收到檔案路徑，也可能收到選取的程式碼和其他開啟檔案的路徑。",
+      "note": "真實傳送前請檢查選區和檔案路徑是否含敏感資訊。關閉後仍可手動引用檔案。",
+      "warning": "分享範圍",
+      "hint": "可能傳送檔案路徑和選取的程式碼"
+    },
+    "status": {
+      "name": "狀態列顯示模型",
+      "keywords": "狀態列資訊展示",
+      "off": "IDE 狀態列不顯示 CC GUI 的模型資訊。",
+      "on": "在編輯器底部就能看到模型和模式。",
+      "note": "隱藏這項資訊不會更換模型或修改權限模式。"
+    },
+    "wall": {
+      "name": "使用 IDE 背景圖",
+      "keywords": "外觀 聊天背景色",
+      "off": "聊天區使用目前背景色。",
+      "on": "聊天訊息後面會出現 IDEA 已設定的背景圖。",
+      "note": "如果沒有設定 IDEA 背景圖，聊天區仍使用原來的背景色。"
+    },
+    "ask": {
+      "name": "提問時彈出通知",
+      "keywords": "提問系統通知",
+      "off": "問題留在對話里，桌面沒有額外通知。",
+      "on": "切到其他視窗也能收到提問提醒。回到對話作答即可。",
+      "note": "系統通知與提示音可以分開設定。桌面提醒還取決於系統通知權限。",
+      "event": "Claude 提問時"
+    },
+    "askSound": {
+      "name": "提問時響鈴",
+      "keywords": "提問提示音",
+      "off": "Claude 等你回答時，不會播放提問提示音。",
+      "on": "收到提問時播放所選音效。",
+      "note": "提問和完成共用音效。點選「試聽」才會發聲。"
+    },
+    "done": {
+      "name": "任務完成時彈出通知",
+      "keywords": "任務完成系統通知",
+      "off": "任務結果留在聊天里，桌面沒有額外通知。",
+      "on": "任務結束時，桌面會彈出完成提醒。",
+      "note": "只影響完成通知。Claude 等你回答時是否提醒，由提問通知控制。",
+      "event": "任務完成時"
+    },
+    "doneSound": {
+      "name": "任務完成時響鈴",
+      "keywords": "任務完成提示音",
+      "off": "任務結束後保持安靜。",
+      "on": "任務完成時會響一聲，不需要一直看著屏幕。",
+      "note": "提問和完成共用音效。點選「試聽」才會發聲。"
+    },
+    "focus": {
+      "name": "切出 IDE 才彈通知",
+      "keywords": "僅在 IDE 未聚焦時顯示系統通知",
+      "off": "在 IDE 里和切到其他視窗時都能看到通知。",
+      "on": "只在 IDE 視窗失去焦點時顯示通知。",
+      "note": "只對已開啟的提問或完成通知生效。這裡假設任務完成通知已開啟。",
+      "event": "僅離開 IDE 時"
+    },
+    "quiet": {
+      "name": "切出 IDE 才響鈴",
+      "keywords": "僅在 IDE 未聚焦時播放提示音",
+      "off": "不管目前在哪個視窗，都能聽到提示音。",
+      "on": "切到其他視窗時才響鈴，留在 IDE 內保持安靜。",
+      "note": "只對已開啟的提問或完成提示音生效。這裡假設任務完成提示音已開啟。"
+    },
+    "diff": {
+      "name": "展開程式碼差異",
+      "keywords": "默認展開差異 內聯 diff",
+      "off": "先看檔案名和增刪行數，需要時再展開。",
+      "on": "檔案名下方直接顯示刪除和新增的程式碼行。",
+      "note": "只影響單個檔案裡的差異。批量編輯的檔案列表有單獨的開關。"
+    },
+    "expand": {
+      "name": "展開全部工具分組",
+      "keywords": "默認展開工具分組",
+      "off": "默認只展開最近一組操作，前一組收起。",
+      "on": "每組操作都展開，歷史訊息也一樣。",
+      "note": "單獨設定的「收起工具摘要」「收起批量編輯」和手動選擇優先。範例按兩項均關閉演示。",
+      "hint": "下方的收起選項優先"
+    },
+    "tools": {
+      "name": "收起工具摘要",
+      "keywords": "默認收起工具摘要 Bash 截圖",
+      "off": "最新一組命令會自動展開。",
+      "on": "最新一組也只顯示摘要，點開後才能看到命令。",
+      "note": "適用於所有 CLI，優先於「展開全部工具分組」。手動展開的分組保持原狀。"
+    },
+    "batch": {
+      "name": "收起批量編輯",
+      "keywords": "默認收起批量編輯檔案",
+      "off": "摘要下面列出每次編輯的檔案。",
+      "on": "只顯示編輯次數、增刪行數和執行狀態。",
+      "note": "同一檔案改兩次也算兩次。此項優先於「展開全部工具分組」，不會改變單個檔案裡的差異。"
+    },
+    "commit": {
+      "name": "AI 生成提交資訊",
+      "keywords": "AI 生成提交資訊",
+      "off": "隱藏生成按鈕，仍可手動填寫提交資訊。",
+      "on": "點選按鈕生成草稿，程式碼仍需手動提交。",
+      "note": "實際生成時會把程式碼變更發給設定的模型，可能收費。生成前請檢查敏感資訊。",
+      "hint": "在提交視窗顯示生成按鈕",
+      "warning": "程式碼與費用"
+    },
+    "review": {
+      "name": "在預覽中新增註解",
+      "keywords": "啟用 Markdown 預覽註解 beta",
+      "off": "選取文字後，沒有 CC GUI 註解入口。",
+      "on": "選取文字後可以新增註解，記錄修改意見。",
+      "note": "僅目前專案生效，需要 IDEA 2024.3 或更新版本。已開啟的預覽需重新開啟。關閉後已有註解還在。",
+      "hint": "開啟後需重新開啟 Markdown 預覽"
+    },
+    "draft": {
+      "name": "註解加入聊天草稿",
+      "keywords": "自動將註解加入目前聊天草稿 beta",
+      "off": "意見只留在文檔預覽中。",
+      "on": "註解進入目前對話的輸入框，等你確認傳送。",
+      "note": "刪除或完成註解時，自動加入的草稿也會撤回。手動新增的引用保留。"
+    },
+    "orphan": {
+      "name": "自動清理失效註解",
+      "keywords": "自動刪除無法再定位的註解 beta",
+      "off": "即使找不到原文，也保留這條註解。",
+      "on": "引用完全找不到，註解和自動加入的草稿一並移除。",
+      "note": "如果開頭或結尾仍能定位，只標記原文已變化。清理註解不代表修改任務已完成。",
+      "warning": "會刪除註解",
+      "hint": "引用完全找不到時才會刪除"
+    },
+    "keep": {
+      "name": "重新啟動後保留註解",
+      "keywords": "重新啟動後保留註解和待發快照 beta",
+      "off": "重新開啟專案後，之前的註解和待發快照會丟失。",
+      "on": "重新開啟專案後，還能接著處理上次的註解。",
+      "note": "關掉後目前註解仍可用，下次 IDE 儲存時會移除已儲存的內容。已傳送的聊天記錄不受影響。",
+      "warning": "本機儲存",
+      "hint": "包含尚未傳送的註解草稿"
+    },
+    "context": {
+      "name": "1M 上下文",
+      "keywords": "1M上下文 長上下文",
+      "off": "使用目前模型的默認上下文長度。",
+      "on": "上下文視窗擴大到約 100 萬 Token，可容納更多歷史和程式碼。",
+      "note": "僅對支援的模型生效。更長的輸入可能增加費用，開啟不會自動填滿視窗。",
+      "hint": "僅支援部分模型"
+    },
+    "thinking": {
+      "name": "思考模式",
+      "keywords": "思考 alwaysThinkingEnabled",
+      "off": "不主動請求額外的思考過程。",
+      "on": "請求模型在回答前先推理，可能需要等待更久。",
+      "note": "是否支援取決於供應商和模型。額外推理可能增加用量和費用。"
+    },
+    "ultra": {
+      "name": "自動委派子任務",
+      "keywords": "Ultracode",
+      "off": "沿用原工作流，不額外啟用 Ultracode。",
+      "on": "Claude 可以將複雜任務拆給多個子任務處理。",
+      "note": "適用於支援 Ultracode 的 Claude 設定，保留目前思考強度。子任務可能增加用量和費用。",
+      "hint": "由 Claude 決定如何拆分工作"
+    },
+    "sandbox": {
+      "name": "Gemini 終端沙盒",
+      "keywords": "Gemini CLI 命令 sandbox",
+      "off": "下輪啟動時不附加沙盒參數。",
+      "on": "下輪啟動 Gemini CLI 時加入 --sandbox 參數。",
+      "note": "從下一輪對話開始生效。具體限制取決於本機的 Gemini CLI 環境。",
+      "hint": "從下一輪對話生效"
+    },
+    "updates": {
+      "name": "提醒 CLI 更新",
+      "keywords": "自動檢查更新",
+      "off": "聊天里不再主動提示有新版本。",
+      "on": "聊天里出現版本提醒，由你決定何時更新。",
+      "note": "每 6 小時檢查一次。只開提醒不會自動安裝更新，關閉時會取消正在排隊的更新。",
+      "hint": "每 6 小時檢查一次，不會自動安裝"
+    },
+    "visible": {
+      "name": "在選單中顯示 CLI",
+      "keywords": "在切換選單中隱藏 Codex",
+      "off": "Codex 從切換選單里隱藏。",
+      "on": "切換時能在列表中看到 Codex。",
+      "note": "這裡只調整選單顯示，不會卸載本機的 CLI。"
+    },
+    "dsh": {
+      "name": "按需啟動 DSH",
+      "keywords": "需要時自動啟動 本機宿主 dsh web",
+      "off": "如果本機服務還沒執行，需要手動啟動。",
+      "on": "如果本機服務還沒執行，外掛會按需啟動它。",
+      "note": "真實設定允許外掛在本機啟動 dsh web。已有服務執行時會復用。"
+    },
+    "mcp": {
+      "name": "啟用 MCP 服務",
+      "keywords": "MCP 伺服器",
+      "off": "此項服務停用，不提供它的工具。",
+      "on": "服務連線成功後，助手可使用它提供的工具。",
+      "note": "啟用真實服務可能啟動本機程序或連線遠端。工具的資料存取範圍取決於服務設定。",
+      "hint": "連線後可使用該服務提供的工具",
+      "warning": "服務權限"
+    },
+    "pet": {
+      "name": "顯示懸浮寵物",
+      "keywords": "Pet 啟用寵物",
+      "off": "編輯器里沒有懸浮寵物。",
+      "on": "寵物出現在 IDE 視窗裡，可以陪你查看任務狀態。",
+      "note": "寵物位置按 IDE 視窗分別儲存。範例使用簡化的貓咪圖示。"
+    },
+    "dot": {
+      "name": "顯示狀態點",
+      "keywords": "寵物 狀態點",
+      "off": "寵物旁不顯示狀態點。",
+      "on": "寵物旁多出狀態點，方便一眼看到任務狀態。",
+      "note": "需要顯示寵物才能看到狀態點。這裡用已完成的任務舉例。"
+    },
+    "bubble": {
+      "name": "顯示寵物氣泡",
+      "keywords": "寵物氣泡 模板",
+      "off": "寵物旁不出現文字氣泡。",
+      "on": "任務開始時，寵物旁彈出一條簡短提示。",
+      "note": "用於 Claude Code 和 Codex 即時任務。氣泡使用預設範本，不包含聊天內容。"
+    },
+    "background": {
+      "name": "顯示背景工作階段氣泡",
+      "keywords": "顯示背景頁簽的氣泡",
+      "off": "目前頁簽不顯示其他頁簽的氣泡。",
+      "on": "留在目前工作階段，也能看到背景任務的氣泡。",
+      "note": "需要先啟用寵物氣泡。此處假設氣泡已開啟。"
+    },
+    "remove": {
+      "name": "刪除寵物前確認",
+      "keywords": "刪除前二次確認",
+      "off": "點選刪除就直接移除本機寵物。",
+      "on": "先確認是否刪除，還能取消並保留寵物。",
+      "note": "真實刪除無法撤銷。這個演示只操作範例圖示。",
+      "warning": "不可撤銷",
+      "hint": "刪除後無法恢復"
+    },
+    "permission": {
+      "name": "提問與授權",
+      "hint": "逾時後取消提問或跳過授權",
+      "note": "阻塞式提問和權限請求共用此時限。逾時後取消提問，權限請求會跳過或取消，不會自動批准。範圍為 {{min}} 至 {{max}} 秒。"
+    },
+    "history": {
+      "name": "載入歷史訊息",
+      "hint": "逾時後可手動重試",
+      "note": "自動恢復和手動載入共用此時限。逾時後可以重試。範圍為 {{min}} 至 {{max}} 秒。"
+    },
+    "shortcut": {
+      "name": "傳送快速鍵",
+      "note": "這裡只模擬按鍵效果。輸入的內容不會發給 AI。",
+      "keywords": "Ctrl Enter ⌘ 換行"
+    },
+    "reviewKey": {
+      "name": "提交註解",
+      "note": "僅用於 Markdown 註解，與聊天快速鍵獨立。這裡只模擬按鍵，不會儲存註解。"
+    },
+    "idle": {
+      "name": "Gemini 空閒逾時",
+      "off": "設為 0 時，即使一直沒有輸出，也不會因空閒停止。",
+      "on": "範例設定為 30 分鐘。持續沒有標準輸出時，目前輪次會自動停止。",
+      "note": "可設定 0 至 1440 分鐘。長時間靜默的正常任務也可能被中止。"
+    },
+    "scope": {
+      "name": "Codex 存取範圍",
+      "note": "完全存取可修改工作區外的檔案，可能造成資料丟失。實際權限以執行時確認結果為準。",
+      "warning": "檔案權限"
+    },
+    "fast": {
+      "name": "Codex 快速模式",
+      "off": "使用標準服務層級。",
+      "on": "請求快速處理，是否可用取決於賬戶和模型。",
+      "warning": "計費",
+      "note": "快速模式可能消耗更多額度。實際速度和計費由供應商決定。"
+    },
+    "enhance": {
+      "name": "提示詞增強",
+      "off": "直接使用你寫的提示詞。",
+      "on": "使用增強功能後可以檢查和修改建議的提示詞。",
+      "note": "真實增強會把提示詞傳送給所選模型，可能收費。請檢查敏感資訊。",
+      "warning": "內容與費用"
+    },
+    "plaintext": {
+      "name": "允許明文匯出",
+      "off": "未設定密碼且未確認風險時，不能匯出。",
+      "on": "未設定密碼時，確認後允許匯出未加密的設定檔案。",
+      "note": "拿到檔案的人可讀取其中的金鑰。請設定備份密碼並妥善保管。",
+      "warning": "金鑰洩露風險"
+    },
+    "groups": {
+      "skills": "Skills",
+      "hooks": "Hooks",
+      "replies": "傳送與回覆",
+      "sessions": "工作階段與歷史",
+      "alerts": "通知與聲音",
+      "time": "等待時間",
+      "tools": "程式碼與工具",
+      "markdown": "Markdown 註解",
+      "appearance": "外觀",
+      "model": "模型選項",
+      "cli": "CLI 設定",
+      "mcp": "MCP 服務",
+      "other": "其他設定",
+      "pets": "寵物助手",
+      "permissions": "權限",
+      "promptEnhancer": "提示詞增強",
+      "providers": "供應商"
+    },
+    "show": "預覽 · {{name}}",
+    "tip": "點選名稱預覽",
+    "search": "搜索設定",
+    "clear": "清空搜索",
+    "results": "搜索結果 · {{count}} 項",
+    "empty": "沒有找到相關設定",
+    "when": "提醒時機",
+    "notification": "系統通知",
+    "audio": "提示音",
+    "close": "關閉預覽",
+    "ok": "知道了",
+    "safe": "僅預覽，不會更改設定",
+    "off": "關閉時",
+    "on": "開啟時",
+    "state": "預覽狀態，不更改開關",
+    "replay": "重播",
+    "reset": "重置",
+    "listen": "試聽",
+    "soundError": "無法載入本機音效",
+    "shiftBreak": "Shift + Enter 換行",
+    "enterBreak": "Enter 換行",
+    "sample": "試用輸入框",
+    "sampleText": "幫我檢查登入邏輯",
+    "tryEnter": "試按 Enter 傳送，Shift + Enter 換行。",
+    "tryMod": "試按 Enter 換行，⌘ / Ctrl + Enter 傳送。",
+    "tryReview": "按 Enter 儲存註解，Shift + Enter 換行。",
+    "tryReviewMod": "按 Enter 換行，⌘ / Ctrl + Enter 儲存註解。",
+    "sent": "已模擬傳送，內容沒有發給 AI。",
+    "saved": "已模擬儲存，未修改實際註解。",
+    "break": "已換行，內容仍在輸入框中。",
+    "seconds": "{{count}} 秒",
+    "timeout": "模擬逾時",
+    "retry": "重試",
+    "asking": "Claude 正在等待你回答。",
+    "expired": "提問已取消。權限請求不會自動獲批。",
+    "loading": "正在載入歷史訊息…",
+    "failed": "歷史載入逾時，可以重試。",
+    "intro": "幫我看看登入後為什麼一直跳回首頁",
+    "shortTitle": "修復登入後跳轉異常",
+    "first": "首次回覆完成",
+    "past": "歷史工作階段",
+    "now": "剛剛",
+    "question": "這次修復了什麼？",
+    "answer": "已經修復登入後的跳轉問題。",
+    "generating": "正在生成…",
+    "new": "新建工作階段",
+    "newAsk": "確認開始一段新工作階段嗎？",
+    "emptyChat": "有什麼可以幫你的？",
+    "cancel": "取消",
+    "create": "新建",
+    "cancelled": "已取消新建，繼續之前的對話。",
+    "created": "已確認新建，可以傳送第一則訊息了。",
+    "missing": "尚未載入歷史訊息",
+    "reply": "登入成功後，路由守衛讀到了舊狀態。",
+    "remote": "同一遠端",
+    "orders": "更新訂單列表",
+    "both": "兩個工作目錄 · 2 條工作階段",
+    "one": "目前目錄 shop · 1 條工作階段",
+    "input": "輸入訊息…",
+    "prefix": "幫我",
+    "suffix": "檢查這次改動",
+    "tokens": "本次耗時 4.2 秒 · 輸入 2,000",
+    "cache": "（快取命中 1,500，75%）",
+    "output": "輸出 380",
+    "toAI": "傳送給 AI 的內容",
+    "explain": "解釋一下這一行",
+    "noFiles": "未自動附加檔案資訊",
+    "auto": "自動",
+    "ready": "專案已經準備好了嗎？",
+    "yes": "準備好了，隨時可以開始。",
+    "testAsk": "要同時更新測試用例嗎？",
+    "testDone": "登入流程已修復，測試全部通過。",
+    "asked": "Claude 正在等你回答",
+    "finished": "任務已完成",
+    "noAlerts": "桌面沒有新通知",
+    "play": "播放提示音",
+    "silent": "保持安靜",
+    "popup": "彈出通知",
+    "inside": "正在使用 IDE",
+    "outside": "切到瀏覽器",
+    "none": "無提醒",
+    "changed": "修改檔案",
+    "records": "工具記錄",
+    "read": "讀取檔案",
+    "run": "執行命令",
+    "ran": "已執行 2 條命令",
+    "edited": "已編輯 2 次",
+    "changes": "提交更改",
+    "modified": "已修改",
+    "message": "範例提交資訊",
+    "placeholder": "輸入提交資訊…",
+    "generated": "草稿可以直接修改，程式碼尚未提交。",
+    "deploy": "部署說明",
+    "install": "安裝專案依賴",
+    "test": "，再執行測試。",
+    "add": "新增註解",
+    "comment": "請補充 Node 版本",
+    "chatDraft": "目前聊天草稿",
+    "reopened": "重新開啟專案",
+    "lost": "引用的段落已被刪除",
+    "snapshot": "1 條註解 · 1 份待發快照",
+    "detached": "原文無法定位",
+    "noComment": "暫無註解",
+    "available": "可用上下文",
+    "defaultContext": "範例模型默認支援 200K Token",
+    "thinkQ": "怎樣避免重復請求？",
+    "thinkingNow": "已請求模型思考",
+    "thinkA": "可以讓相同的請求共用一個快取鍵。",
+    "refactor": "重構登入流程",
+    "task1": "子任務 1 · 拆分邏輯",
+    "task2": "子任務 2 · 補充測試",
+    "regular": "目前工作階段 · 常規工作流",
+    "version": "Codex 有新版本",
+    "how": "查看方法",
+    "switcher": "切換 CLI",
+    "started": "本機服務已啟動",
+    "manual": "等待手動啟動",
+    "connected": "已連線",
+    "disabled": "已停用",
+    "usable": "可用",
+    "running": "任務已開始",
+    "backgroundDone": "背景任務已完成",
+    "deleteAsk": "刪除本機寵物？",
+    "deleteExplain": "小橘將從本機移除，無法撤銷。",
+    "delete": "刪除",
+    "local": "本機寵物",
+    "cat": "小橘",
+    "removed": "小橘已移除",
+    "kept": "已取消刪除，小橘還在。",
+    "deleted": "已確認刪除，範例裡的小橘已移除。",
+    "stopped": "30 分鐘無輸出 · 已停止",
+    "waiting": "30 分鐘無輸出 · 繼續等待",
+    "access": "只讀",
+    "workspace": "工作區",
+    "all": "完全存取",
+    "readOnly": "工作區檔案僅可讀取。",
+    "write": "可以修改工作區內的檔案。",
+    "full": "也可以修改工作區外的檔案。",
+    "allow": "可寫",
+    "deny": "受限",
+    "better": "檢查登入後的跳轉邏輯，給出復現步驟並補充回歸測試。",
+    "blocked": "尚未確認，無法匯出",
+    "progress": "正在執行測試…",
+    "recheck": "正在檢查版本…",
+    "select": "選擇預覽內容"
+  },
   "startupHistory": {
     "unloaded": "此還原工作階段的歷史訊息尚未載入。",
     "loading": "正在載入工作階段歷史…",
@@ -87,6 +608,8 @@
     "optional": "Optional"
   },
   "chat": {
+    "mergeRecoveredDraft": "將復原的草稿附加到目前輸入",
+    "discardRecoveredDraft": "捨棄復原的草稿",
     "planUsage": {
       "title": "Claude 額度詳情",
       "balanceLabel": "餘額：",
@@ -120,6 +643,7 @@
       "updated": "更新於 {{time}}",
       "stale": "資料可能已過期（重新整理失敗）"
     },
+    "codexImageRequired": "Codex 無法傳送 {{file}}。請改用非空白圖片或移除此檔案。",
     "queueRecovery": {
       "label": "佇列復原",
       "retrying": "正在重試備份…",
@@ -167,11 +691,15 @@
       "reorderHint": "拖曳可排序，聚焦後可用方向鍵調整",
       "mergedIntoDraft": "排隊訊息已合併到目前草稿",
       "attachmentsNotRestored": "排隊訊息的附件未能回填到草稿",
+      "skillEditBlocked": "技能無法使用或與草稿中的選擇衝突，訊息已保留在佇列中。",
       "editBlockedAttachments": "此訊息的附件無法回填，已保留在佇列中",
       "steerNow": "插入目前回合",
       "steerLabel": "將訊息 {{position}} 插入目前回合",
       "steering": "正在插入本回合…",
       "steered": "已插入本回合",
+      "steeredFailed": "未送達",
+      "steeredUnconfirmed": "已傳送，未確認",
+      "steerRejected": "插入被拒絕",
       "requeueNow": "重新放回佇列",
       "requeueConfirm": "此訊息可能已經執行過，重新放回佇列可能導致重複執行。要繼續嗎？",
       "steer": "插入目前回合",
@@ -184,6 +712,11 @@
       "badgeSteered": "已插入本回合",
       "badgePending": "正在插入本回合…",
       "undelivered": "插入的訊息未送達，已留在佇列中，方便您再次送出。",
+      "undeliveredReason": {
+        "turn_failed": "回合失敗",
+        "cancelled": "回合已取消",
+        "deferred_to_next_turn": "已作為新一輪開始處理"
+      },
       "rejected": {
         "no_active_turn": "目前沒有執行中的回合可供插入此訊息。",
         "session_mismatch": "在插入此訊息前工作階段已切換。",
@@ -194,7 +727,10 @@
         "attachment_limit": "插入執行中的回合最多只能帶 10 個附件。",
         "message_too_large": "此訊息過大，無法插入執行中的回合。",
         "unsupported_provider": "此供應商無法將訊息插入執行中的回合。",
-        "duplicate_steer_id": "此訊息已插入執行中的回合，請勿重複操作。"
+        "duplicate_steer_id": "此訊息已插入執行中的回合，請勿重複操作。",
+        "attachment_failed": "附件準備失敗，此訊息未插入執行中的回合。",
+        "skill_requires_turn": "包含技能，等待下一輪傳送",
+        "codex_runtime_closed": "插入此訊息前 Codex 執行時已關閉。"
       }
     },
     "closePreview": "關閉預覽",
@@ -342,6 +878,16 @@
     }
   },
   "settings": {
+    "lists": {
+      "tip": "展開項目後可預覽",
+      "total": "共 {{count}} 項",
+      "import": "匯入",
+      "preview": "預覽",
+      "allStates": "全部狀態",
+      "serverSearch": "搜尋伺服器或工具",
+      "empty": "沒有符合的項目",
+      "clear": "清除篩選"
+    },
     "title": "設定",
     "basic": {
       "title": "基礎配置",
@@ -484,6 +1030,12 @@
         "modeManual": "手動",
         "autoSummary": "自動跟隨目前聊天 CLI · 現在解析為 {{provider}}",
         "autoUnavailable": "目前沒有可用的 CLI，請切換到手動並選擇。"
+      },
+      "toolActivityExpanded": {
+        "label": "預設展開工具群組",
+        "enabled": "已開啟",
+        "disabled": "已關閉",
+        "hint": "適用於所有 CLI。開啟後，每則訊息中的命令、搜尋、讀取檔案、截圖和批次編輯檔案群組都會預設展開（包括歷史記錄），不再只展開最新一組。下方的預設收合選項對其對應類型仍然優先。手動展開或收合的選擇同樣優先。行內差異仍由「預設展開差異」控制。"
       },
       "bashGroupCollapsed": {
         "label": "預設收合工具摘要",
@@ -646,7 +1198,32 @@
       "installPolicyTip": "安裝遇到問題？可將報錯複製給終端CLI AI 解決",
       "claudeSdkName": "Claude Code SDK",
       "claudeSdkDescription": "Claude AI 功能所需。包含 Claude Code SDK 及相關依賴。",
-      "codexMigratedTitle": "Codex 已遷移到「供應商管理 → CLI」",
+      "codexMigratedTitle": "已移至「供應商管理 → CLI」",
+      "manage": "前往管理",
+      "version": "版本",
+      "upToDate": "已是最新",
+      "latestStable": "最新穩定版",
+      "rollback": "回復",
+      "more": "更多操作",
+      "copyPackage": "複製套件名稱",
+      "installHelp": "安裝說明",
+      "copyLogs": "複製日誌",
+      "noLogs": "尚無安裝日誌",
+      "configure": "前往設定",
+      "uninstallTitle": "解除安裝 {{name}}？",
+      "uninstallWarning": "重新安裝前，需要此 SDK 的 Claude 功能將無法使用。Codex CLI 不受影響。",
+      "operationFailed": "操作失敗，請查看安裝日誌後重試。",
+      "installVersion": "安裝 {{version}}",
+      "updateToVersion": "更新至 {{version}}",
+      "rollbackToVersion": "回復至 {{version}}",
+      "currentVersionAction": "目前版本",
+      "targetVersion": "目標版本",
+      "loadingVersions": "正在載入版本清單",
+      "installedVersion": "目前版本 {{version}}",
+      "latestStableVersion": "最新穩定版 {{version}}",
+      "targetVersionValue": "目標版本 {{version}}",
+      "versionSourceFallback": "無法取得遠端版本清單，目前顯示內建的建議版本。",
+      "rollbackWarning": "這會回復到舊版。切換後請確認 Claude 功能正常。",
       "codexMigratedDesc": "Codex 不再從這裡安裝 SDK，改為直接使用你電腦上已裝好的 Codex CLI（@openai/codex），聊天透過官方 app-server 執行。請在「供應商管理 → CLI」查看偵測狀態；如果還沒安裝，先在終端執行 npm install -g @openai/codex，再回到該頁點「重新偵測」。",
       "loading": "正在載入依賴狀態...",
       "install": "安裝",
@@ -1257,6 +1834,7 @@
           "checking": "檢測中…",
           "notInstalled": "未安裝",
           "notRunning": "未執行",
+          "connectionFailed": "連線失敗",
           "connected": "已連線"
         },
         "adopted": "已接管",
@@ -1559,6 +2137,12 @@
     "codexDeliveryUnconfirmed": "Codex 尚未確認收到你的選擇（{{error}}）。它可能仍會生效，請不要重複作答；如果對話沒有繼續，請點擊停止後重新傳送。"
   },
   "askUserQuestion": {
+    "codexTitle": "Codex 有一些問題想問你",
+    "dshTitle": "DeepSeek Harness 有一些問題想問你",
+    "grokTitle": "Grok 有一些問題想問你",
+    "planDetail": "計畫內容",
+    "loading": "正在載入問題...",
+    "invalidFormat": "問題資料格式不支援，請取消後重試。",
     "ompTitle": "OMP 有一些問題想問你",
     "title": "Claude 有一些問題想問你",
     "progress": "問題 {{current}} / {{total}}",
@@ -1634,8 +2218,10 @@
       "cliMissing": "請安裝 Antigravity CLI（agy）後查看額度。",
       "cliOutdated": "需要 Antigravity CLI {{version}} 或更新版本，請執行 agy update。",
       "noQuota": "未傳回額度，請檢查 agy 目前登入的帳號。",
-      "timeout": "查詢額度逾時，重新開啟此面板可重試。",
-      "queryFailed": "無法取得額度，重新開啟此面板可重試。",
+      "authRequired": "已暫停自動查詢額度。請先登入 agy，再重試。",
+      "timeout": "查詢額度逾時。",
+      "queryFailed": "無法取得額度，請檢查網路連線。",
+      "retry": "重試",
       "buckets": {
         "gemini-5h": "Gemini · 5 小時",
         "gemini-weekly": "Gemini · 每週",

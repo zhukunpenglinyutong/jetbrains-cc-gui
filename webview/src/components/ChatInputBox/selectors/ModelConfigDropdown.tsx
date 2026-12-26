@@ -176,6 +176,7 @@ export const ModelConfigDropdown = ({
       />
 
       <ModelConfigToggleRow
+        preview="ultra"
         visible={showUltracode}
         enabled={claudeUltracode}
         testId="model-config-option-ultracode"
@@ -188,6 +189,7 @@ export const ModelConfigDropdown = ({
       />
 
       <ModelConfigToggleRow
+        preview="sandbox"
         visible={showGeminiSandbox}
         enabled={geminiSandbox}
         testId="model-config-option-gemini-sandbox"

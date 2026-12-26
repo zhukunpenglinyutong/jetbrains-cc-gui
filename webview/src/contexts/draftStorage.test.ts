@@ -1,13 +1,24 @@
+import { useState } from 'react';
+import { act, renderHook } from '@testing-library/react';
+import { UIStateProvider, useUIState } from './UIStateContext';
+import { ATTACHMENTS_DRAFT_KEY, useAttachmentPersistence } from '../components/ChatInputBox/hooks/useAttachmentPersistence';
+import type { Attachment } from '../components/ChatInputBox/types';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { makeQuoteToken, registerQuote } from '../components/ChatInputBox/utils/quoteRegistry';
+import { finishSessionTransition, prepareSessionTransition } from '../utils/sessionTransitionState';
 import {
   DRAFT_MAX_AGE_MS,
   DRAFT_MAX_ENTRIES,
+  completeDraftRestore,
+  invalidateRecoveryDraft,
   mirrorDraft,
+  prepareRecoveryDraft,
   pruneClosedDrafts,
   pruneDrafts,
   readDraft,
+  readInitialDraft,
   readSessionDraft,
+  recoveryDraftToken,
   writeDraft,
 } from './draftStorage';
 
@@ -55,9 +66,211 @@ describe('draftStorage', () => {
   });
 
   afterEach(() => {
+    finishSessionTransition();
+    completeDraftRestore();
+    invalidateRecoveryDraft();
     vi.unstubAllGlobals();
     vi.restoreAllMocks();
     delete window.__CCGUI_DRAFT_CACHE_KEY__;
+    delete window.__CCGUI_RECOVERY_DRAFT_TOKEN__;
+    delete window.sendToJava;
+  });
+
+  const attachment = { id: 'image', fileName: 'image.png', mediaType: 'image/png', data: 'YWJj' };
+  const token = '6a1a9db8-e308-4151-bb91-801282e42e12';
+
+  it('hands off a draft only to its replacement browser and acknowledges only its token', async () => {
+    window.sendToJava = vi.fn();
+    await prepareRecoveryDraft(token, false, () => ({ text: 'latest keystroke', attachments: [attachment] }));
+    expect(window.sendToJava).toHaveBeenCalledExactlyOnceWith('recovery_draft_ready:' + token);
+    window.sessionStorage.clear();
+    window.__CCGUI_DRAFT_CACHE_KEY__ = 'project:window-b';
+    window.__CCGUI_RECOVERY_DRAFT_TOKEN__ = token;
+    expect(await readInitialDraft()).toEqual({ text: '' });
+    window.__CCGUI_DRAFT_CACHE_KEY__ = 'project:window-a';
+    window.__CCGUI_RECOVERY_DRAFT_TOKEN__ = 'other-token';
+    expect(await readInitialDraft()).toEqual({ text: 'latest keystroke' });
+    await pruneDrafts({ scope: 'project:', open: ['project:window-a'] });
+    window.__CCGUI_RECOVERY_DRAFT_TOKEN__ = token;
+    expect(await readInitialDraft()).toEqual({ text: 'latest keystroke', attachments: [attachment] });
+    // The first page failed before frontend_ready. Its replacement needs the same ticket.
+    window.sessionStorage.clear();
+    window.__CCGUI_RECOVERY_DRAFT_TOKEN__ = token;
+    expect(await readInitialDraft()).toEqual({ text: 'latest keystroke', attachments: [attachment] });
+    completeDraftRestore();
+    window.__CCGUI_RECOVERY_DRAFT_TOKEN__ = token;
+    expect(await readInitialDraft()).toEqual({ text: 'latest keystroke' });
+    expect(fake.entries().size).toBe(1);
+  });
+
+  it('honors a cleared draft during handoff even if the ordinary draft still has stale text', async () => {
+    await writeDraft('already sent');
+    await prepareRecoveryDraft(token, false, () => ({ text: '', attachments: [] }));
+    window.sessionStorage.clear();
+    window.__CCGUI_RECOVERY_DRAFT_TOKEN__ = token;
+    expect(await readInitialDraft()).toEqual({ text: '', attachments: [] });
+    expect(await readDraft()).toBe('');
+  });
+
+  it('reloads a large image once, even after a previous browser replacement', async () => {
+    const large = { ...attachment, data: 'a'.repeat(2 * 1024 * 1024 + 1) };
+    await prepareRecoveryDraft(token, true, () => ({ text: 'draft', attachments: [large] }));
+    window.__CCGUI_RECOVERY_DRAFT_TOKEN__ = 'consumed-token-from-original-html';
+    const restored = await readInitialDraft();
+    expect(restored.attachments).toEqual([large]);
+    completeDraftRestore();
+    expect(await readInitialDraft()).toEqual({ text: 'draft' });
+  });
+
+  it('keeps a later same-browser edit instead of restoring an outdated snapshot', async () => {
+    window.sendToJava = vi.fn();
+    await prepareRecoveryDraft(token, true, () => ({ text: 'older', attachments: [attachment] }));
+    vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 500);
+    mirrorDraft('edited after the request');
+    expect(window.sendToJava).toHaveBeenLastCalledWith('recovery_draft_cancelled:' + token);
+    expect(await readInitialDraft()).toEqual({ text: 'edited after the request' });
+  });
+
+  it('rechecks the live draft before acknowledging and never hands off a submitted image', async () => {
+    window.sendToJava = vi.fn();
+    const capture = vi.fn()
+      .mockReturnValueOnce({ text: 'sent', attachments: [attachment] })
+      .mockReturnValue({ text: 'new edit', attachments: [] });
+    await prepareRecoveryDraft(token, true, capture);
+    expect(window.sendToJava).toHaveBeenCalledExactlyOnceWith('recovery_draft_ready:' + token);
+    expect(await readInitialDraft()).toEqual({ text: 'new edit', attachments: [] });
+    completeDraftRestore();
+    expect(fake.entries().size).toBe(1);
+  });
+
+  it('keeps the handoff on an unchanged pagehide but discards it on a subsequent send', async () => {
+    await prepareRecoveryDraft(token, false, () => ({ text: 'submitted', attachments: [attachment] }));
+    await writeDraft('submitted');
+    expect(fake.entries().size).toBe(2);
+    await writeDraft('');
+    window.sessionStorage.clear();
+    window.__CCGUI_RECOVERY_DRAFT_TOKEN__ = token;
+    expect(await readInitialDraft()).toEqual({ text: '' });
+    expect(fake.entries().size).toBe(0);
+  });
+
+  it('does not consume the handoff or overwrite session storage when a delayed read loses the timeout race', async () => {
+    await prepareRecoveryDraft(token, false, () => ({ text: 'old', attachments: [attachment] }));
+    window.sessionStorage.clear();
+    let active = true;
+    window.__CCGUI_RECOVERY_DRAFT_TOKEN__ = token;
+    const late = readInitialDraft(token, () => active);
+    active = false;
+    completeDraftRestore();
+    await late;
+    expect(fake.entries().size).toBe(2);
+    expect(readSessionDraft()).toBe('');
+    // The original HTML still includes the old token on an ordinary browser reload.
+    window.__CCGUI_RECOVERY_DRAFT_TOKEN__ = token;
+    expect(await readInitialDraft()).toEqual({ text: 'old' });
+  });
+
+  it.each(['untouched', 'edited', 'discard', 'switch', 'removed image'])('handles slow recovery after frontend_ready, %s', async action => {
+    const large = { ...attachment, data: 'a'.repeat(2 * 1024 * 1024 + 1) };
+    await prepareRecoveryDraft(token, false, () => ({ text: 'saved', attachments: [large] }));
+    window.sessionStorage.clear();
+    window.__CCGUI_RECOVERY_DRAFT_TOKEN__ = token;
+    if (action === 'removed image') {
+      window.sessionStorage.setItem(ATTACHMENTS_DRAFT_KEY, JSON.stringify([attachment]));
+    }
+    const cache = await fake.open(CACHE_NAME);
+    const match = cache.match;
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    cache.match = async request => { const row = await match(request); await gate; return row; };
+    fake.open.mockResolvedValue(cache);
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const hook = renderHook(() => {
+      const [attachments, onRestore] = useState<Attachment[]>([]);
+      useAttachmentPersistence({ attachments, isControlled: false, onRestore });
+      return { ...useUIState(), attachments, onRestore };
+    }, { wrapper: UIStateProvider });
+    try {
+      await act(async () => { vi.advanceTimersByTime(3100); });
+      expect(hook.result.current.draftInput).toBe('');
+      completeDraftRestore();
+      expect(recoveryDraftToken()).toBe(token);
+      const edited = action === 'edited' || action === 'discard';
+      if (edited) act(() => hook.result.current.setDraftInput('new'));
+      if (action === 'removed image') {
+        expect(hook.result.current.attachments).toHaveLength(1);
+        act(() => hook.result.current.onRestore([]));
+      }
+      if (action === 'switch') act(() => { prepareSessionTransition('other', () => {}, 'change'); });
+      await act(async () => { release(); });
+      if (edited || action === 'removed image') {
+        expect(hook.result.current.draftInput).toBe(edited ? 'new' : '');
+        expect(hook.result.current.attachments).toHaveLength(0);
+        expect(hook.result.current.pendingRecovery).toBeDefined();
+        act(() => action === 'edited'
+          ? hook.result.current.pendingRecovery?.restore()
+          : hook.result.current.pendingRecovery?.discard());
+      }
+      expect(hook.result.current.pendingRecovery).toBeUndefined();
+      if (action !== 'edited' && action !== 'untouched') {
+        expect(hook.result.current.draftInput).toBe(edited ? 'new' : '');
+        expect(hook.result.current.attachments).toHaveLength(0);
+        expect(recoveryDraftToken()).toBeNull();
+        return;
+      }
+      expect(hook.result.current.draftInput).toBe(edited ? 'new\n\nsaved' : 'saved');
+      expect(hook.result.current.attachments[0]?.data.length).toBe(large.data.length);
+      expect(recoveryDraftToken()).toBeNull();
+    } finally {
+      hook.unmount();
+      vi.useRealTimers();
+    }
+  });
+
+  it('never resurrects an older image-only draft from the original HTML over a fresh reload', async () => {
+    await prepareRecoveryDraft(token, true, () => ({ text: '', attachments: [attachment] }));
+    window.__CCGUI_RECOVERY_DRAFT_TOKEN__ = 'stale';
+    const old = urlFor('project:window-a') + '?recovery=stale&at=' + Date.now();
+    fake.entries().set(old, JSON.stringify({ text: '', attachments: [{ ...attachment, id: 'wrong' }], savedAt: Date.now() }));
+    expect(await readInitialDraft()).toEqual({ text: '', attachments: [attachment] });
+    completeDraftRestore();
+    window.__CCGUI_RECOVERY_DRAFT_TOKEN__ = 'stale';
+    expect(await readInitialDraft()).toEqual({ text: '' });
+  });
+
+  it('does not acknowledge a pending paste, submit or session change during a cache write', async () => {
+    window.sendToJava = vi.fn();
+    await prepareRecoveryDraft(token, true, () => null);
+    const capture = vi.fn(() => ({ text: 'unsent', attachments: [attachment] }));
+    const saving = prepareRecoveryDraft('second', false, capture);
+    invalidateRecoveryDraft();
+    await saving;
+    const switching = prepareRecoveryDraft('third', true, capture);
+    prepareSessionTransition('other', () => {}, 'change');
+    await switching;
+    await prepareRecoveryDraft('fourth', false, capture);
+    expect(capture).toHaveBeenCalledTimes(2);
+    expect(window.sendToJava).toHaveBeenCalledTimes(4);
+    for (const id of [token, 'second', 'third', 'fourth']) {
+      expect(window.sendToJava).toHaveBeenCalledWith('recovery_draft_cancelled:' + id);
+    }
+    expect(fake.entries().size).toBe(1);
+  });
+
+  it('drops an expired recovery copy without removing the normal text draft', async () => {
+    await prepareRecoveryDraft(token, true, () => ({ text: 'text', attachments: [attachment] }));
+    vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 5 * 60 * 1000);
+    await pruneDrafts();
+    expect(fake.entries().size).toBe(1);
+    expect(await readInitialDraft()).toEqual({ text: 'text' });
+  });
+
+  it('does not acknowledge an unavailable cache', async () => {
+    window.sendToJava = vi.fn();
+    fake.open.mockRejectedValue(new Error('denied'));
+    await prepareRecoveryDraft(token, true, () => ({ text: 'still editable', attachments: [attachment] }));
+    expect(window.sendToJava).not.toHaveBeenCalled();
+    expect(readSessionDraft()).toBe('still editable');
   });
 
   it('does nothing without a window key', async () => {

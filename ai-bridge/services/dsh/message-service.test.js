@@ -87,6 +87,12 @@ test('bindWorkspaceSession re-binds a resumed thread into the workspace', async 
   ]);
 });
 
+test('DSH refuses a malformed resume ID instead of resuming or creating a session', async () => {
+  const client = stubHost({ 'workspace.create': { workspace: { workspaceId: 'w1' } } });
+  await assert.rejects(bindWorkspaceSession(client, 'D:/proj', 'dsh:s9\n'), /sessionId/);
+  assert.deepEqual(client.calls, []);
+});
+
 test('a refused re-bind never fails the turn', async () => {
   const client = stubHost({
     'workspace.create': { workspace: { workspaceId: 'w1' } },

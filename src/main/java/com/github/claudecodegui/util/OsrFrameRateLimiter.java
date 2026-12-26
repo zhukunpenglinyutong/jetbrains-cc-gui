@@ -8,7 +8,8 @@ import com.intellij.ui.jcef.JBCefBrowser;
 import org.cef.browser.CefBrowser;
 import org.cef.handler.CefLifeSpanHandlerAdapter;
 
-import java.awt.Component;
+import javax.swing.JComponent;
+import javax.swing.Timer;
 import java.awt.event.HierarchyEvent;
 import java.lang.reflect.Method;
 import java.util.function.BooleanSupplier;
@@ -21,9 +22,9 @@ import java.util.function.IntConsumer;
  * hidden tool window keeps rendering every animation frame (spinners, streaming text) at the
  * full windowless rate, and each frame is still transferred to the IDE. Off screen the browser
  * drops to {@value #HIDDEN_FRAME_RATE} fps; on screen it gets CEF's default of
- * {@value #DEFAULT_FRAME_RATE} fps, or the user's {@value #FRAME_RATE_REGISTRY_KEY} value. The
- * page stays visible to JavaScript, so timers, heartbeats and the render watchdog behave as
- * before.</p>
+ * {@value #DEFAULT_FRAME_RATE} fps, or the user's {@value #FRAME_RATE_REGISTRY_KEY} value.
+ * With the default setting, a visible chat can temporarily render at {@value #RESIZE_FRAME_RATE}
+ * fps while its viewport is resizing. The page stays visible to JavaScript throughout.</p>
  */
 final class OsrFrameRateLimiter {
 
@@ -31,6 +32,8 @@ final class OsrFrameRateLimiter {
 
     /** CEF's default for windowless browsers, used when the registry value is 0. */
     static final int DEFAULT_FRAME_RATE = 30;
+    private static final int RESIZE_FRAME_RATE = 60;
+    private static final int RESIZE_IDLE_MS = 150;
     /**
      * A rate change waits for the frame tick already scheduled at the old rate, so the hidden rate
      * also bounds how long a browser that comes back on screen shows its last frame (200 ms here).
@@ -41,6 +44,7 @@ final class OsrFrameRateLimiter {
     private final BooleanSupplier showing;
     private final IntConsumer frameRateSetter;
     private final int visibleFrameRate;
+    private final Timer restoreRate;
     /** Read and written on the EDT only. */
     private boolean peerCreated;
 
@@ -48,6 +52,11 @@ final class OsrFrameRateLimiter {
         this.showing = showing;
         this.frameRateSetter = frameRateSetter;
         this.visibleFrameRate = visibleFrameRate(registryFrameRate);
+        // Only boost CEF's default. A positive registry rate is an explicit user choice.
+        restoreRate = registryFrameRate > 0 ? null : new Timer(RESIZE_IDLE_MS, event -> apply());
+        if (restoreRate != null) {
+            restoreRate.setRepeats(false);
+        }
     }
 
     /** Installs the limiter on an OSR browser; never throws, since it only saves CPU. */
@@ -64,7 +73,7 @@ final class OsrFrameRateLimiter {
             if (JBCefBrowserFactory.isRemoteDevelopmentBrowser(cefBrowser)) {
                 return;
             }
-            Component component = browser.getComponent();
+            JComponent component = browser.getComponent();
             OsrFrameRateLimiter limiter = new OsrFrameRateLimiter(
                     component::isShowing,
                     rate -> setFrameRate(cefBrowser, setter, rate),
@@ -77,6 +86,7 @@ final class OsrFrameRateLimiter {
                     ApplicationManager.getApplication().invokeLater(limiter::onPeerCreated, ModalityState.any());
                 }
             }, cefBrowser);
+            component.putClientProperty(OsrFrameRateLimiter.class, limiter);
         } catch (RuntimeException | LinkageError e) {
             LOG.warn("Could not install the OSR frame-rate limiter; hidden browsers render at the full rate", e);
         }
@@ -91,7 +101,28 @@ final class OsrFrameRateLimiter {
     /** Re-applies the rate when the browser component starts or stops showing. */
     void onHierarchyChanged(long changeFlags) {
         if ((changeFlags & HierarchyEvent.SHOWING_CHANGED) != 0) {
+            if (restoreRate != null) {
+                restoreRate.stop();
+            }
             apply();
+        }
+    }
+
+    static void onChatResize(JComponent component) {
+        if (component.getClientProperty(OsrFrameRateLimiter.class) instanceof OsrFrameRateLimiter limiter) {
+            limiter.onResize();
+        }
+    }
+
+    /** Keep the raster close to the moving divider without increasing idle rendering work. */
+    void onResize() {
+        if (restoreRate == null || !peerCreated || !showing.getAsBoolean()) {
+            return;
+        }
+        boolean starting = !restoreRate.isRunning();
+        restoreRate.restart();
+        if (starting) {
+            frameRateSetter.accept(RESIZE_FRAME_RATE);
         }
     }
 

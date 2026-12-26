@@ -40,6 +40,7 @@ import {
   emitToolUseMessage,
   emitUsage,
   isNonEmptySessionId,
+  rejectInvalidResume,
   safePromptArg,
 } from '../../utils/marker-protocol.js';
 import {
@@ -140,6 +141,7 @@ export async function sendMessage(
   reasoningEffort = '',
   attachments = []
 ) {
+  if (rejectInvalidResume(sessionId)) return;
   beginStream();
 
   // PI headless has no dedicated multimodal flag; inject absolute paths and
@@ -187,11 +189,9 @@ export async function sendMessage(
       if (!event || typeof event !== 'object') return;
 
       switch (event.type) {
-        case 'session': {
-          const id = typeof event.id === 'string' ? event.id.trim() : '';
-          if (id) emitSessionId(id);
+        case 'session':
+          emitSessionId(event.id);
           break;
-        }
         case 'message_update': {
           const update = event.assistantMessageEvent;
           if (!update || typeof update !== 'object') break;

@@ -1,12 +1,13 @@
 import { useEffect, useMemo, useEffectEvent } from 'react';
 import { useTranslation } from 'react-i18next';
+import { ChatTimestamp } from './ChatTimestamp';
 import type { ClaudeMessage } from '../types';
 
 export interface RewindableMessage {
   messageIndex: number;
   message: ClaudeMessage;
   displayContent: string;
-  timestamp?: string;
+  timestamp?: number;
   messagesAfterCount: number;
 }
 
@@ -91,6 +92,7 @@ const RewindSelectDialog = ({
                     </span>
                   </div>
                   <div className="rewind-select-item-meta">
+                    <ChatTimestamp className="rewind-select-affected" timestamp={item.timestamp} />
                     <span className="rewind-select-affected">
                       {item.messagesAfterCount} {t('rewind.messagesAffected', '条消息受影响')}
                     </span>

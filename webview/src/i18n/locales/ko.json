@@ -1,4 +1,214 @@
 {
+  "preview": {
+    "skill": {
+      "name": "스킬 사용"
+    },
+    "hook": {
+      "name": "훅 사용"
+    },
+    "stream": {
+      "name": "응답을 실시간으로 표시"
+    },
+    "files": {
+      "name": "편집기 정보 첨부",
+      "hint": "경로와 선택한 코드를 전송할 수 있습니다"
+    },
+    "usage": {
+      "name": "비용 및 캐시 적중 표시"
+    },
+    "title": {
+      "name": "AI로 세션 이름 짓기",
+      "hint": "첫 응답 후 모델 호출에 비용이 들 수 있습니다"
+    },
+    "confirm": {
+      "name": "새 세션 시작 전 확인"
+    },
+    "restore": {
+      "name": "시작 시 대화 복원"
+    },
+    "repo": {
+      "name": "다른 폴더의 세션 찾기",
+      "hint": "동일한 Git 원격 저장소만 해당"
+    },
+    "suggest": {
+      "name": "기록으로 자동 완성"
+    },
+    "status": {
+      "name": "상태 표시줄에 모델 표시"
+    },
+    "wall": {
+      "name": "IDE 배경 사용"
+    },
+    "ask": {
+      "name": "질문 알림",
+      "event": "Claude 질문"
+    },
+    "askSound": {
+      "name": "질문 알림음"
+    },
+    "done": {
+      "name": "완료 알림",
+      "event": "작업 완료"
+    },
+    "doneSound": {
+      "name": "완료 알림음"
+    },
+    "focus": {
+      "name": "IDE 밖에서만 알림",
+      "event": "IDE 밖에서만"
+    },
+    "quiet": {
+      "name": "IDE 밖에서만 소리 재생"
+    },
+    "diff": {
+      "name": "코드 차이 펼치기"
+    },
+    "expand": {
+      "name": "도구 그룹 펼치기",
+      "hint": "아래 접기 설정 우선"
+    },
+    "tools": {
+      "name": "도구 요약 접기"
+    },
+    "batch": {
+      "name": "일괄 편집 접기"
+    },
+    "commit": {
+      "name": "AI로 커밋 메시지 생성",
+      "hint": "커밋 창에 생성 버튼 표시"
+    },
+    "review": {
+      "name": "미리 보기에서 댓글 달기",
+      "hint": "활성화 후 미리 보기를 다시 여세요"
+    },
+    "draft": {
+      "name": "초안에 댓글 추가"
+    },
+    "orphan": {
+      "name": "원문이 사라진 댓글 삭제",
+      "hint": "참조한 원문 전체를 찾을 수 없을 때만 삭제"
+    },
+    "keep": {
+      "name": "다시 시작해도 댓글 유지",
+      "hint": "보내지 않은 초안 포함"
+    },
+    "context": {
+      "name": "1M 컨텍스트",
+      "hint": "지원 모델만 해당"
+    },
+    "thinking": {
+      "name": "생각 모드"
+    },
+    "ultra": {
+      "name": "하위 작업 자동 위임",
+      "hint": "Claude가 작업을 나눕니다"
+    },
+    "sandbox": {
+      "name": "Gemini 샌드박스",
+      "hint": "다음 대화부터 적용"
+    },
+    "updates": {
+      "name": "CLI 업데이트 알림",
+      "hint": "6시간마다 확인하며 자동 설치하지 않음"
+    },
+    "visible": {
+      "name": "메뉴에 CLI 표시"
+    },
+    "dsh": {
+      "name": "필요할 때 DSH 시작"
+    },
+    "mcp": {
+      "name": "MCP 서버 사용",
+      "hint": "연결된 서버의 도구 사용 가능"
+    },
+    "pet": {
+      "name": "반려동물 표시"
+    },
+    "dot": {
+      "name": "상태 점 표시"
+    },
+    "bubble": {
+      "name": "말풍선 표시"
+    },
+    "background": {
+      "name": "백그라운드 말풍선 표시"
+    },
+    "remove": {
+      "name": "반려동물 삭제 전 확인",
+      "hint": "삭제 후 복구할 수 없습니다"
+    },
+    "idle": {
+      "name": "Gemini 유휴 시간 제한"
+    },
+    "fast": {
+      "name": "Codex 빠른 모드"
+    },
+    "enhance": {
+      "name": "프롬프트 개선"
+    },
+    "plaintext": {
+      "name": "평문 내보내기 허용"
+    },
+    "scope": {
+      "name": "Codex 접근 범위"
+    },
+    "permission": {
+      "name": "질문과 권한",
+      "hint": "시간 초과 시 질문 취소 또는 권한 건너뛰기"
+    },
+    "history": {
+      "name": "기록 불러오기",
+      "hint": "시간 초과 후 다시 시도 가능"
+    },
+    "shortcut": {
+      "name": "전송 키"
+    },
+    "reviewKey": {
+      "name": "댓글 저장"
+    },
+    "groups": {
+      "skills": "Skills",
+      "hooks": "Hooks",
+      "replies": "보내기 및 응답",
+      "sessions": "세션 및 기록",
+      "alerts": "알림 및 소리",
+      "time": "시간 제한",
+      "tools": "코드 및 도구",
+      "markdown": "Markdown 댓글",
+      "appearance": "모양",
+      "model": "모델 옵션",
+      "cli": "CLI 설정",
+      "mcp": "MCP 서버",
+      "other": "기타 설정",
+      "pets": "반려동물",
+      "permissions": "권한",
+      "promptEnhancer": "프롬프트 개선",
+      "providers": "공급자"
+    },
+    "show": "{{name}} 미리 보기",
+    "tip": "이름을 눌러 미리 보기",
+    "search": "설정 검색",
+    "clear": "검색 지우기",
+    "results": "결과 · {{count}}",
+    "empty": "설정을 찾을 수 없습니다",
+    "when": "시점",
+    "notification": "알림",
+    "audio": "소리",
+    "close": "미리 보기 닫기",
+    "ok": "확인",
+    "safe": "미리 보기에서는 설정이 바뀌지 않습니다.",
+    "off": "꺼짐",
+    "on": "켜짐",
+    "state": "미리 보기 상태",
+    "replay": "다시 재생",
+    "reset": "초기화",
+    "listen": "듣기",
+    "soundError": "소리를 재생할 수 없습니다",
+    "shiftBreak": "Shift + Enter로 줄 바꿈",
+    "enterBreak": "Enter로 줄 바꿈",
+    "timeout": "시간 초과 체험",
+    "retry": "다시 시도"
+  },
   "startupHistory": {
     "unloaded": "복원된 세션의 기록이 아직 로드되지 않았습니다.",
     "loading": "세션 기록 로드 중…",
@@ -87,6 +297,9 @@
     "optional": "선택사항"
   },
   "chat": {
+    "mergeRecoveredDraft": "복구된 초안을 현재 입력에 추가",
+    "discardRecoveredDraft": "복구된 초안 삭제",
+    "codexImageRequired": "Codex가 {{file}} 파일을 보낼 수 없습니다. 비어 있지 않은 이미지를 첨부하거나 파일을 삭제하세요.",
     "queueRecovery": {
       "label": "대기열 복구",
       "retrying": "백업 재시도 중…",
@@ -134,11 +347,15 @@
       "reorderHint": "드래그로 순서 변경, 포커스 후 화살표 키로 조정",
       "mergedIntoDraft": "대기열 메시지가 현재 초안에 병합되었습니다",
       "attachmentsNotRestored": "대기 중인 메시지의 첨부 파일을 복원하지 못했습니다",
+      "skillEditBlocked": "스킬을 사용할 수 없거나 초안과 충돌하여 메시지를 대기열에 유지합니다.",
       "editBlockedAttachments": "첨부 파일을 복원할 수 없어 메시지를 대기열에 그대로 둡니다",
       "steerNow": "진행 중인 턴에 삽입",
       "steerLabel": "메시지 {{position}}을(를) 턴에 삽입",
       "steering": "이 턴에 삽입하는 중…",
       "steered": "이 턴에 삽입됨",
+      "steeredFailed": "전달되지 않음",
+      "steeredUnconfirmed": "전송됨, 확인되지 않음",
+      "steerRejected": "삽입이 거부됨",
       "requeueNow": "대기열에 다시 넣기",
       "requeueConfirm": "이 메시지는 이미 실행되었을 수 있습니다. 대기열에 다시 넣으면 두 번 실행될 수 있습니다. 계속할까요?",
       "steer": "진행 중인 턴에 삽입",
@@ -151,6 +368,11 @@
       "badgeSteered": "이 턴에 삽입됨",
       "badgePending": "이 턴에 삽입하는 중…",
       "undelivered": "삽입한 메시지가 전달되지 않았습니다. 다시 보낼 수 있도록 대기열에 남아 있습니다.",
+      "undeliveredReason": {
+        "turn_failed": "턴이 실패했습니다",
+        "cancelled": "턴이 취소되었습니다",
+        "deferred_to_next_turn": "별도 턴으로 시작됨"
+      },
       "rejected": {
         "no_active_turn": "이 메시지를 삽입할 진행 중인 턴이 없습니다.",
         "session_mismatch": "삽입하기 전에 세션이 변경되었습니다.",
@@ -161,7 +383,10 @@
         "attachment_limit": "진행 중인 턴에 삽입할 첨부 파일이 너무 많습니다(최대 10개).",
         "message_too_large": "이 메시지는 너무 커서 진행 중인 턴에 삽입할 수 없습니다.",
         "unsupported_provider": "이 공급자는 진행 중인 턴에 메시지를 삽입할 수 없습니다.",
-        "duplicate_steer_id": "이 메시지는 이미 진행 중인 턴에 삽입되었습니다, 중복하지 마세요."
+        "duplicate_steer_id": "이 메시지는 이미 진행 중인 턴에 삽입되었습니다, 중복하지 마세요.",
+        "attachment_failed": "첨부 파일을 준비하지 못해 이 메시지가 진행 중인 턴에 삽입되지 않았습니다.",
+        "skill_requires_turn": "스킬은 다음 턴에 전송",
+        "codex_runtime_closed": "이 메시지를 삽입하기 전에 Codex 런타임이 종료되었습니다."
       }
     },
     "closePreview": "미리보기 닫기",
@@ -342,6 +567,16 @@
     }
   },
   "settings": {
+    "lists": {
+      "tip": "항목을 펼쳐 미리 보기",
+      "total": "총 {{count}}개",
+      "import": "가져오기",
+      "preview": "미리 보기",
+      "allStates": "모든 상태",
+      "serverSearch": "서버 또는 도구 검색",
+      "empty": "일치하는 항목 없음",
+      "clear": "필터 지우기"
+    },
     "title": "설정",
     "basic": {
       "bashGroupCollapsed": {
@@ -640,7 +875,32 @@
       "installPolicyTip": "설치 문제가 있으시면 오류를 터미널 CLI AI에 복사하여 해결하세요",
       "claudeSdkName": "Claude Code SDK",
       "claudeSdkDescription": "Claude AI 기능에 필요합니다. Claude Code SDK 및 관련 의존성을 포함합니다.",
-      "codexMigratedTitle": "Codex가 '제공자 관리 → CLI'로 이동했습니다",
+      "codexMigratedTitle": "공급자 관리 → CLI로 이동했습니다",
+      "manage": "관리",
+      "version": "버전",
+      "upToDate": "최신 버전",
+      "latestStable": "최신 안정 버전",
+      "rollback": "롤백",
+      "more": "추가 작업",
+      "copyPackage": "패키지 이름 복사",
+      "installHelp": "설치 도움말",
+      "copyLogs": "로그 복사",
+      "noLogs": "설치 로그가 없습니다.",
+      "configure": "설정",
+      "uninstallTitle": "{{name}}을(를) 제거할까요?",
+      "uninstallWarning": "다시 설치할 때까지 이 SDK를 사용하는 Claude 기능을 사용할 수 없습니다. Codex CLI에는 영향이 없습니다.",
+      "operationFailed": "작업이 실패했습니다. 설치 로그를 확인하고 다시 시도하세요.",
+      "installVersion": "{{version}} 설치",
+      "updateToVersion": "{{version}}(으)로 업데이트",
+      "rollbackToVersion": "{{version}}(으)로 롤백",
+      "currentVersionAction": "현재 버전",
+      "targetVersion": "대상 버전",
+      "loadingVersions": "버전 목록 불러오는 중",
+      "installedVersion": "현재 버전 {{version}}",
+      "latestStableVersion": "최신 안정 버전 {{version}}",
+      "targetVersionValue": "대상 버전 {{version}}",
+      "versionSourceFallback": "원격 버전 목록을 가져오지 못해 내장 권장 버전을 표시합니다.",
+      "rollbackWarning": "이전 버전으로 돌아갑니다. 변경 후 Claude 기능을 확인하세요.",
       "codexMigratedDesc": "Codex는 이제 여기서 SDK를 설치하지 않습니다. 이미 설치된 Codex CLI(@openai/codex)를 그대로 사용하며 채팅은 공식 app-server를 통해 실행됩니다. '제공자 관리 → CLI'에서 감지 상태를 확인하세요. 아직 설치되어 있지 않다면 터미널에서 npm install -g @openai/codex를 실행한 뒤 해당 페이지에서 Re-check를 누르세요.",
       "loading": "의존성 상태 로딩 중...",
       "install": "설치",
@@ -1619,6 +1879,12 @@
     }
   },
   "askUserQuestion": {
+    "codexTitle": "Codex에서 몇 가지 질문이 있습니다",
+    "dshTitle": "DeepSeek Harness에서 몇 가지 질문이 있습니다",
+    "grokTitle": "Grok에서 몇 가지 질문이 있습니다",
+    "planDetail": "계획 내용",
+    "loading": "질문을 불러오는 중...",
+    "invalidFormat": "지원되지 않는 질문 형식입니다. 취소 후 다시 시도해 주세요.",
     "ompTitle": "OMP에서 몇 가지 질문이 있습니다",
     "title": "Claude가 질문이 있습니다",
     "progress": "질문 {{current}} / {{total}}",
@@ -1694,8 +1960,10 @@
       "cliMissing": "할당량을 보려면 Antigravity CLI(agy)를 설치하세요.",
       "cliOutdated": "Antigravity CLI {{version}} 이상이 필요합니다. agy update를 실행하세요.",
       "noQuota": "할당량이 반환되지 않았습니다. agy에 로그인한 계정을 확인하세요.",
-      "timeout": "할당량 조회 시간이 초과되었습니다. 이 패널을 다시 열어 시도하세요.",
-      "queryFailed": "할당량을 가져올 수 없습니다. 이 패널을 다시 열어 시도하세요.",
+      "authRequired": "자동 할당량 확인이 일시 중지되었습니다. agy에 로그인한 후 다시 시도하세요.",
+      "timeout": "할당량 조회 시간이 초과되었습니다.",
+      "queryFailed": "할당량을 가져올 수 없습니다. 네트워크 연결을 확인하세요.",
+      "retry": "다시 시도",
       "buckets": {
         "gemini-5h": "Gemini · 5시간",
         "gemini-weekly": "Gemini · 주간",

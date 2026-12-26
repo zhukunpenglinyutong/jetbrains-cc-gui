@@ -373,6 +373,27 @@ describe('appendOptimisticMessageIfMissing', () => {
     expect(result[2]).toBe(latestBackend);
   });
 
+  it.each([
+    [{ uuid: 'u1' }, { clientMessageId: 'c2', uuid: 'u1' }],
+    [{ clientMessageId: 'c1' }, { clientMessageId: 'c1', uuid: 'u2' }],
+  ])('keeps a file with its full identity through partial replay %o', (partial, conflict) => {
+    const file = { type: 'attachment' as const, fileName: 'notes.md', mediaType: 'text/markdown' };
+    const ids = { clientMessageId: 'c1', uuid: 'u1' };
+    const original = makeUserMsg('continue', { raw: { ...ids, content: [file] } });
+    const weak = makeUserMsg('continue', { raw: { ...partial, content: [] } });
+    const replay = appendOptimisticMessageIfMissing([original], [weak]);
+    const replacement = makeUserMsg('continue', { raw: { ...conflict, content: [] } });
+    expect(appendOptimisticMessageIfMissing(replay, [replacement])).toEqual([replacement]);
+    const full = makeUserMsg('continue', { raw: { ...ids, content: [] } });
+    const prepended = appendOptimisticMessageIfMissing(replay, [weak, full]);
+    expect(prepended[0]).toBe(weak);
+    expect(prepended[1]).toMatchObject({ raw: { content: [file] } });
+    const pending = { ...original, isOptimistic: true };
+    const confirmed = appendOptimisticMessageIfMissing([pending], [full, weak]);
+    expect(confirmed[0]).toMatchObject({ raw: { content: [file] } });
+    expect(confirmed[1]).toBe(weak);
+  });
+
   it('merges attachment blocks from optimistic message into matched backend message', () => {
     const ts = new Date().toISOString();
     const attachmentBlock = { type: 'attachment', name: 'file.txt', data: 'base64data' };
@@ -764,20 +785,27 @@ describe('appendOptimisticMessageIfMissing steer bubbles', () => {
     expect(result[1 - steerIndex]).toBe(answer);
   });
 
-  it('drops a folded steer bubble once the snapshot carries its persisted copy', () => {
+  it('carries the badge onto the persisted copy when a snapshot supersedes a folded bubble', () => {
     const settled = makeUserMsg('continue', {
       steered: true,
       steerId: 'steer-1',
       steerPending: false,
       timestamp: new Date().toISOString(),
     });
-    // The rewritten history row is a plain user row with the same text.
+    // The rewritten history row is a plain user row with the same text. The
+    // bubble is superseded, but its attempt identity must survive on the row
+    // that replaces it: a reload whose replay lost the ledger stamp (write +
+    // RPC timeout) would otherwise silently erase the badge (附加 2).
     const persisted = makeUserMsg('continue', { timestamp: new Date().toISOString() });
 
     const result = appendOptimisticMessageIfMissing([settled], [persisted]);
 
     expect(result).toHaveLength(1);
-    expect(result[0]).toBe(persisted);
+    expect(result[0]).not.toBe(persisted);
+    expect(result[0]).toMatchObject({
+      content: 'continue', steered: true, steerPending: false,
+      raw: { steerId: 'steer-1', steered: true },
+    });
   });
 
   it('keeps a folded steer whose text repeats an earlier message until its own copy lands', () => {
@@ -938,9 +966,77 @@ describe('appendOptimisticMessageIfMissing steer bubble ordering', () => {
     const result = appendOptimisticMessageIfMissing([question, steer, answer, later], next);
 
     expect(result).toHaveLength(4);
-    expect(result[1]).toBe(persisted);
+    // The plain snapshot copy supersedes the bubble in place, and the bubble's
+    // attempt identity is carried onto it (review 附加 2): the reload path lost
+    // the badge whenever the ledger had no entry for the attempt (write + RPC
+    // timeout), silently erasing a badge the user already saw.
+    expect(result[1]).toMatchObject({
+      content: 'also check the logs', steered: true, raw: { steered: true, steerId: 'steer-1' },
+    });
     expect(result[2]).toBe(answer);
     expect(result[3]).toBe(later);
+  });
+
+  it('carries the badge onto the matching reload row for an unconfirmed backstop bubble', () => {
+    // Same guarantee for a bubble the TTL / turn-end backstop settled as
+    // unconfirmed: after a reload whose replay row is plain, the transcript
+    // must still show the neutral badge for this attempt, never a silently
+    // stripped plain message.
+    const question = makeUserMsg('do it', { timestamp: '2026-04-26T10:00:00.000Z' });
+    const bubble = makeUserMsg('fix the tests', {
+      timestamp: '2026-04-26T10:00:01.000Z',
+      steered: true, steerId: 'steer-ttl', steerPending: false, steerUnconfirmed: true,
+      raw: { steerId: 'steer-ttl', steered: true } as any,
+    });
+    const answer = makeAssistantMsg('on it', { timestamp: '2026-04-26T10:00:02.000Z' });
+    const persisted = makeUserMsg('fix the tests', { timestamp: '2026-04-26T10:00:01.500Z' });
+    const next = [question, answer, persisted];
+
+    const result = appendOptimisticMessageIfMissing([question, bubble, answer], next);
+
+    // Exactly one row carries this attempt id after the refresh.
+    const badged = result.filter(row => row.raw && typeof row.raw === 'object' && (row.raw as any).steerId === 'steer-ttl');
+    expect(badged).toHaveLength(1);
+    expect(badged[0]).toMatchObject({ content: 'fix the tests', steered: true });
+  });
+
+  it.each([{ clientMessageId: 'ordinary-Y' }, { codexTurnId: 'another-turn' }, { codexThreadId: 'other' }])(
+    'keeps a same-text prompt with conflicting identity %o ordinary', identity => {
+      const bubble = makeUserMsg('continue', { steered: true, steerId: 'steer-X', steerUnconfirmed: true,
+        raw: { steerId: 'steer-X', codexThreadId: 'thread', codexTurnId: 'turn' } });
+      const ordinary = makeUserMsg('continue', { raw: identity });
+      expect(appendOptimisticMessageIfMissing([bubble], [ordinary])).toEqual([ordinary]);
+    });
+
+  it('does not guess an identity when two plain reload rows share the steered text', () => {
+    // Ambiguous match: the steer text also repeats an older prompt. Stamping
+    // either copy could credit the wrong row, so the plain copies stay plain.
+    const question = makeUserMsg('do it', { timestamp: '2026-04-26T10:00:00.000Z' });
+    const earlier = makeUserMsg('also check the logs', { timestamp: '2026-04-26T09:00:00.000Z' });
+    const steer = makeSettledSteer('also check the logs', 'steer-1', '2026-04-26T10:00:01.000Z');
+    const answer = makeAssistantMsg('on it', { timestamp: '2026-04-26T10:00:02.000Z' });
+    const persisted = makeUserMsg('also check the logs', { timestamp: '2026-04-26T10:00:01.000Z' });
+    const next = [earlier, question, answer, persisted];
+
+    const result = appendOptimisticMessageIfMissing([earlier, question, steer, answer], next);
+
+    expect(result).toBe(next);
+  });
+
+  it('replaces a stamped bubble by id without re-stamping the snapshot', () => {
+    // The normal ledger path: the snapshot already carries the attempt id, so
+    // the bubble drops and no copy work happens.
+    const question = makeUserMsg('do it', { timestamp: '2026-04-26T10:00:00.000Z' });
+    const steer = makeSettledSteer('also check the logs', 'steer-1', '2026-04-26T10:00:01.000Z');
+    const answer = makeAssistantMsg('on it', { timestamp: '2026-04-26T10:00:02.000Z' });
+    const persisted = makeUserMsg('also check the logs', {
+      timestamp: '2026-04-26T10:00:01.000Z', raw: { uuid: 'row-1', steered: true, steerId: 'steer-1' } as any,
+    });
+    const next = [question, persisted, answer];
+
+    const result = appendOptimisticMessageIfMissing([question, steer, answer], next);
+
+    expect(result).toBe(next);
   });
 
   it('falls back to the end of the list when no row carries a timestamp', () => {

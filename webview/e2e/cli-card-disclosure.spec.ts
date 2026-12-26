@@ -12,18 +12,24 @@ test('CLI rows stay usable when the settings window narrows', async ({ page }, t
   await page.addInitScript(([version, longPath]) => {
     localStorage.setItem('language', 'en');
     localStorage.setItem('lastSeenChangelogVersion', version);
+    let hostAttempts = 0;
     window.sendToJava = (message) => {
       if (message.startsWith('get_cli_status:')) {
         queueMicrotask(() => window.updateCliStatus?.(JSON.stringify({
           gemini: { id: 'gemini', installed: true, version: `1.3.5-preview.20261203+${'build'.repeat(32)}`, path: longPath },
-          dsh: { id: 'dsh', installed: true, version: '0.9.4', path: '/usr/local/bin/dsh' },
+          dsh: { id: 'dsh', installed: true, version: '0.3.0-rc.4', path: '/usr/local/bin/dsh' },
         })));
       }
       if (message === 'get_dsh_status') {
-        // Connected + adopted is the widest host badge.
         queueMicrotask(() => window.updateDshStatus?.(JSON.stringify({
-          success: true, installed: true, hostRunning: true, ownership: 'adopted', origin: 'http://127.0.0.1:8787',
+          success: true, installed: true, hostRunning: false,
         })));
+      } else if (message === 'start_dsh_host') {
+        // Lifecycle replies omit the CLI installation status.
+        const result = ++hostAttempts === 1
+          ? { success: false, error: 'dsh HTTP 404: not found' }
+          : { success: true, hostRunning: true, ownership: 'adopted', origin: 'http://127.0.0.1:8787' };
+        queueMicrotask(() => window.updateDshStatus?.(JSON.stringify(result)));
       }
     };
   }, [APP_VERSION, LONG_PATH] as const);
@@ -37,8 +43,17 @@ test('CLI rows stay usable when the settings window narrows', async ({ page }, t
   const toggle = page.getByRole('button', { name: /^Antigravity CLI/ });
   const name = toggle.getByText('Antigravity CLI', { exact: true });
   const eye = page.getByRole('button', { name: 'Hide in provider switcher' }).first();
-  const hostLabel = page.getByTestId('dsh-host-card').getByText('Local host', { exact: true });
-  for (const width of [720, 400, 360]) {
+  const host = page.getByTestId('dsh-host-card');
+  await host.getByRole('button', { name: 'Start host' }).click();
+  await expect(host).toContainText('Connection failed');
+  await expect(host).toContainText('dsh HTTP 404');
+  await host.getByRole('button', { name: 'Retry' }).click();
+  await expect(host).toContainText('Connected · adopted');
+  await expect(host).not.toContainText('dsh HTTP 404');
+
+  // Connected + adopted is the widest host badge.
+  const hostLabel = host.getByText('Local host', { exact: true });
+  for (const width of [720, 400, 360, 320]) {
     await page.setViewportSize({ width, height: 800 });
     await expect(toggle).toBeVisible();
     // A very long version and path give way before the name. At 360 the list is

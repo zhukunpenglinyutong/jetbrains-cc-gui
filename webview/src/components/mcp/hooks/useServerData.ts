@@ -29,6 +29,14 @@ function getTerminalStatusNames(statusList: McpServerStatusInfo[]): Set<string> 
   );
 }
 
+function readLastServerId(key: string): string | null {
+  try {
+    return localStorage.getItem(key);
+  } catch {
+    return null;
+  }
+}
+
 function getTerminalServerIds(servers: McpServer[], terminalStatusNames: Set<string>): string[] {
   if (terminalStatusNames.size === 0) {
     return [];
@@ -54,6 +62,7 @@ export interface UseServerDataOptions {
 export interface UseServerDataReturn {
   // State
   servers: McpServer[];
+  sourceToken?: string;
   serverStatus: Map<string, McpServerStatusInfo>;
   loading: boolean;
   statusLoading: boolean;
@@ -83,6 +92,7 @@ export function useServerData({
   onLog
 }: UseServerDataOptions): UseServerDataReturn {
   // State
+  const [sourceToken, setSourceToken] = useState<string>();
   const [servers, setServersState] = useState<McpServer[]>([]);
   const [serverStatus, setServerStatus] = useState<Map<string, McpServerStatusInfo>>(new Map());
   const [loading, setLoading] = useState(true);
@@ -95,6 +105,7 @@ export function useServerData({
   const serversRef = useRef<McpServer[]>([]);
   const expandedServersRef = useRef<Set<string>>(new Set());
   const refreshExpandedToolsRef = useRef(false);
+  const restoreExpandedRef = useRef(true);
   const setExpandedServers = useCallback((value: React.SetStateAction<Set<string>>) => {
     const next = typeof value === 'function' ? value(expandedServersRef.current) : value;
     expandedServersRef.current = next;
@@ -212,103 +223,57 @@ export function useServerData({
       refreshTimersRef.current = [];
     };
 
-    // Load data from cache
-    const loadFromCache = (): boolean => {
-      terminalStatusNamesRef.current = new Set();
-      const cachedServers = readCache<McpServer[]>(cacheKeys.SERVERS, cacheKeys);
-      const hasValidCache = !!cachedServers && cachedServers.length > 0;
-
-      if (hasValidCache) {
-        setServers(cachedServers);
-        setLoading(false);
-        let cachedAt = 0;
-        try {
-          const parsed: unknown = JSON.parse(localStorage.getItem(cacheKeys.SERVERS) || '{}');
-          if (parsed && typeof parsed === 'object' && 'timestamp' in parsed && typeof parsed.timestamp === 'number') {
-            cachedAt = parsed.timestamp;
-          }
-        } catch {
-          // Malformed cache payload — treat as cache with no timestamp.
-        }
-        const cacheAge = Date.now() - cachedAt;
-        if (cacheAge < 60000) {
-          onLog(t('mcp.logs.fastLoadCache', { count: cachedServers.length, seconds: Math.round(cacheAge/1000) }), 'info');
-        }
-      }
-
-      if (!isCodexMode) {
-        const cachedStatus = readCache<McpServerStatusInfo[]>(cacheKeys.STATUS, cacheKeys);
-        if (cachedStatus && cachedStatus.length > 0) {
-          const terminalStatusNames = getTerminalStatusNames(cachedStatus);
-          terminalStatusNamesRef.current = terminalStatusNames;
-          clearToolsForTerminalStatuses(cachedServers || [], terminalStatusNames);
-          const statusMap = new Map<string, McpServerStatusInfo>();
-          cachedStatus.forEach((status) => {
-            statusMap.set(status.name, status);
-          });
-          setServerStatus(statusMap);
-          setStatusLoading(false);
-        }
-      }
-
-      // Restore last expanded server
-      if (hasValidCache) {
-        try {
-          const lastServerId = localStorage.getItem(cacheKeys.LAST_SERVER_ID);
-          if (lastServerId) {
-            const serverExists = cachedServers.some(s => s.id === lastServerId);
-            if (serverExists) {
-              setExpandedServers(new Set([lastServerId]));
-              const cachedTools = readToolsCache(lastServerId, cacheKeys);
-              if (cachedTools && cachedTools.length > 0) {
-                setServerTools(prev => ({
-                  ...prev,
-                  [lastServerId]: {
-                    tools: cachedTools,
-                    loading: false,
-                    error: undefined
-                  }
-                }));
-                onLog(t('mcp.logs.loadedToolsFromCacheSimple', { count: cachedTools.length }), 'info', undefined, lastServerId);
-              }
-            }
-          }
-        } catch (e) {
-          console.warn('[MCP] Failed to restore last expanded server:', e);
-        }
-      }
-
-      return hasValidCache;
-    };
-
-    // A refresh from a previous provider cannot request tools in this catalog.
+    terminalStatusNamesRef.current = new Set();
     refreshExpandedToolsRef.current = false;
-    // Try loading data from cache first
-    const hasCache = loadFromCache();
-
-    if (hasCache) {
-      onLog(t('mcp.logs.usingCacheStrategy'), 'info');
-    } else {
-      onLog(t('mcp.logs.firstLoad'), 'info');
-      loadServers();
-      loadServerStatus();
+    setSourceToken(undefined);
+    setServers([]);
+    setExpandedServers(new Set());
+    setServerTools({});
+    restoreExpandedRef.current = true;
+    const previousServers = readCache<McpServer[]>(cacheKeys.SERVERS, cacheKeys);
+    try {
+      localStorage.removeItem(cacheKeys.SERVERS);
+    } catch {
+      console.warn('[MCP] Could not remove the obsolete server cache');
     }
+    if (!isCodexMode) {
+      const statuses = readCache<McpServerStatusInfo[]>(cacheKeys.STATUS, cacheKeys);
+      if (Array.isArray(statuses)) {
+        const terminal = getTerminalStatusNames(statuses);
+        terminalStatusNamesRef.current = terminal;
+        if (Array.isArray(previousServers)) clearToolsForTerminalStatuses(previousServers, terminal);
+        setServerStatus(new Map(statuses.map(status => [status.name, status])));
+      }
+    }
+    loadServers();
+    loadServerStatus();
 
     return () => {
       clearRefreshTimers();
     };
-  }, [cacheKeys, isCodexMode, loadServers, loadServerStatus, t, onLog, clearToolsForTerminalStatuses, setExpandedServers]);
+  }, [cacheKeys, isCodexMode, loadServers, loadServerStatus, t, onLog, clearToolsForTerminalStatuses, setExpandedServers, setServers]);
 
   // Register server list update callback
   useEffect(() => {
-    const handleServerListUpdate = (jsonStr: string) => {
+    const handleServerListUpdate = (jsonStr: string, token?: string) => {
       try {
-        const serverList: McpServer[] = JSON.parse(jsonStr);
+        const rows: McpServer[] = JSON.parse(jsonStr);
+        const serverList = rows.map(row => row.name !== undefined && typeof row.name !== 'string'
+          ? { ...row, name: row.id } : row);
+        setSourceToken(token ?? serverList[0]?.sourceToken);
         setServers(serverList);
         clearToolsForTerminalStatuses(serverList, terminalStatusNamesRef.current);
         setLoading(false);
-        // Persist to cache so subsequent mounts can load instantly
-        writeCache(cacheKeys.SERVERS, serverList);
+        const restoreExpanded = restoreExpandedRef.current;
+        restoreExpandedRef.current = false;
+        if (restoreExpanded && !expandedServersRef.current.size && !refreshExpandedToolsRef.current) {
+          const lastId = readLastServerId(cacheKeys.LAST_SERVER_ID);
+          const expanded = serverList.find(server => server.id === lastId);
+          if (expanded && isServerEnabled(expanded, isCodexMode)) {
+            setExpandedServers(new Set([expanded.id]));
+            loadServerTools(expanded);
+          }
+        }
         onLog(t('mcp.logs.loadedServersSuccess', { count: serverList.length }), 'success');
         if (refreshExpandedToolsRef.current) {
           refreshExpandedToolsRef.current = false;
@@ -380,11 +345,12 @@ export function useServerData({
         window.updateMcpServerStatus = undefined;
       }
     };
-  }, [isCodexMode, t, onLog, clearToolsForTerminalStatuses, setServers, loadServerTools]);
+  }, [cacheKeys, isCodexMode, t, onLog, clearToolsForTerminalStatuses, setServers, setExpandedServers, loadServerTools]);
 
   return {
     // State
     servers,
+    sourceToken,
     serverStatus,
     loading,
     statusLoading,

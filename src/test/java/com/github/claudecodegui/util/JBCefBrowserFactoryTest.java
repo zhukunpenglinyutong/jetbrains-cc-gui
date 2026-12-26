@@ -321,6 +321,28 @@ public class JBCefBrowserFactoryTest {
         }
     }
 
+    @Test
+    public void compatibilityModeOnlyOverridesTheRequestedWindowsChat() {
+        JBCefOSRHandlerFactory factory = new JBCefOSRHandlerFactory() { };
+        RecordingBuilderOptions builder = new RecordingBuilderOptions();
+        JBCefBrowserFactory.applyBuilderOptions(
+                JBCefBrowserFactory.chatOsrMode(false, true, true),
+                false,
+                factory,
+                builder::setOffScreenRendering,
+                builder::setEnableOpenDevToolsMenuItem,
+                builder::setOSRHandlerFactory);
+
+        Assert.assertTrue(builder.offScreenRendering);
+        Assert.assertSame(factory, builder.osrHandlerFactory);
+        Assert.assertFalse("Another Windows tab still uses its default",
+                JBCefBrowserFactory.chatOsrMode(false, true, false));
+        Assert.assertFalse("A windowed non-Windows browser ignores the request",
+                JBCefBrowserFactory.chatOsrMode(false, false, true));
+        Assert.assertTrue("Existing OSR defaults are preserved",
+                JBCefBrowserFactory.chatOsrMode(true, false, false));
+    }
+
     /** Verifies a supplied fence factory is installed even when the requested mode is windowed. */
     @Test
     public void installsOsrFactoryBeforeRemoteCanOverrideWindowedMode() {

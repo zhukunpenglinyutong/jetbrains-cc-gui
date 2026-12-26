@@ -1,3 +1,4 @@
+import { ToggleSetting } from '../preview/SettingRow';
 import { useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
@@ -66,17 +67,7 @@ export default function BasicTab({
   return (
     <div className={styles.basicLayout}>
       <section className={styles.previewPanel} aria-label={t('settings.pet.preview')}>
-        <div className={styles.previewPanelHeader}>
-          <span>{t('settings.pet.preview')}</span>
-          <label className={`${styles.switchLabel} ${styles.previewEnabledToggle}`}>
-            <input
-              type="checkbox"
-              checked={config.enabled}
-              onChange={(event) => updateConfig({ enabled: event.target.checked })}
-            />
-            <span>{config.enabled ? t('settings.pet.enabled') : t('settings.pet.disabled')}</span>
-          </label>
-        </div>
+        <ToggleSetting id="pet" checked={config.enabled} onChange={enabled => updateConfig({ enabled })} />
         <div className={styles.previewStage}>
           {currentPet ? (
             <LocalPetPreview pet={currentPet} />
@@ -133,35 +124,10 @@ export default function BasicTab({
             />
           </div>
 
-          <div className={styles.operationRow}>
-            <div>
-              <span className={styles.operationLabel}>{t('settings.pet.showStatusIndicator')}</span>
-              <p>{t('settings.pet.showStatusIndicatorHint')}</p>
-            </div>
-            <label className={styles.switchLabel}>
-              <input
-                type="checkbox"
-                checked={config.showStatusIndicator}
-                onChange={(event) => updateConfig({ showStatusIndicator: event.target.checked })}
-              />
-              <span>{t('settings.pet.showStatusIndicator')}</span>
-            </label>
-          </div>
-
-          <div className={styles.operationRow}>
-            <div>
-              <span className={styles.operationLabel}>{t('settings.pet.confirmBeforeDelete')}</span>
-              <p>{t('settings.pet.confirmBeforeDeleteHint')}</p>
-            </div>
-            <label className={styles.switchLabel}>
-              <input
-                type="checkbox"
-                checked={config.confirmBeforeDelete}
-                onChange={(event) => updateConfig({ confirmBeforeDelete: event.target.checked })}
-              />
-              <span>{t('settings.pet.confirmBeforeDelete')}</span>
-            </label>
-          </div>
+          <ToggleSetting id="dot" checked={config.showStatusIndicator}
+            onChange={showStatusIndicator => updateConfig({ showStatusIndicator })} />
+          <ToggleSetting id="remove" ariaLabel={t('settings.pet.confirmBeforeDelete')}
+            checked={config.confirmBeforeDelete} onChange={confirmBeforeDelete => updateConfig({ confirmBeforeDelete })} />
 
           {currentPet?.managed && currentPet.slug && (
             <div className={styles.operationRow}>

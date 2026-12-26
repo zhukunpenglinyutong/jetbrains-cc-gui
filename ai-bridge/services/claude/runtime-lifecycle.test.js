@@ -804,6 +804,48 @@ test('applyPermissionModeToRuntime reapplies the original mode after a supersede
   assert.equal(runtime.permissionModeState.value, 'default');
 });
 
+test('plan approval checks cancellation and turn ownership before calling the SDK', async () => {
+  for (const reason of ['cancel', 'turn', 'mode']) {
+    const controller = new AbortController();
+    const state = { value: 'plan', executionScope: 'owner' };
+    const calls = [];
+    const runtime = { currentPermissionMode: 'plan', permissionModeState: state,
+      query: { setPermissionMode: mode => calls.push(mode) } };
+    const change = applyPermissionModeToRuntime(runtime, 'acceptEdits', {
+      signal: controller.signal, scope: 'owner', confirm: () => assert.fail('stale approval'),
+    });
+    if (reason === 'cancel') controller.abort();
+    else if (reason === 'turn') state.executionScope = 'other';
+    else runtime.currentPermissionMode = state.value = 'default';
+    assert.equal(await change, false);
+    assert.deepEqual(calls, []);
+    assert.equal(state.value, reason === 'mode' ? 'default' : 'plan');
+  }
+});
+
+test('failed compensation prevents reuse and a newer selection wins over cancelled approval', async () => {
+  for (const supersede of [false, true]) {
+    const calls = [];
+    let next;
+    const runtime = { currentPermissionMode: 'plan', permissionModeState: { value: 'plan' },
+      query: { async setPermissionMode(mode) {
+        calls.push(mode);
+        if (mode === 'plan') throw new Error('rollback failed');
+        if (supersede && mode === 'acceptEdits') next = applyPermissionModeToRuntime(runtime, 'default');
+      } } };
+    assert.equal(await applyPermissionModeToRuntime(runtime, 'acceptEdits', { confirm: () => false }), false);
+    if (supersede) {
+      assert.equal(await next, true);
+      assert.deepEqual(calls, ['acceptEdits', 'default']);
+      assert.equal(runtime.permissionModeState.value, 'default');
+    } else {
+      assert.deepEqual(calls, ['acceptEdits', 'plan']);
+      assert.equal(runtime.permissionModeState.value, 'plan');
+      assert.equal(runtime.permissionModeUncertain, true);
+    }
+  }
+});
+
 test('applyPermissionModeToRuntime ignores absent or closed runtimes', async () => {
   assert.equal(await applyPermissionModeToRuntime(null, 'plan'), false);
   assert.equal(await applyPermissionModeToRuntime({ closed: true, permissionModeState: {} }, 'plan'), false);

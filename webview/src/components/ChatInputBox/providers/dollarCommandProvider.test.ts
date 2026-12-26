@@ -4,6 +4,7 @@ import {
   invalidateCodexSkills,
   publishNativeCodexSkills,
   rememberNativeCodexSkill,
+  restoreQueuedCodexSkills,
   selectedCodexSkillInputs,
 } from './dollarCommandProvider.js';
 
@@ -69,6 +70,20 @@ describe('dollarCommandProvider', () => {
     expect((await dollarCommandProvider('', new AbortController().signal)).map((row) => row.label)).toEqual(['$review', '$review']);
     publishNativeCodexSkills([{ name: 'review', path: '/user/SKILL.md' }]);
     expect(selectedCodexSkillInputs('$review this change')).toEqual([]);
+  });
+
+  it('restores a queued skill only when the draft and current catalog permit it', () => {
+    const first = { name: 'check', path: '/one/SKILL.md' };
+    const second = { name: 'check', path: '/two/SKILL.md' };
+    publishNativeCodexSkills([first, second]);
+    expect(restoreQueuedCodexSkills([second], '')).toBe(true);
+    expect(restoreQueuedCodexSkills([first], '$check')).toBe(false);
+    expect(selectedCodexSkillInputs('$check')).toEqual([second]);
+    expect(restoreQueuedCodexSkills([first], '')).toBe(true);
+    expect(selectedCodexSkillInputs('$check')).toEqual([first]);
+    publishNativeCodexSkills([second]);
+    expect(restoreQueuedCodexSkills([first], '')).toBe(false);
+    expect(selectedCodexSkillInputs('$check')).toEqual([]);
   });
 
   it('waits for the backend payload instead of returning a loading row', async () => {

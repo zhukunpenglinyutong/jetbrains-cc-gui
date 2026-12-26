@@ -6,6 +6,7 @@ import { DEFAULT_AI_FEATURE_MODELS } from '../../../types/aiFeatureConfig';
 import type { CodeFontConfig } from '../../../types/uiFontConfig';
 import { BASH_GROUP_COLLAPSED_KEY } from '../../../utils/bashGroupCollapsePreference';
 import { EDIT_GROUP_COLLAPSED_KEY } from '../../../utils/editGroupCollapsePreference';
+import { TOOL_ACTIVITY_EXPANDED_KEY } from '../../../utils/toolActivityExpandPreference';
 
 describe('useSettingsBasicActions', () => {
   const defaultCommitAiConfig: CommitAiConfig = {
@@ -30,6 +31,7 @@ describe('useSettingsBasicActions', () => {
     window.sendToJava = vi.fn();
     localStorage.removeItem(BASH_GROUP_COLLAPSED_KEY);
     localStorage.removeItem(EDIT_GROUP_COLLAPSED_KEY);
+    localStorage.removeItem(TOOL_ACTIVITY_EXPANDED_KEY);
   });
 
   it('persists the batch collapse preference across settings remounts and syncs consumers', () => {
@@ -75,6 +77,33 @@ describe('useSettingsBasicActions', () => {
     expect(second.result.current.editGroupCollapsedByDefault).toBe(false);
     expect(reopened.result.current.bashGroupCollapsedByDefault).toBe(true);
     expect(localStorage.getItem(EDIT_GROUP_COLLAPSED_KEY)).toBeNull();
+  });
+
+  it('persists the expand preference and keeps it independent from collapse preferences', () => {
+    const first = renderHook(() => useSettingsBasicActions({}));
+    const second = renderHook(() => useSettingsBasicActions({}));
+    expect(first.result.current.toolActivityExpandedByDefault).toBe(false);
+
+    act(() => first.result.current.handleToolActivityExpandedByDefaultChange(true));
+    expect(first.result.current.toolActivityExpandedByDefault).toBe(true);
+    expect(second.result.current.toolActivityExpandedByDefault).toBe(true);
+    expect(localStorage.getItem(TOOL_ACTIVITY_EXPANDED_KEY)).toBe('true');
+
+    // Collapse switches stay independent so they can override one group type.
+    act(() => first.result.current.handleBashGroupCollapsedByDefaultChange(true));
+    expect(first.result.current.toolActivityExpandedByDefault).toBe(true);
+    expect(first.result.current.bashGroupCollapsedByDefault).toBe(true);
+    expect(second.result.current.toolActivityExpandedByDefault).toBe(true);
+
+    first.unmount();
+    const reopened = renderHook(() => useSettingsBasicActions({}));
+    expect(reopened.result.current.toolActivityExpandedByDefault).toBe(true);
+
+    act(() => reopened.result.current.handleToolActivityExpandedByDefaultChange(false));
+    expect(reopened.result.current.toolActivityExpandedByDefault).toBe(false);
+    expect(second.result.current.toolActivityExpandedByDefault).toBe(false);
+    expect(reopened.result.current.bashGroupCollapsedByDefault).toBe(true);
+    expect(localStorage.getItem(TOOL_ACTIVITY_EXPANDED_KEY)).toBeNull();
   });
 
   it('updates the startup history loading preference and sends it to Java', () => {

@@ -58,7 +58,7 @@ export function activityTimeline(
     const layout = layoutFor(message, row);
     layouts.set(row, layout);
     for (const group of layout.groups) {
-      if (group.type !== 'activity' && group.type !== 'edit_group') {
+      if (group.type === 'single' || group.type === 'agent_group') {
         tail = undefined;
         continue;
       }

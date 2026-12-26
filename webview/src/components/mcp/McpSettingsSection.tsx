@@ -20,6 +20,7 @@ import { useServerActions } from './McpSettingsSection/useServerActions';
 import { useCodexServerCallbacks } from './McpSettingsSection/useCodexServerCallbacks';
 
 // Sub-components
+import styles from '../settings/shared/grouped-list.module.less';
 import { McpHeader } from './McpSettingsSection/McpHeader';
 import { McpServerList } from './McpSettingsSection/McpServerList';
 import { McpDialogs } from './McpSettingsSection/McpDialogs';
@@ -41,45 +42,26 @@ export function McpSettingsSection({ currentProvider = 'claude' }: McpSettingsSe
     return resolveInitialMcpProvider(currentProvider, savedProvider);
   });
 
-  const selectProvider = useCallback((provider: McpProvider) => {
+  const [counts, setCounts] = useState<Partial<Record<McpProvider, number>>>({});
+  const selectProvider = (provider: McpProvider, previousCount?: number) => {
+    if (previousCount !== undefined) setCounts(prev => ({ ...prev, [selectedProvider]: previousCount }));
     setSelectedProvider(provider);
     try {
       localStorage.setItem('mcp.selectedProvider', provider);
     } catch {
       // The selection remains valid for this settings session.
     }
-  }, []);
+  };
 
-  return (
-    <div className="mcp-settings-shell">
-      <div className="mcp-provider-tabs" role="tablist" aria-label="MCP provider">
-        <button
-          type="button"
-          role="tab"
-          aria-selected={selectedProvider === 'claude'}
-          className={selectedProvider === 'claude' ? 'active' : ''}
-          onClick={() => selectProvider('claude')}
-        >
-          <span className="codicon codicon-hubot" aria-hidden="true" />
-          Claude
-        </button>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={selectedProvider === 'codex'}
-          className={selectedProvider === 'codex' ? 'active' : ''}
-          onClick={() => selectProvider('codex')}
-        >
-          <span className="codicon codicon-terminal" aria-hidden="true" />
-          Codex
-        </button>
-      </div>
-      <McpProviderPanel key={selectedProvider} currentProvider={selectedProvider} />
-    </div>
-  );
+  return <McpProviderPanel key={selectedProvider} currentProvider={selectedProvider}
+    counts={counts} selectProvider={selectProvider} />;
 }
 
-function McpProviderPanel({ currentProvider }: { currentProvider: McpProvider }) {
+function McpProviderPanel({ currentProvider, counts, selectProvider }: {
+  currentProvider: McpProvider;
+  counts: Partial<Record<McpProvider, number>>;
+  selectProvider: (provider: McpProvider, count?: number) => void;
+}) {
   const { t } = useTranslation();
   const isCodexMode = currentProvider === 'codex';
   const nativeCatalog = useCodexNativeCatalog(currentProvider, '', isCodexMode, 'mcp');
@@ -90,10 +72,6 @@ function McpProviderPanel({ currentProvider }: { currentProvider: McpProvider })
   // Get provider-specific cache keys
   const cacheKeys = useMemo(() => getCacheKeys(isCodexMode ? 'codex' : 'claude'), [isCodexMode]);
 
-  // Dropdown menu state
-  const [showDropdown, setShowDropdown] = useState(false);
-  const closeDropdown = useCallback(() => setShowDropdown(false), []);
-
   // Tool tooltip popup state
   const [hoveredTool, setHoveredTool] = useState<HoveredToolState | null>(null);
 
@@ -103,6 +81,7 @@ function McpProviderPanel({ currentProvider }: { currentProvider: McpProvider })
   // Use server data hook
   const {
     servers,
+    sourceToken,
     serverStatus,
     loading,
     statusLoading,
@@ -119,25 +98,6 @@ function McpProviderPanel({ currentProvider }: { currentProvider: McpProvider })
     cacheKeys,
     t,
     onLog: addLog,
-  });
-
-  // Use server management hook
-  const {
-    serverRefreshStates,
-    handleRefresh,
-    handleRefreshSingleServer,
-    handleToggleServer,
-  } = useServerManagement({
-    isCodexMode,
-    messagePrefix,
-    cacheKeys,
-    setServerTools,
-    loadServers,
-    loadServerStatus,
-    loadServerTools,
-    onLog: addLog,
-    onToast: addToast,
-    t,
   });
 
   // Use tools list update hook
@@ -184,16 +144,38 @@ function McpProviderPanel({ currentProvider }: { currentProvider: McpProvider })
     handleAddFromMarket,
     handleImportFromCopilot,
     handleImportServers,
+    syncPending,
+    retrySync,
+    toggleClaude,
     handleSaveServer,
     handleSelectPreset,
     handleCopyUrl,
     handleCopyConfig,
   } = useServerActions({
+    reloadNative: nativeCatalog.reloadMcp,
+    sourceToken,
     messagePrefix,
     isCodexMode,
     addToast,
     loadServers,
-    closeDropdown,
+    t,
+  });
+
+  // Use server management hook
+  const {
+    handleRefresh,
+    handleToggleServer,
+  } = useServerManagement({
+    isCodexMode,
+    messagePrefix,
+    cacheKeys,
+    toggleClaude,
+    setServerTools,
+    loadServers,
+    loadServerStatus,
+    loadServerTools,
+    onLog: addLog,
+    onToast: addToast,
     t,
   });
 
@@ -232,34 +214,36 @@ function McpProviderPanel({ currentProvider }: { currentProvider: McpProvider })
   }, []);
 
   return (
-    <div className="mcp-settings-section">
-      {/* Header */}
-      <McpHeader
-        t={t}
-        logCount={refreshLogs.length}
-        loading={loading}
-        statusLoading={statusLoading}
-        showDropdown={showDropdown}
-        onToggleDropdown={() => setShowDropdown(!showDropdown)}
-        onShowHelp={() => setShowHelpDialog(true)}
-        onShowLog={() => setShowLogDialog(true)}
-        onRefresh={() => {
-          handleRefresh();
-          if (isCodexMode) nativeCatalog.reloadMcp();
-        }}
-        onAddManual={handleAddManual}
-        onAddFromMarket={handleAddFromMarket}
-        onImportFromCopilot={handleImportFromCopilot}
-      />
-
-      {/* Vertical layout: server list | refresh logs */}
+    <div className={`mcp-settings-section ${styles.panel}`}>
+      {syncPending && <div role="alert">
+        {t('mcp.syncPending')} <button type="button" onClick={() => void retrySync()}>{t('mcp.retrySync')}</button>
+      </div>}
       <McpServerList
+        header={
+          <McpHeader
+            t={t}
+            canAdd={!loading && !!sourceToken}
+            logCount={refreshLogs.length}
+            provider={currentProvider}
+            counts={loading ? counts : { ...counts, [currentProvider]: servers.length }}
+            onProviderChange={provider => selectProvider(provider, loading ? undefined : servers.length)}
+            loading={loading || statusLoading}
+            onShowHelp={() => setShowHelpDialog(true)}
+            onShowLog={() => setShowLogDialog(true)}
+            onRefresh={() => {
+              handleRefresh();
+              if (isCodexMode) nativeCatalog.reloadMcp();
+            }}
+            onAddManual={handleAddManual}
+            onAddFromMarket={handleAddFromMarket}
+            onImportFromCopilot={handleImportFromCopilot}
+          />
+        }
         servers={servers}
         loading={loading}
         expandedServers={expandedServers}
         isCodexMode={isCodexMode}
         serverStatus={serverStatus}
-        serverRefreshStates={serverRefreshStates}
         serverTools={serverTools}
         t={t}
         onToggleExpand={toggleExpand}
@@ -267,7 +251,6 @@ function McpProviderPanel({ currentProvider }: { currentProvider: McpProvider })
         onEdit={handleEdit}
         onDelete={handleDelete}
         onCopyConfig={handleCopyConfig}
-        onRefreshServer={handleRefreshSingleServer}
         onLoadTools={loadServerTools}
         onCopyUrl={handleCopyUrl}
         onToolHover={handleToolHover}

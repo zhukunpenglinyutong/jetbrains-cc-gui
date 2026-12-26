@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { McpImportPreviewResponse, McpServer } from '../../types/mcp';
 import { sendToJava } from '../../utils/bridge';
@@ -7,7 +7,7 @@ interface McpImportDialogProps {
   currentProvider?: 'claude' | 'codex' | string;
   existingIds?: string[];
   onClose: () => void;
-  onImport: (servers: McpServer[]) => void;
+  onImport: (servers: McpServer[]) => Promise<number>;
 }
 
 interface PreviewItem {
@@ -44,6 +44,10 @@ export function McpImportDialog({ currentProvider = 'claude', existingIds = EMPT
   const [preview, setPreview] = useState<PreviewItem[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const generation = useRef(0);
+  const previewRequest = useRef<string | null>(null);
+  useEffect(() => () => { generation.current++; }, []);
 
   const buildPreview = useCallback((servers: McpServer[]): PreviewItem[] => {
     const taken = new Set<string>(existingIds);
@@ -68,9 +72,11 @@ export function McpImportDialog({ currentProvider = 'claude', existingIds = EMPT
   useEffect(() => {
     const previousHandler = window.updateCopilotImportPreview;
     window.updateCopilotImportPreview = (json: string) => {
-      setLoading(false);
       try {
         const response = JSON.parse(json) as McpImportPreviewResponse;
+        if (!previewRequest.current || response.requestId !== previewRequest.current) return;
+        previewRequest.current = null;
+        setLoading(false);
         if (response.error) {
           setError(response.error);
           setPreview([]);
@@ -79,6 +85,7 @@ export function McpImportDialog({ currentProvider = 'claude', existingIds = EMPT
         setError(null);
         setPreview(buildPreview(response.servers || []));
       } catch (parseError) {
+        setLoading(false);
         setError(String(parseError));
         setPreview([]);
       }
@@ -94,22 +101,43 @@ export function McpImportDialog({ currentProvider = 'claude', existingIds = EMPT
     }
     setLoading(true);
     setError(null);
-    sendToJava('parse_copilot_mcp_config', { json: jsonContent, isCodexMode });
+    previewRequest.current = crypto.randomUUID();
+    sendToJava('parse_copilot_mcp_config', { json: jsonContent, isCodexMode, requestId: previewRequest.current });
   }, [jsonContent, isCodexMode]);
 
   const handleContentChange = (value: string) => {
+    previewRequest.current = null;
+    setLoading(false);
     setJsonContent(value);
     // The previous preview no longer matches the edited input.
     setPreview([]);
     setError(null);
   };
 
-  const handleConfirm = () => {
-    if (preview.length === 0) {
-      return;
+  const handleConfirm = async () => {
+    if (!preview.length || saving) return;
+    const batch = ++generation.current;
+    setSaving(true);
+    try {
+      const count = await onImport(preview.map(item => ({ ...item.server, id: item.finalId })));
+      if (generation.current !== batch) return;
+      if (count === preview.length) {
+        onClose();
+        return;
+      }
+      setPreview(preview.slice(count));
+      if (count > 0) {
+        try {
+          const draft = JSON.parse(jsonContent);
+          for (const item of preview.slice(0, count)) delete draft.servers[item.originalId];
+          setJsonContent(JSON.stringify(draft, null, 2));
+        } catch {
+          // The host also accepts JSON with comments. Keep the input and retry from the remaining preview.
+        }
+      }
+    } finally {
+      if (generation.current === batch) setSaving(false);
     }
-    onImport(preview.map(item => ({ ...item.server, id: item.finalId })));
-    onClose();
   };
 
   const handleOverlayClick = (event: React.MouseEvent<HTMLDivElement>) => {
@@ -136,6 +164,7 @@ export function McpImportDialog({ currentProvider = 'claude', existingIds = EMPT
         <div className="dialog-body mcp-import-body">
           <textarea
             className="mcp-import-textarea"
+            readOnly={saving}
             value={jsonContent}
             placeholder={t('mcp.import.placeholder')}
             spellCheck={false}
@@ -143,7 +172,7 @@ export function McpImportDialog({ currentProvider = 'claude', existingIds = EMPT
           />
 
           <div className="mcp-import-actions-row">
-            <button className="btn btn-secondary" onClick={handlePreview} disabled={!jsonContent.trim() || loading}>
+            <button className="btn btn-secondary" onClick={handlePreview} disabled={!jsonContent.trim() || loading || saving}>
               <span className={`codicon codicon-eye ${loading ? 'spinning' : ''}`}></span>
               {t('mcp.import.previewButton')}
             </button>
@@ -197,7 +226,7 @@ export function McpImportDialog({ currentProvider = 'claude', existingIds = EMPT
           </div>
           <div className="footer-actions">
             <button className="btn btn-secondary" onClick={onClose}>{t('mcp.cancel')}</button>
-            <button className="btn btn-primary" onClick={handleConfirm} disabled={preview.length === 0}>
+            <button className="btn btn-primary" onClick={handleConfirm} disabled={loading || saving || preview.length === 0}>
               {t('mcp.import.confirm', { count: preview.length })}
             </button>
           </div>

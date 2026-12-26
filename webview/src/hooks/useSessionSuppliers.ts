@@ -49,6 +49,8 @@ export interface SessionSupplierState {
   bindingToken?: string;
   pending: boolean;
   busy: boolean;
+  /** The chat remains mounted while history is visible. */
+  chatVisible?: boolean;
   error: boolean;
   missing: boolean;
   deferred: boolean;
@@ -291,9 +293,10 @@ export function useSessionSuppliers(provider: string, busy: boolean): SessionSup
       provider, suppliers, supplierId, activeSupplierId: current?.activeSupplierId,
       bindingToken: current?.bindingToken, pending, error,
       busy: Boolean(busy || current?.busy),
+      chatVisible: currentView === 'chat',
       missing: !suppliers.some(entry => entry.id === supplierId && entry.available),
       deferred: Boolean((busy || current?.busy) && current?.activeSupplierId !== supplierId),
       refresh, selectSupplier, thinkingSettings,
     };
-  }, [provider, current, pending, error, busy, refresh, selectSupplier, thinkingSettings]);
+  }, [provider, current, pending, error, busy, currentView, refresh, selectSupplier, thinkingSettings]);
 }

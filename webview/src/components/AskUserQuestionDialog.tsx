@@ -54,6 +54,8 @@ export interface Question {
 
 export interface AskUserQuestionRequest {
   requestId: string;
+  /** Claude's transcript call ID survives regrouping of assistant messages. */
+  toolUseId?: string;
   toolName: string;
   questions: Question[];
   provider?: 'claude' | 'codex' | 'dsh' | 'grok' | 'omp';
@@ -125,10 +127,10 @@ const AskUserQuestionDialog = ({
     : isOmpRequest
       ? t('askUserQuestion.ompTitle', 'OMP has some questions for you')
       : isDshRequest
-        ? t('askUserQuestion.dshTitle', 'DeepSeek Harness 有一些问题想问你')
+        ? t('askUserQuestion.dshTitle', 'DeepSeek Harness has some questions for you')
         : isCodexRequest
-          ? t('askUserQuestion.codexTitle', 'Codex 有一些问题想问你')
-          : t('askUserQuestion.title', 'Claude 有一些问题想问你');
+          ? t('askUserQuestion.codexTitle', 'Codex has some questions for you')
+          : t('askUserQuestion.title', 'Claude has some questions for you');
 
   const handleCancel = useCallback(() => {
     if (request && markSubmitted()) {

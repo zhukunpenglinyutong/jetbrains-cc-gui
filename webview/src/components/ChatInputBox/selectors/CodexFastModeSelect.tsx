@@ -1,3 +1,4 @@
+import { PreviewTrigger } from '../../settings/preview/SettingRow';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { CodexFastMode } from '../types';
@@ -132,6 +133,7 @@ export const CodexFastModeSelect = ({
           style={dropdownStyle}
           onMouseEnter={(e) => e.stopPropagation()}
         >
+          <PreviewTrigger id="fast" />
           {CODEX_FAST_MODE_OPTIONS.map((mode) => (
             <div
               key={mode.id}

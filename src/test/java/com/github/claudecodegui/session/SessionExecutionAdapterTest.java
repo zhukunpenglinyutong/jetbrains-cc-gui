@@ -148,7 +148,7 @@ public class SessionExecutionAdapterTest {
         Object oldOwner = state.beginTurn();
         state.beginTurn();
         ClaudeMessageHandler lateClaude = new ClaudeMessageHandler(null, state, new CallbackHandler(),
-                new MessageParser(), new MessageMerger(), new Gson(), null, oldOwner);
+                new MessageParser(), new MessageMerger(), new Gson(), null, oldOwner, "old-client");
         CodexMessageHandler lateCodex = new CodexMessageHandler(state, new CallbackHandler(), null, oldOwner);
         SessionExecutionState.Snapshot current = state.getExecutionSnapshot();
         lateClaude.onError("Old failure");

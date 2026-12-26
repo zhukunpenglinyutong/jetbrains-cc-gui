@@ -8,14 +8,16 @@ afterEach(() => { delete window.sendToJava; });
 it('saves and restores the independent comment submit shortcut', () => {
   window.sendToJava = vi.fn();
   render(<MarkdownReviewSettings />);
-  const select = screen.getByRole('combobox', { name: 'markdownReview.settings.submitShortcut.label' });
-  expect((select as HTMLSelectElement).value).toBe('enter');
-  fireEvent.change(select, { target: { value: 'ctrlEnter' } });
+  const group = screen.getByRole('group', { name: 'preview.reviewKey.name' });
+  const [enter, modified] = group.querySelectorAll('button');
+  expect(enter.getAttribute('aria-pressed')).toBe('true');
+  fireEvent.click(modified);
+  expect(modified.disabled).toBe(true);
   expect(window.sendToJava).toHaveBeenLastCalledWith('set_markdown_review_config:{"submitShortcut":"ctrlEnter"}');
   act(() => window.setMarkdownReviewConfig!(JSON.stringify({ enabled: true, autoAddToChat: true,
     autoDeleteAffected: true, persist: false, submitShortcut: 'ctrlEnter' })));
-  expect((select as HTMLSelectElement).value).toBe('ctrlEnter');
-  expect((select as HTMLSelectElement).disabled).toBe(false);
+  expect(modified.getAttribute('aria-pressed')).toBe('true');
+  expect(modified.disabled).toBe(false);
 });
 
 it('loads authoritative preferences and sends one-field updates, including persistence', () => {

@@ -10,10 +10,9 @@ import com.google.gson.JsonParser;
 import com.intellij.openapi.application.PathManager;
 import com.intellij.util.concurrency.AppExecutorUtil;
 
+import java.io.IOException;
 import java.nio.file.Path;
-import java.util.HashMap;
 import java.util.Collection;
-import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
 import java.util.concurrent.ExecutorService;
@@ -23,10 +22,12 @@ import java.util.function.BooleanSupplier;
 public final class QueueRecoveryHandler extends BaseMessageHandler {
     private final QueueRecoveryStore store;
     private final ExecutorService executor;
-    private final Map<String, Binding> bindings = new HashMap<>();
+    // One handler belongs to one chat window. Its queue can outlive the current page's lease.
+    private Binding binding;
     private volatile boolean disposed;
 
-    private record Binding(String key, String sessionId, ClaudeSession session, BooleanSupplier alive) { }
+    private record Scope(ClaudeSession session, String provider, String epoch) { }
+    private record Binding(String owner, String key, String sessionId, Scope scope) { }
 
     private static final class GlobalStore {
         private static final QueueRecoveryStore INSTANCE = new QueueRecoveryStore(Path.of(PathManager.getSystemPath(), "ccgui", "queue-recovery"));
@@ -56,18 +57,20 @@ public final class QueueRecoveryHandler extends BaseMessageHandler {
         HandlerContext.JsSender reply = context.captureJavaScriptExecutor();
         ClaudeSession session = context.getSession();
         String provider = context.getCurrentProvider();
+        Scope scope = new Scope(session, provider, session == null ? null : session.getRuntimeSessionEpoch());
         Object browser = context.getBrowser();
         if (disposed || context.isDisposed() || content == null) {
             return true;
         }
         BooleanSupplier alive = () -> !disposed && !context.isDisposed() && !context.getProject().isDisposed()
-                && context.getSession() == session && context.getBrowser() == browser
+                && session != null && context.getSession() == session && context.getBrowser() == browser
+                && Objects.equals(session.getRuntimeSessionEpoch(), scope.epoch())
                 && Objects.equals(context.getCurrentProvider(), provider) && reply.send("void 0;");
-        executor.execute(() -> process(content, session, provider, alive, reply));
+        executor.execute(() -> process(content, scope, alive, reply));
         return true;
     }
 
-    private void process(String content, ClaudeSession session, String provider, BooleanSupplier alive, HandlerContext.JsSender reply) {
+    private void process(String content, Scope scope, BooleanSupplier alive, HandlerContext.JsSender reply) {
         JsonObject response = new JsonObject();
         try {
             JsonObject request = JsonParser.parseString(content).getAsJsonObject();
@@ -80,8 +83,8 @@ public final class QueueRecoveryHandler extends BaseMessageHandler {
                 throw new IllegalStateException("QUEUE_QUOTA_EXCEEDED");
             }
             String requestedSession = nullable(request, "sessionId");
-            if (session == null || !alive.getAsBoolean() || !Objects.equals(provider, nullable(request, "provider"))
-                    || !Objects.equals(session.getSessionId(), requestedSession)) {
+            if (!alive.getAsBoolean() || !Objects.equals(scope.provider(), nullable(request, "provider"))
+                    || !Objects.equals(scope.session().getSessionId(), requestedSession)) {
                 throw new IllegalStateException("STALE_BINDING");
             }
             String action = request.get("action").getAsString();
@@ -91,52 +94,14 @@ public final class QueueRecoveryHandler extends BaseMessageHandler {
                 throw new IllegalStateException("STALE_BINDING");
             }
             if ("bind".equals(action)) {
-                String key;
                 BooleanSupplier boundAlive = () -> alive.getAsBoolean()
-                        && (requestedSession == null || Objects.equals(session.getSessionId(), requestedSession));
-                if (owner == null) {
-                    for (Map.Entry<String, Binding> entry : bindings.entrySet()) {
-                        Binding existing = entry.getValue();
-                        if (existing.session() == session && store.isAlive(entry.getKey())
-                                && Objects.equals(existing.sessionId(), requestedSession)) {
-                            owner = entry.getKey();
-                            break;
-                        }
-                    }
-                }
-                if (owner != null && bindings.containsKey(owner) && store.isAlive(owner)) {
-                    Binding previous = bindings.get(owner);
-                    if (previous.session() == session && previous.alive().getAsBoolean()
-                            && Objects.equals(previous.sessionId(), requestedSession)) {
-                        key = previous.key();
-                    } else if (previous.session() == session && previous.alive().getAsBoolean()
-                            && previous.sessionId() == null && requestedSession != null) {
-                        key = QueueRecoveryStore.sessionKey(project, provider, requestedSession);
-                        store.migrate(owner, previous.key(), key, boundAlive);
-                    } else {
-                        key = QueueRecoveryStore.sessionKey(project, provider,
-                                requestedSession == null ? "provisional-" + UUID.randomUUID() : requestedSession);
-                        owner = store.bind(key, boundAlive);
-                    }
-                } else {
-                    key = QueueRecoveryStore.sessionKey(project, provider,
-                            requestedSession == null ? "provisional-" + UUID.randomUUID() : requestedSession);
-                    owner = store.bind(key, boundAlive);
-                }
-                bindings.put(owner, new Binding(key, requestedSession, session, boundAlive));
-                String activeOwner = owner;
-                bindings.keySet().removeIf(previousOwner -> {
-                    if (previousOwner.equals(activeOwner)) {
-                        return false;
-                    }
-                    store.release(previousOwner);
-                    return true;
-                });
+                        && (requestedSession == null || Objects.equals(scope.session().getSessionId(), requestedSession));
+                binding = bind(project, scope, requestedSession, owner, boundAlive);
+                owner = binding.owner();
                 response.addProperty("owner", owner);
-                response.addProperty("revision", store.revision(key, owner));
+                response.addProperty("revision", store.revision(binding.key(), owner));
             } else {
-                Binding binding = bindings.get(owner);
-                if (binding == null || binding.session() != session || !binding.alive().getAsBoolean()
+                if (binding == null || !binding.owner().equals(owner) || !binding.scope().equals(scope)
                         || !Objects.equals(binding.sessionId(), requestedSession)) {
                     throw new IllegalStateException("STALE_BINDING");
                 }
@@ -159,8 +124,8 @@ public final class QueueRecoveryHandler extends BaseMessageHandler {
                 }
             }
             try {
-                response.add("candidates", store.candidates(bindings.get(owner).key(), owner));
-            } catch (java.io.IOException error) {
+                response.add("candidates", store.candidates(binding.key(), owner));
+            } catch (IOException error) {
                 // A failed refresh cannot undo an already committed restore.
                 if (!response.has("items")) {
                     throw error;
@@ -175,6 +140,37 @@ public final class QueueRecoveryHandler extends BaseMessageHandler {
         reply.send("window.dispatchEvent(new CustomEvent('queue-recovery-response',{detail:" + response + "}));");
     }
 
+    private Binding bind(String project, Scope scope, String sessionId, String requestedOwner,
+                         BooleanSupplier alive) throws IOException {
+        Binding previous = binding;
+        boolean sameQueue = previous != null && previous.scope().equals(scope)
+                && (previous.sessionId() == null || previous.sessionId().equals(sessionId));
+        String key = sameQueue ? previous.key() : QueueRecoveryStore.sessionKey(project, scope.provider(),
+                sessionId == null ? "provisional-" + UUID.randomUUID() : sessionId);
+        // A replacement page shares the provisional key, never the retired page's write authority.
+        boolean reuse = sameQueue && store.isAlive(previous.owner());
+        if (reuse && requestedOwner != null && !previous.owner().equals(requestedOwner)) {
+            throw new IllegalStateException("STALE_BINDING");
+        }
+        String owner = reuse ? previous.owner() : store.bind(key, alive);
+        if (sameQueue && previous.sessionId() == null && sessionId != null) {
+            String target = QueueRecoveryStore.sessionKey(project, scope.provider(), sessionId);
+            try {
+                store.migrate(owner, key, target, alive);
+            } catch (IOException | RuntimeException failure) {
+                if (!reuse) {
+                    store.release(owner);
+                }
+                throw failure;
+            }
+            key = target;
+        }
+        if (!reuse && previous != null) {
+            store.release(previous.owner());
+        }
+        return new Binding(owner, key, sessionId, scope);
+    }
+
     private static JsonArray sources(JsonObject request) {
         JsonArray sources = request.getAsJsonArray("sourceOwners");
         return sources == null ? new JsonArray() : sources;
@@ -187,7 +183,7 @@ public final class QueueRecoveryHandler extends BaseMessageHandler {
         for (String sessionId : sessionIds) {
             try {
                 GlobalStore.INSTANCE.clearSession(QueueRecoveryStore.sessionKey(project, provider, sessionId));
-            } catch (java.io.IOException error) {
+            } catch (IOException error) {
                 com.intellij.openapi.diagnostic.Logger.getInstance(QueueRecoveryHandler.class)
                         .warn("Could not clear deleted session queue cache", error);
             }
@@ -203,15 +199,17 @@ public final class QueueRecoveryHandler extends BaseMessageHandler {
             return;
         }
         executor.execute(() -> {
-            ClaudeSession current = context.getSession();
-            bindings.entrySet().removeIf(entry -> {
-                if (entry.getValue().session() == current) {
-                    return false;
-                }
-                store.release(entry.getKey());
-                return true;
-            });
+            if (binding != null && binding.scope().session() != context.getSession()) {
+                releaseBinding();
+            }
         });
+    }
+
+    private void releaseBinding() {
+        if (binding != null) {
+            store.release(binding.owner());
+            binding = null;
+        }
     }
 
     public synchronized void dispose() {
@@ -220,10 +218,7 @@ public final class QueueRecoveryHandler extends BaseMessageHandler {
         }
         disposed = true;
         context.setSessionChanged(null);
-        executor.execute(() -> {
-            bindings.keySet().forEach(store::release);
-            bindings.clear();
-        });
+        executor.execute(this::releaseBinding);
         executor.shutdown();
     }
 }

@@ -486,7 +486,7 @@ export function registerStreamingCallbacks(options: UseWindowCallbacksOptions, f
     });
   };
 
-  // Batch for at least 16 ms and target the next allowed render directly.
+  // Batch the first delta after idle. During a burst wait only for the remaining budget.
   // Polling every 16 ms can turn a 33 ms interval into a 48 ms wait.
   // setTimeout is used instead of requestAnimationFrame because
   // rAF is paint-cycle gated: in a deprioritized JCEF paint state Chromium
@@ -504,7 +504,7 @@ export function registerStreamingCallbacks(options: UseWindowCallbacksOptions, f
     const scheduleRender = (): void => {
       if (timeoutRef.current != null) return;
       const elapsed = Math.max(0, Date.now() - lastUpdateRef.current);
-      const delay = Math.max(16, THROTTLE_INTERVAL - elapsed);
+      const delay = elapsed >= THROTTLE_INTERVAL ? 16 : THROTTLE_INTERVAL - elapsed;
       const turnId = streamingTurnIdRef.current;
       timeoutRef.current = setTimeout(() => {
         timeoutRef.current = null;
@@ -662,6 +662,7 @@ export function registerStreamingCallbacks(options: UseWindowCallbacksOptions, f
       // older turn, so its attempts stay pending.
       if (!(isPendingStreamStartActive() && !isSessionTransitionPreparing())) {
         options.steerCallbacksRef?.current?.settleUnsettledAtStreamEnd();
+        if (options.currentProviderRef.current === 'codex') options.resetSteerCapabilities?.();
       }
       flushDeferredInterTurnOutput?.();
       return;
@@ -1029,6 +1030,7 @@ export function registerStreamingCallbacks(options: UseWindowCallbacksOptions, f
     // A suppressed end belongs to an older turn, whose steers stay pending.
     if (!suppressLoadingReset) {
       options.steerCallbacksRef?.current?.settleUnsettledAtStreamEnd();
+      if (options.currentProviderRef.current === 'codex') options.resetSteerCapabilities?.();
     }
 
     // Mark this turn as processed — idempotency guard for dual-path delivery

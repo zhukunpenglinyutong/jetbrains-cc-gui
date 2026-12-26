@@ -1,16 +1,19 @@
-/**
- * MCP settings header: title, help/log/refresh actions and the add-server dropdown
- */
+import FileText from 'kubai-icons-react/line/icons/file-text';
+import Code from 'kubai-icons-react/line/icons/code';
+import Package from 'kubai-icons-react/line/icons/package';
+import Import from 'kubai-icons-react/line/icons/cloud-download';
+import { ActionMenu, ListHeader, ListTabs } from '../../settings/shared/GroupedList';
+import styles from '../../settings/shared/grouped-list.module.less';
+import type { McpProvider } from '../providerSelection';
 
-import { useRef } from 'react';
-
-export interface McpHeaderProps {
+interface McpHeaderProps {
   t: (key: string, options?: Record<string, unknown>) => string;
+  provider: McpProvider;
+  counts: Partial<Record<McpProvider, number>>;
+  onProviderChange: (value: McpProvider) => void;
   logCount: number;
   loading: boolean;
-  statusLoading: boolean;
-  showDropdown: boolean;
-  onToggleDropdown: () => void;
+  canAdd: boolean;
   onShowHelp: () => void;
   onShowLog: () => void;
   onRefresh: () => void;
@@ -20,76 +23,29 @@ export interface McpHeaderProps {
 }
 
 export function McpHeader({
-  t,
-  logCount,
-  loading,
-  statusLoading,
-  showDropdown,
-  onToggleDropdown,
-  onShowHelp,
-  onShowLog,
-  onRefresh,
-  onAddManual,
-  onAddFromMarket,
-  onImportFromCopilot,
+  t, provider, counts, onProviderChange, logCount, loading, canAdd, onShowHelp, onShowLog,
+  onRefresh, onAddManual, onAddFromMarket, onImportFromCopilot,
 }: McpHeaderProps) {
-  const dropdownRef = useRef<HTMLDivElement>(null);
-
-  return (
-    <div className="mcp-header">
-      <div className="header-left">
-        <span className="header-title">{t('mcp.title')}</span>
-        <button
-          className="help-btn"
-          onClick={onShowHelp}
-          title={t('mcp.whatIsMcp')}
-        >
-          <span className="codicon codicon-question"></span>
+  const logTitle = `${t('mcp.logs.title')} (${logCount})`;
+  return <>
+    <ListHeader className="mcp-header" title={t('mcp.title')} shortTitle="MCP" help={t('mcp.whatIsMcp')} onHelp={onShowHelp}
+      loading={loading} refresh={t('mcp.refreshStatus')} onRefresh={onRefresh}
+      beforeRefresh={
+        <button type="button" className={`${styles.tool} ${logCount ? styles.log : ''}`}
+          onClick={onShowLog} title={logTitle} aria-label={logTitle}>
+          <FileText size={15} trigger="none" aria-hidden />
         </button>
-      </div>
-      <div className="header-right">
-        <button
-          className="log-btn"
-          onClick={onShowLog}
-          title={t('mcp.logs.title')}
-        >
-          <span className="codicon codicon-output"></span>
-          {logCount > 0 && (
-            <span className="log-badge">{logCount}</span>
-          )}
-        </button>
-        <button
-          className="refresh-btn"
-          onClick={onRefresh}
-          disabled={loading || statusLoading}
-          title={t('mcp.refreshStatus')}
-        >
-          <span className={`codicon codicon-sync ${loading || statusLoading ? 'spinning' : ''}`}></span>
-        </button>
-        <div className="add-dropdown" ref={dropdownRef}>
-          <button className="add-btn" onClick={onToggleDropdown}>
-            <span className="codicon codicon-add"></span>
-            {t('mcp.add')}
-            <span className="codicon codicon-chevron-down"></span>
-          </button>
-          {showDropdown && (
-            <div className="dropdown-menu">
-              <div className="dropdown-item" onClick={onAddManual}>
-                <span className="codicon codicon-json"></span>
-                {t('mcp.manualConfig')}
-              </div>
-              <div className="dropdown-item" onClick={onAddFromMarket}>
-                <span className="codicon codicon-extensions"></span>
-                {t('mcp.addFromMarket')}
-              </div>
-              <div className="dropdown-item" onClick={onImportFromCopilot}>
-                <span className="codicon codicon-github"></span>
-                {t('mcp.import.menuLabel')}
-              </div>
-            </div>
-          )}
-        </div>
-      </div>
-    </div>
-  );
+      }>
+      <ActionMenu add disabled={!canAdd} label={t('mcp.add')} actions={[
+        { label: t('mcp.manualConfig'), icon: <Code size={15} trigger="none" />, run: onAddManual },
+        { label: t('mcp.addFromMarket'), icon: <Package size={15} trigger="none" />, run: onAddFromMarket },
+        { label: t('mcp.import.menuLabel'), icon: <Import size={15} trigger="none" />, run: onImportFromCopilot },
+      ]} />
+    </ListHeader>
+    <ListTabs<McpProvider> label={t('settings.hooks.provider')} value={provider} onChange={onProviderChange}
+      options={[
+        { value: 'codex', label: 'Codex', count: counts.codex },
+        { value: 'claude', label: 'Claude Code', count: counts.claude },
+      ]} />
+  </>;
 }

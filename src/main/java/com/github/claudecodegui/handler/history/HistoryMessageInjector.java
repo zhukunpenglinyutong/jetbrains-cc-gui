@@ -10,6 +10,7 @@ import com.github.claudecodegui.provider.codex.CodexNativeHistoryReader;
 import com.github.claudecodegui.provider.codex.CodexSDKBridge;
 import com.github.claudecodegui.session.ClaudeSession;
 import com.github.claudecodegui.session.HistoryPrompt;
+import com.github.claudecodegui.session.MessageParser;
 import com.github.claudecodegui.session.SessionExecutionState;
 import com.github.claudecodegui.session.SessionState;
 import com.github.claudecodegui.util.JsUtils;
@@ -24,8 +25,6 @@ import com.intellij.openapi.diagnostic.Logger;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.time.Instant;
-import java.time.format.DateTimeParseException;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Base64;
@@ -56,6 +55,8 @@ public class HistoryMessageInjector {
 
     private final HandlerContext context;
     private final AtomicLong sessionLoadGeneration = new AtomicLong();
+    // Guarded by sessionLoadGeneration. Pagination does not replace the current conversation.
+    private long codexTransitionGeneration;
     private final CodexHistoryPageIndex codexPageIndex = new CodexHistoryPageIndex();
     private final HistoryTurnDirectory directory;
     private volatile CodexNativeHistoryReader nativeHistoryReader;
@@ -78,6 +79,7 @@ public class HistoryMessageInjector {
     long invalidateCodexHistory() {
         long generation;
         synchronized (sessionLoadGeneration) {
+            finishCodexTransition();
             clearNativeCursor();
             generation = sessionLoadGeneration.incrementAndGet();
         }
@@ -92,7 +94,15 @@ public class HistoryMessageInjector {
     /** Fence in-flight loads without discarding the reader the current session still pages with. */
     void fencePendingCodexLoads() {
         synchronized (sessionLoadGeneration) {
+            finishCodexTransition();
             sessionLoadGeneration.incrementAndGet();
+        }
+    }
+
+    private void finishCodexTransition() {
+        if (codexTransitionGeneration != 0) {
+            context.finishSessionTransition(codexTransitionGeneration);
+            codexTransitionGeneration = 0;
         }
     }
 
@@ -243,14 +253,14 @@ public class HistoryMessageInjector {
         String transitionToken = requestedTransitionToken == null || requestedTransitionToken.isBlank()
                 ? "backend:" + UUID.randomUUID() : requestedTransitionToken;
         ClaudeSession activeSession = this.context.getSession();
-        context.callJavaScript("sessionTransitionStarted", context.escapeJs(sessionId), "", context.escapeJs(transitionToken));
-        CompletableFuture.runAsync(() -> {
+        submitCodexTransition(generation, sessionId, transitionToken, () -> {
             LOG.info("[HistoryHandler] ========== 开始加载 Codex 会话 ==========");
             LOG.info("[HistoryHandler] SessionId: " + sessionId);
 
             try {
                 if (!quiesceForCodexHistory(generation, activeSession, sessionId)
                         .get(30, java.util.concurrent.TimeUnit.SECONDS)) {
+                    publishIfCurrent(generation, this::finishCodexTransition);
                     return;
                 }
                 CodexHistoryReader codexReader = new CodexHistoryReader();
@@ -281,12 +291,14 @@ public class HistoryMessageInjector {
                     beginCodexPage(transfer);
                     sendCodexPage(transfer, page);
 
+                    finishCodexTransition();
                     notifyHistoryLoadComplete(generation, transitionToken);
                 });
 
                 LOG.info("[HistoryHandler] ========== Codex 会话加载完成 ==========");
 
-            } catch (Exception e) {
+            } catch (Exception | LinkageError e) {
+                publishIfCurrent(generation, this::finishCodexTransition);
                 if (generation != sessionLoadGeneration.get()) {
                     LOG.info("[HistoryHandler] Ignoring stale Codex session load failure: " + sessionId);
                     return;
@@ -299,7 +311,23 @@ public class HistoryMessageInjector {
                             context.escapeJs(transitionToken));
                 }));
             }
-        }, CodexSDKBridge.codexControlExecutor());
+        });
+    }
+
+    private void submitCodexTransition(long generation, String sessionId, String transitionToken, Runnable load) {
+        synchronized (sessionLoadGeneration) {
+            if (generation != sessionLoadGeneration.get()) {
+                return;
+            }
+            codexTransitionGeneration = context.beginSessionTransition();
+            try {
+                context.callJavaScript("sessionTransitionStarted", context.escapeJs(sessionId), "", context.escapeJs(transitionToken));
+                CompletableFuture.runAsync(load, CodexSDKBridge.codexControlExecutor());
+            } catch (RuntimeException | LinkageError error) {
+                finishCodexTransition();
+                throw error;
+            }
+        }
     }
 
     /** A queued load must never stop the session installed by a newer selection. */
@@ -692,13 +720,15 @@ public class HistoryMessageInjector {
         }
 
         CodexTurnPageCollector turnCollector = new CodexTurnPageCollector(beforeTurn, pageSize);
-        CodexFrontendMessageAccumulator accumulator = new CodexFrontendMessageAccumulator(turnCollector::accept);
         CodexHistoryPage page = new CodexHistoryPage();
-        page.rawRecordCount = reader.forEachSessionMessage(sessionId, rawMessage -> {
-            extractSessionMeta(rawMessage, page);
-            accumulator.accept(rawMessage);
-        });
-        accumulator.finish();
+        try (var accumulator = new CodexFrontendMessageAccumulator(turnCollector::accept,
+                message -> { }, sessionId)) {
+            page.rawRecordCount = reader.forEachSessionMessage(sessionId, rawMessage -> {
+                extractSessionMeta(rawMessage, page);
+                accumulator.accept(rawMessage);
+            });
+            accumulator.finish();
+        }
         turnCollector.finish(page);
 
         LOG.info("[HistoryHandler] Scanned Codex history records=" + page.rawRecordCount
@@ -713,15 +743,17 @@ public class HistoryMessageInjector {
                                                    Integer beforeTurn,
                                                    int pageSize) {
         CodexTurnPageCollector turnCollector = new CodexTurnPageCollector(beforeTurn, pageSize);
-        CodexFrontendMessageAccumulator accumulator = new CodexFrontendMessageAccumulator(turnCollector::accept);
         CodexHistoryPage page = new CodexHistoryPage();
-        page.rawRecordCount = messages.size();
-        for (JsonElement element : messages) {
-            JsonObject rawMessage = element.getAsJsonObject();
-            extractSessionMeta(rawMessage, page);
-            accumulator.accept(rawMessage);
+        try (var accumulator = new CodexFrontendMessageAccumulator(turnCollector::accept,
+                message -> { })) {
+            page.rawRecordCount = messages.size();
+            for (JsonElement element : messages) {
+                JsonObject rawMessage = element.getAsJsonObject();
+                extractSessionMeta(rawMessage, page);
+                accumulator.accept(rawMessage);
+            }
+            accumulator.finish();
         }
-        accumulator.finish();
         turnCollector.finish(page);
         return page;
     }
@@ -730,16 +762,18 @@ public class HistoryMessageInjector {
                                                         Integer beforeTurn, int pageSize,
                                                         BooleanSupplier active) throws IOException {
         CodexTurnPageCollector collector = new CodexTurnPageCollector(beforeTurn, pageSize);
-        CodexFrontendMessageAccumulator accumulator = new CodexFrontendMessageAccumulator(collector::accept);
         CodexHistoryPage page = new CodexHistoryPage();
-        Path file = reader.resolveSessionFile(sessionId);
-        long size = Files.size(file);
-        page.rawRecordCount = reader.forEachSessionMessage(sessionId, file, 0, size, active, raw -> {
-            extractSessionMeta(raw, page);
-            accumulator.accept(raw);
-        });
-        page.sourceBytesRead = size;
-        accumulator.finish();
+        try (var accumulator = new CodexFrontendMessageAccumulator(collector::accept,
+                message -> { }, sessionId)) {
+            Path file = reader.resolveSessionFile(sessionId);
+            long size = Files.size(file);
+            page.rawRecordCount = reader.forEachSessionMessage(sessionId, file, 0, size, active, raw -> {
+                extractSessionMeta(raw, page);
+                accumulator.accept(raw);
+            });
+            page.sourceBytesRead = size;
+            accumulator.finish();
+        }
         collector.finish(page);
         return page;
     }
@@ -900,14 +934,24 @@ public class HistoryMessageInjector {
      * 只统一前端注入协议，不改变 Codex 历史文件格式与标题数据来源。
      */
     public static List<JsonObject> convertCodexMessagesToFrontendBatch(JsonArray messages) {
+        return convertCodexMessagesToFrontendBatch(messages, null);
+    }
+
+    /**
+     * Same replay with a preloaded steer attempt ledger. A persisted user row whose client id is a
+     * recorded attempt keeps its steer provenance; every other row stays an ordinary prompt.
+     */
+    static List<JsonObject> convertCodexMessagesToFrontendBatch(JsonArray messages, Path steerLedgerRoot) {
         List<JsonObject> frontendMessages = new ArrayList<>();
-        CodexFrontendMessageAccumulator accumulator = new CodexFrontendMessageAccumulator(frontendMessages::add);
-        for (JsonElement element : messages) {
-            if (element.isJsonObject()) {
-                accumulator.accept(element.getAsJsonObject());
+        try (var accumulator = new CodexFrontendMessageAccumulator(
+                frontendMessages::add, message -> { }, steerLedgerRoot)) {
+            for (JsonElement element : messages) {
+                if (element.isJsonObject()) {
+                    accumulator.accept(element.getAsJsonObject());
+                }
             }
+            accumulator.finish();
         }
-        accumulator.finish();
         return frontendMessages;
     }
 
@@ -977,12 +1021,15 @@ public class HistoryMessageInjector {
         return message.getAsJsonObject("payload");
     }
 
-    static final class CodexFrontendMessageAccumulator {
+    static final class CodexFrontendMessageAccumulator implements AutoCloseable {
         private static final long MAX_REPLAY_BYTES = 8L * 1024 * 1024;
+        // How many visible user rows stay available for a steer item to be bound to.
+        private static final int VISIBLE_USER_ROW_WINDOW = 64;
         private final Consumer<JsonObject> consumer;
         private final Consumer<JsonObject> usageUpdated;
         private JsonObject pending;
         private JsonObject latestAssistant;
+        private long latestAssistantBytes;
         private final Map<String, List<CodexExecHistoryReplay.Command>> shellCalls = new HashMap<>();
         private final Set<String> planCalls = new HashSet<>();
         private final Map<String, List<String>> patchCalls = new HashMap<>();
@@ -999,6 +1046,51 @@ public class HistoryMessageInjector {
         private final Set<String> recordedMcpCalls = new HashSet<>();
         private final Map<String, CodexKnownExecReplay.Process> processCalls = new java.util.LinkedHashMap<>();
         private final CodexRecordedImageGeneration.Lifecycle generatedImages = new CodexRecordedImageGeneration.Lifecycle();
+        // Lazily read steer attempt ids for this thread; null until a user row with a client id arrives.
+        private Set<String> steerIds;
+        private long steerIdBytes;
+        // Only the paged index survives an append. Remember the classifications it actually consulted.
+        private Map<String, Boolean> indexedSteers;
+        private long indexedSteerBytes;
+        // The .codemoss root the steer ledger is read from; null means the real home.
+        private Path steerLedgerRoot;
+        // The thread the caller loads; a page read by byte range may not carry session_meta,
+        // and the steer ledger is keyed by the thread id.
+        private String threadIdHint;
+        // Only the pending row can still change before the directory and spool consume it.
+        // Retain compact, bounded keys to rule out ambiguous text-only matches.
+        private record VisibleUser(String text, String turnId, String steerId, long bytes) { }
+        private final Deque<VisibleUser> visibleUsers = new ArrayDeque<>();
+        private long visibleUserBytes;
+        private long pendingUserBytes;
+        private CodexPendingRow overflow;
+
+        @Override
+        public void close() {
+            clearOverflow();
+        }
+
+        private void clearOverflow() {
+            if (overflow != null) {
+                overflow.close();
+                overflow = null;
+            }
+        }
+
+        private void restorePending() {
+            if (overflow != null) {
+                pending = overflow.read();
+                clearOverflow();
+            }
+        }
+
+        private JsonObject takePending() {
+            restorePending();
+            JsonObject message = pending;
+            pending = null;
+            pendingUserBytes = 0;
+            return message;
+        }
 
         private CodexFrontendMessageAccumulator(Consumer<JsonObject> consumer) {
             this(consumer, message -> { });
@@ -1009,14 +1101,38 @@ public class HistoryMessageInjector {
             this.usageUpdated = usageUpdated;
         }
 
+        /** The thread the caller loads, used when a page carries no session_meta record. */
+        CodexFrontendMessageAccumulator(Consumer<JsonObject> consumer, Consumer<JsonObject> usageUpdated, String threadIdHint) {
+            this(consumer, usageUpdated);
+            this.threadIdHint = threadIdHint;
+        }
+
+        /**
+         * Test-only entry point that reads the steer ledger from a given root, so a replay can
+         * be judged without touching the developer's real home.
+         */
+        CodexFrontendMessageAccumulator(Consumer<JsonObject> consumer, Consumer<JsonObject> usageUpdated, Path steerLedgerRoot) {
+            this(consumer, usageUpdated);
+            this.steerLedgerRoot = steerLedgerRoot;
+            this.threadIdHint = "root-thread";
+        }
+
         void accept(JsonObject rawMessage) {
             this.recordNumber++;
             if ("session_meta".equals(getStringProperty(rawMessage, "type"))
                     && rawMessage.has("payload") && rawMessage.get("payload").isJsonObject()) {
-                this.rootThreadId = getStringProperty(rawMessage.getAsJsonObject("payload"), "id");
+                String thread = getStringProperty(rawMessage.getAsJsonObject("payload"), "id");
+                if (!java.util.Objects.equals(thread, this.rootThreadId)) {
+                    this.steerIds = null;
+                    this.steerIdBytes = 0;
+                    this.visibleUsers.clear();
+                    this.visibleUserBytes = 0;
+                }
+                this.rootThreadId = thread;
             }
             JsonObject payload = getResponseItemPayload(rawMessage);
             String recordType = getStringProperty(rawMessage, "type");
+            rememberUserClientId(rawMessage);
             JsonObject lifecycle = rawMessage.has("payload") && rawMessage.get("payload").isJsonObject()
                     ? rawMessage.getAsJsonObject("payload") : null;
             if ("turn_context".equals(recordType)
@@ -1029,7 +1145,7 @@ public class HistoryMessageInjector {
                 if (this.execContinuation.accept(rawMessage, this.recordNumber, this.nativeTurnId)) {
                     if (!this.execContinuation.awaiting()) {
                         this.flushKnownExec(this.execContinuation.mergedOutput());
-                    } else if (this.retainedBytes() > MAX_REPLAY_BYTES) {
+                    } else if (replayBytesAfterTrimming() > MAX_REPLAY_BYTES) {
                         this.flushKnownExec(null, true);
                     }
                     return;
@@ -1038,7 +1154,7 @@ public class HistoryMessageInjector {
                     if (this.knownExec.nativeRecords().contains(rawMessage)) {
                         this.execContinuation.remember(rawMessage);
                     }
-                    if (this.retainedBytes() > MAX_REPLAY_BYTES) {
+                    if (replayBytesAfterTrimming() > MAX_REPLAY_BYTES) {
                         this.flushKnownExec(null, true);
                     }
                     return;
@@ -1052,7 +1168,7 @@ public class HistoryMessageInjector {
                 if (this.execContinuation.awaiting() && ("reasoning".equals(payloadType) || "message".equals(payloadType))
                         && getCodexUserRecordKind(rawMessage) == null) {
                     this.execContinuation.defer(rawMessage, this.recordNumber, this.nativeTurnId);
-                    if (this.retainedBytes() > MAX_REPLAY_BYTES) {
+                    if (replayBytesAfterTrimming() > MAX_REPLAY_BYTES) {
                         this.flushKnownExec(null, true);
                     }
                     return;
@@ -1070,7 +1186,7 @@ public class HistoryMessageInjector {
                         boolean usage = "event_msg".equals(recordType) && "token_count".equals(getStringProperty(lifecycle, "type"));
                         boolean taskStarted = "event_msg".equals(recordType) && "task_started".equals(getStringProperty(lifecycle, "type"));
                         this.execContinuation.defer(rawMessage, this.recordNumber, this.nativeTurnId, !usage && !taskStarted);
-                        if (this.retainedBytes() > MAX_REPLAY_BYTES) {
+                        if (replayBytesAfterTrimming() > MAX_REPLAY_BYTES) {
                             this.flushKnownExec(null, true);
                         }
                     }
@@ -1079,7 +1195,7 @@ public class HistoryMessageInjector {
             }
             if ("custom_tool_call".equals(payloadType) || "function_call".equals(payloadType)) {
                 CodexKnownExecReplay candidate = CodexKnownExecReplay.begin(rawMessage, this.rootThreadId, this.nativeTurnId);
-                if (candidate != null && this.retainedBytes() + candidate.retainedBytes() <= MAX_REPLAY_BYTES) {
+                if (candidate != null && replayBytesAfterTrimming() + candidate.retainedBytes() <= MAX_REPLAY_BYTES) {
                     this.emitPending();
                     this.recordedPatchCallId = null;
                     this.recordedPatchItemIds.clear();
@@ -1104,8 +1220,7 @@ public class HistoryMessageInjector {
                 return;
             }
             // Passthrough records now live in the continuation; keep any pre-existing pending preview after its wrapper.
-            JsonObject stashed = this.pending;
-            this.pending = null;
+            JsonObject stashed = takePending();
             boolean projected = false;
             try {
                 List<JsonObject> messages = preservesWrapper || continuation.preservesWrapper() || continuation.awaiting()
@@ -1197,6 +1312,184 @@ public class HistoryMessageInjector {
                 message.getAsJsonObject("raw").addProperty("uuid", "codex-legacy:" + callId + (result ? ":result" : ""));
                 this.acceptConverted(message, record);
             }
+        }
+
+        void beginIndex(String sessionId) {
+            threadIdHint = sessionId;
+            indexedSteers = new HashMap<>();
+        }
+
+        boolean reconcileLedger(String threadId) {
+            if (!java.util.Objects.equals(threadId, rootThreadId != null ? rootThreadId : threadIdHint)) {
+                return false;
+            }
+            Set<String> updated = CodexSteerLedger.readSteerIds(threadId);
+            for (var entry : indexedSteers.entrySet()) {
+                if (updated.contains(entry.getKey()) != entry.getValue()) {
+                    return false;
+                }
+            }
+            cacheSteerIds(updated);
+            return true;
+        }
+
+        private void cacheSteerIds(Set<String> ids) {
+            steerIds = ids;
+            steerIdBytes = 0;
+            for (String id : ids) {
+                steerIdBytes += 96L + 2L * id.length();
+            }
+        }
+
+        private static String clientId(JsonObject item) {
+            for (String field : List.of("client_id", "clientId", "client_message_id", "clientMessageId")) {
+                String id = getStringProperty(item, field);
+                if (id != null && !id.isBlank()) {
+                    return id;
+                }
+            }
+            return null;
+        }
+
+        private void stampSteer(JsonObject raw, String clientId) {
+            if (clientId == null || clientId.isBlank()) {
+                return;
+            }
+            String thread = getStringProperty(raw, "codexThreadId");
+            String expected = rootThreadId != null ? rootThreadId : threadIdHint;
+            if (thread != null && !thread.equals(expected)) {
+                return;
+            }
+            String previous = getStringProperty(raw, "clientMessageId");
+            if (previous != null && !previous.equals(clientId)) {
+                return;
+            }
+            Set<String> recorded = recordedSteerIds();
+            boolean steered = recorded != null && recorded.contains(clientId);
+            if (indexedSteers != null && indexedSteers.putIfAbsent(clientId, steered) == null) {
+                indexedSteerBytes += 96L + 2L * clientId.length();
+            }
+            if (steered) {
+                raw.addProperty("steered", true);
+                raw.addProperty("steerId", clientId);
+                raw.addProperty("clientMessageId", clientId);
+            }
+        }
+
+        private void rememberUserClientId(JsonObject record) {
+            if ((overflow == null && (pending == null || !isUserMessage(pending)))
+                    || !"event_msg".equals(getStringProperty(record, "type"))
+                    || !record.has("payload") || !record.get("payload").isJsonObject()) {
+                return;
+            }
+            JsonObject event = record.getAsJsonObject("payload");
+            if (!"item_completed".equals(getStringProperty(event, "type"))
+                    || !event.has("item") || !event.get("item").isJsonObject()) {
+                return;
+            }
+            JsonObject item = event.getAsJsonObject("item");
+            if (!"UserMessage".equals(getStringProperty(item, "type"))) {
+                return;
+            }
+            String id = clientId(item);
+            if (id == null) {
+                return;
+            }
+            JsonObject candidate = overflow == null ? pending : overflow.read();
+            JsonObject raw = candidate.getAsJsonObject("raw");
+            if (raw == null || raw.has("steered")) {
+                return;
+            }
+            String thread = getStringProperty(event, "thread_id");
+            String turn = getStringProperty(event, "turn_id");
+            String expectedTurn = getStringProperty(raw, "codexTurnId");
+            if (thread != null && !thread.equals(rootThreadId != null ? rootThreadId : threadIdHint)) {
+                return;
+            }
+            if (turn != null && !turn.equals(expectedTurn)) {
+                return;
+            }
+            String text = persistedUserItemText(item);
+            if (!id.equals(getStringProperty(raw, "clientMessageId"))) {
+                String visibleText = getStringProperty(candidate, "content");
+                if (text == null) {
+                    if (!hasImageInput(item) || !hasImageInput(raw) || (visibleText != null && !visibleText.isEmpty())) {
+                        return;
+                    }
+                    text = "";
+                } else if (!text.equals(visibleText)) {
+                    return;
+                }
+                for (VisibleUser prior : visibleUsers) {
+                    if (expectedTurn != null && !expectedTurn.equals(prior.turnId())) {
+                        continue;
+                    }
+                    // A row already paired with a different completed steer cannot own this ID.
+                    if (text.equals(prior.text()) && (prior.steerId() == null || id.equals(prior.steerId()))) {
+                        return;
+                    }
+                }
+            }
+            stampSteer(raw, id);
+            pending = candidate;
+            chargePendingUser();
+        }
+
+        private static boolean hasImageInput(JsonObject item) {
+            if (item == null || !item.has("content") || !item.get("content").isJsonArray()) {
+                return false;
+            }
+            for (JsonElement block : item.getAsJsonArray("content")) {
+                if (!block.isJsonObject()) {
+                    continue;
+                }
+                String type = getStringProperty(block.getAsJsonObject(), "type");
+                if ("image".equals(type) || "localImage".equals(type) || "local_image".equals(type)
+                        || "input_image".equals(type)) {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        private static String persistedUserItemText(JsonObject item) {
+            if (item == null || !item.has("content") || !item.get("content").isJsonArray()) {
+                return null;
+            }
+            StringBuilder text = new StringBuilder();
+            for (JsonElement block : item.getAsJsonArray("content")) {
+                if (!block.isJsonObject()) {
+                    continue;
+                }
+                String blockText = getStringProperty(block.getAsJsonObject(), "text");
+                if (blockText == null) {
+                    continue;
+                }
+                if (text.length() > 0) {
+                    text.append('\n');
+                }
+                text.append(blockText);
+            }
+            return text.length() == 0 ? null : text.toString();
+        }
+
+        /**
+         * The steer attempt ids recorded for this thread, or null while the thread is still
+         * unknown.
+         *
+         * <p>A page read by byte range can start after the session_meta record, so the thread
+         * id may still be missing. Nothing is cached in that case: the ids are read again once
+         * the thread is known, instead of remembering an empty set for the whole page.
+         */
+        private Set<String> recordedSteerIds() {
+            String threadId = this.rootThreadId != null ? this.rootThreadId : this.threadIdHint;
+            if (threadId == null) {
+                return null;
+            }
+            if (this.steerIds == null) {
+                cacheSteerIds(CodexSteerLedger.readSteerIds(threadId, steerLedgerRoot));
+            }
+            return this.steerIds;
         }
 
         private void acceptLegacy(JsonObject rawMessage) {
@@ -1408,15 +1701,34 @@ public class HistoryMessageInjector {
             }
             if (recordKind != null && isUserMessage(incoming)) {
                 incoming.addProperty(CODEX_RECORD_KIND, recordKind);
+                String client = clientId(rawMessage.getAsJsonObject("payload"));
+                if (client != null && !client.isBlank() && raw != null) {
+                    raw.addProperty("clientMessageId", client);
+                    stampSteer(raw, client);
+                }
             }
+            restorePending();
             if (pending != null && isDuplicateAdjacentCodexUserMessage(pending, incoming)) {
-                pending = preferRicherUserMessage(pending, incoming);
+                JsonObject richer = preferRicherUserMessage(pending, incoming);
+                JsonObject other = richer == pending ? incoming : pending;
+                JsonObject source = other.getAsJsonObject("raw");
+                JsonObject target = richer.getAsJsonObject("raw");
+                for (String field : List.of("clientMessageId", "steered", "steerId")) {
+                    if (source.has(field)) {
+                        target.add(field, source.get(field));
+                    }
+                }
+                pending = richer;
                 pending.addProperty(CODEX_RECORD_KIND, DUAL_USER_RECORD);
+                chargePendingUser();
                 return;
             }
 
             emitPending();
             pending = incoming;
+            if (isUserMessage(incoming)) {
+                chargePendingUser();
+            }
             rememberLatestAssistant(incoming);
         }
 
@@ -1458,6 +1770,9 @@ public class HistoryMessageInjector {
             }
             emitPending();
             pending = incoming;
+            if (isUserMessage(incoming)) {
+                chargePendingUser();
+            }
             rememberLatestAssistant(incoming);
         }
 
@@ -1481,7 +1796,8 @@ public class HistoryMessageInjector {
                     ? payload.getAsJsonObject("internal_chat_message_metadata_passthrough") : null;
             String turnId = getStringProperty(payload, "turn_id");
             if (turnId == null) {
-                turnId = this.nativeTurnId != null ? this.nativeTurnId : getStringProperty(metadata, "turn_id");
+                String recordedTurn = getStringProperty(metadata, "turn_id");
+                turnId = recordedTurn != null ? recordedTurn : this.nativeTurnId;
             }
             String threadId = getStringProperty(payload, "thread_id");
             if (threadId == null) {
@@ -1500,6 +1816,7 @@ public class HistoryMessageInjector {
         private void rememberLatestAssistant(JsonObject incoming) {
             if ("assistant".equals(getStringProperty(incoming, "type"))) {
                 latestAssistant = incoming;
+                latestAssistantBytes = 0;
             }
         }
 
@@ -1515,14 +1832,15 @@ public class HistoryMessageInjector {
                 latestAssistant.add("raw", raw);
             }
             raw.add("usage", usage.deepCopy());
+            latestAssistantBytes = 0;
             usageUpdated.accept(latestAssistant);
         }
 
         JsonObject pendingMessage() {
-            if (pending == null) {
+            if (pending == null && overflow == null) {
                 return null;
             }
-            JsonObject message = pending.deepCopy();
+            JsonObject message = overflow == null ? pending.deepCopy() : overflow.read();
             message.remove(CODEX_RECORD_KIND);
             return message;
         }
@@ -1543,23 +1861,68 @@ public class HistoryMessageInjector {
                 preview.processCalls.putAll(this.processCalls);
                 preview.questionCalls.addAll(this.questionCalls);
                 preview.generatedImages.copyFrom(this.generatedImages);
+                preview.steerIds = this.steerIds;
+                preview.steerLedgerRoot = this.steerLedgerRoot;
+                preview.threadIdHint = this.threadIdHint;
+                preview.visibleUsers.addAll(this.visibleUsers);
+                preview.visibleUserBytes = this.visibleUserBytes;
                 preview.knownExec = this.knownExec;
                 preview.execContinuation = this.execContinuation;
                 preview.pending = this.pendingMessage();
-                preview.finish();
+                preview.pendingUserBytes = this.pendingUserBytes;
+                try (preview) {
+                    preview.finish();
+                }
                 return messages;
             }
             JsonObject message = this.pendingMessage();
             return message == null ? List.of() : List.of(message);
         }
 
-        long retainedBytes() {
-            long size = this.retainedReplayBytes() + this.generatedImages.retainedBytes()
-                    + (pending == null ? 0 : pending.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8).length);
-            if (latestAssistant != null && latestAssistant != pending) {
-                size += latestAssistant.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8).length;
+        private static long encodedSize(JsonObject row) {
+            return CodexReplaySize.json(row);
+        }
+
+        private void chargePendingUser() {
+            pendingUserBytes = encodedSize(pending);
+            if (replayBytesAfterTrimming() > MAX_REPLAY_BYTES) {
+                if (overflow == null) {
+                    overflow = new CodexPendingRow();
+                }
+                overflow.store(pending);
+                pending = null;
+            } else {
+                clearOverflow();
+            }
+        }
+
+        private long replayBytesAfterTrimming() {
+            long base = retainedOutsideWindow();
+            long available = MAX_REPLAY_BYTES - base;
+            while (!visibleUsers.isEmpty() && (visibleUsers.size() > VISIBLE_USER_ROW_WINDOW
+                    || visibleUserBytes > available)) {
+                visibleUserBytes -= visibleUsers.removeFirst().bytes();
+            }
+            return base + visibleUserBytes;
+        }
+
+        private long retainedOutsideWindow() {
+            long size = retainedReplayBytes() + generatedImages.retainedBytes();
+            if (pending != null && pending != latestAssistant) {
+                size += pendingUserBytes > 0 ? pendingUserBytes : encodedSize(pending);
+            }
+            if (latestAssistant != null) {
+                if (latestAssistantBytes == 0) {
+                    latestAssistantBytes = encodedSize(latestAssistant);
+                }
+                size += latestAssistantBytes;
             }
             return size;
+        }
+
+        // Index bookkeeping must not change how a tool call is replayed compared with an uncached scan.
+        long retainedBytes() {
+            return replayBytesAfterTrimming() + steerIdBytes + indexedSteerBytes;
         }
 
         private long retainedReplayBytes() {
@@ -1573,9 +1936,10 @@ public class HistoryMessageInjector {
                 bytes += this.execContinuation.retainedBytes();
             }
             for (var process : this.processCalls.entrySet()) {
-                bytes += 3L * (process.getKey().length() + process.getValue().toolId().length()
-                        + process.getValue().metadata().toString().length()
-                        + (process.getValue().command() == null ? 0 : process.getValue().command().length()));
+                var value = process.getValue();
+                bytes += CodexReplaySize.json(value.metadata())
+                        + 3L * (process.getKey().length() + value.toolId().length()
+                        + (value.command() == null ? 0 : value.command().length()));
             }
             for (String callId : this.shellCalls.keySet()) {
                 bytes += 3L * callId.length();
@@ -1609,8 +1973,7 @@ public class HistoryMessageInjector {
                 this.execContinuation = null;
                 // A record stashed while the wrapper was open follows the wrapper's own
                 // cards, matching its position in the transcript and the paged index.
-                JsonObject stashed = this.pending;
-                this.pending = null;
+                JsonObject stashed = takePending();
                 pendingKnown.forEach(this::acceptConverted);
                 this.acceptConverted(stashed);
             }
@@ -1618,12 +1981,32 @@ public class HistoryMessageInjector {
         }
 
         private void emitPending() {
+            restorePending();
             if (pending == null) {
                 return;
             }
             pending.remove(CODEX_RECORD_KIND);
+            boolean rememberUser = pendingUserBytes > 0;
+            if (rememberUser) {
+                String text = getStringProperty(pending, "content");
+                JsonObject raw = pending.getAsJsonObject("raw");
+                if (text == null && raw != null && hasImageInput(raw)) {
+                    text = "";
+                }
+                if (text != null && pendingUserBytes <= MAX_REPLAY_BYTES) {
+                    String turn = getStringProperty(raw, "codexTurnId");
+                    String steerId = getStringProperty(raw, "steerId");
+                    long bytes = CodexReplaySize.utf8(text) + CodexReplaySize.utf8(turn) + CodexReplaySize.utf8(steerId);
+                    visibleUsers.addLast(new VisibleUser(text, turn, steerId, bytes));
+                    visibleUserBytes += bytes;
+                }
+            }
             consumer.accept(pending);
             pending = null;
+            pendingUserBytes = 0;
+            if (rememberUser && !visibleUsers.isEmpty()) {
+                replayBytesAfterTrimming();
+            }
         }
     }
 
@@ -1650,6 +2033,13 @@ public class HistoryMessageInjector {
             return false;
         }
 
+        for (String key : List.of("clientMessageId", "codexThreadId", "codexTurnId")) {
+            String a = getStringProperty(previous.getAsJsonObject("raw"), key);
+            String b = getStringProperty(incoming.getAsJsonObject("raw"), key);
+            if (a != null && b != null && !a.equals(b)) {
+                return false;
+            }
+        }
         String previousRecordKind = getStringProperty(previous, CODEX_RECORD_KIND);
         String incomingRecordKind = getStringProperty(incoming, CODEX_RECORD_KIND);
         boolean dualRecordedPair = (EVENT_USER_RECORD.equals(previousRecordKind)
@@ -1662,8 +2052,15 @@ public class HistoryMessageInjector {
 
         String previousContent = getStringProperty(previous, "content");
         String incomingContent = getStringProperty(incoming, "content");
-        return previousContent != null
-            && normalizeDuplicateUserContent(previousContent).equals(normalizeDuplicateUserContent(incomingContent));
+        // A response_item may omit empty text while its paired user_message contains "".
+        if (previousContent == null || incomingContent == null) {
+            if (!CodexFrontendMessageAccumulator.hasImageInput(previous.getAsJsonObject("raw"))
+                    || !CodexFrontendMessageAccumulator.hasImageInput(incoming.getAsJsonObject("raw"))) {
+                return false;
+            }
+        }
+        return java.util.Objects.equals(previousContent, incomingContent)
+                || normalizeDuplicateUserContent(previousContent).equals(normalizeDuplicateUserContent(incomingContent));
     }
 
     private static JsonObject preferRicherUserMessage(JsonObject previous, JsonObject incoming) {
@@ -1673,6 +2070,9 @@ public class HistoryMessageInjector {
     private static String normalizeDuplicateUserContent(String content) {
         if (content == null) {
             return "";
+        }
+        if (!content.contains("<image") && !content.contains("</image>")) {
+            return content.trim();
         }
         return content
             .replaceAll("(?m)^<image[^\\r\\n]*>\\R?", "")
@@ -1730,11 +2130,19 @@ public class HistoryMessageInjector {
         if (!isUserMessage(message)) {
             return false;
         }
-        if (!message.has("raw") || !message.get("raw").isJsonObject()) {
+        JsonObject flags = message.has("raw") && message.get("raw").isJsonObject() ? message.getAsJsonObject("raw") : null;
+        boolean deferred = "true".equals(getStringProperty(message, "steerDeferred"))
+                || "true".equals(getStringProperty(flags, "steerDeferred")) || "false".equals(getStringProperty(flags, "steered"));
+        if (!deferred && ("true".equals(getStringProperty(flags, "steered"))
+                || "true".equals(getStringProperty(message, "steered")) || getStringProperty(flags, "steerId") != null
+                || getStringProperty(message, "steerId") != null)) {
+            return false;
+        }
+        if (flags == null) {
             return !"[tool_result]".equals(getStringProperty(message, "content"));
         }
 
-        JsonObject raw = message.getAsJsonObject("raw");
+        JsonObject raw = flags;
         if (raw.has("message") && raw.get("message").isJsonObject()) {
             raw = raw.getAsJsonObject("message");
         }
@@ -1787,37 +2195,8 @@ public class HistoryMessageInjector {
         ClaudeSession.Message restored = raw != null
             ? new ClaudeSession.Message(messageType, content, raw.deepCopy())
             : new ClaudeSession.Message(messageType, content);
-        Long sourceTimestamp = parseFrontendTimestamp(frontendMsg);
-        if (sourceTimestamp != null) {
-            restored.timestamp = sourceTimestamp;
-        }
+        MessageParser.restoreFrontendTimestamp(restored, frontendMsg);
         return restored;
-    }
-
-    private static Long parseFrontendTimestamp(JsonObject frontendMsg) {
-        if (!frontendMsg.has("timestamp") || frontendMsg.get("timestamp").isJsonNull()) {
-            return null;
-        }
-        JsonElement timestamp = frontendMsg.get("timestamp");
-        if (!timestamp.isJsonPrimitive()) {
-            return null;
-        }
-        try {
-            if (timestamp.getAsJsonPrimitive().isNumber()) {
-                return timestamp.getAsLong();
-            }
-            String value = timestamp.getAsString();
-            if (value == null || value.isBlank()) {
-                return null;
-            }
-            try {
-                return Long.parseLong(value);
-            } catch (NumberFormatException ignored) {
-                return Instant.parse(value).toEpochMilli();
-            }
-        } catch (NumberFormatException | DateTimeParseException ignored) {
-            return null;
-        }
     }
 
     /**

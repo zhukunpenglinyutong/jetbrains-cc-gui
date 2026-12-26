@@ -1,6 +1,9 @@
 import { useTranslation } from 'react-i18next';
+import Folder from 'kubai-icons-react/line/icons/folder';
+import FolderGit from 'kubai-icons-react/line/icons/folder-git';
 import type { SkillFilter, SkillEnabledFilter, SkillScope } from '../../types/skill';
-import { SkillFilterTabs, SkillSearchBox, SkillImportDropdown } from './SkillToolbarControls';
+import { ActionMenu, ListHeader, ListSearch, ListTabs } from '../settings/shared/GroupedList';
+import styles from '../settings/shared/grouped-list.module.less';
 
 interface SkillToolbarProps {
   isCodex: boolean;
@@ -13,99 +16,43 @@ interface SkillToolbarProps {
   disabledCount: number;
   searchQuery: string;
   loading: boolean;
-  showDropdown: boolean;
-  dropdownRef: React.RefObject<HTMLDivElement | null>;
-  primaryScope: SkillScope;
-  secondaryScope: SkillScope;
   onFilterChange: (filter: SkillFilter) => void;
   onEnabledFilterChange: (filter: SkillEnabledFilter) => void;
   onSearchChange: (query: string) => void;
   onShowHelp: () => void;
-  onToggleDropdown: () => void;
   onImport: (scope: SkillScope) => void;
   onRefresh: () => void;
 }
 
-/**
- * Skills toolbar: scope/enabled filter tabs, search box,
- * help / import / refresh actions
- */
 export function SkillToolbar({
-  isCodex,
-  currentFilter,
-  enabledFilter,
-  totalCount,
-  primaryCount,
-  secondaryCount,
-  enabledCount,
-  disabledCount,
-  searchQuery,
-  loading,
-  showDropdown,
-  dropdownRef,
-  primaryScope,
-  secondaryScope,
-  onFilterChange,
-  onEnabledFilterChange,
-  onSearchChange,
-  onShowHelp,
-  onToggleDropdown,
-  onImport,
-  onRefresh,
+  isCodex, currentFilter, enabledFilter, totalCount, primaryCount, secondaryCount, enabledCount, disabledCount,
+  searchQuery, loading, onFilterChange, onEnabledFilterChange, onSearchChange, onShowHelp, onImport, onRefresh,
 }: SkillToolbarProps) {
   const { t } = useTranslation();
-
-  return (
-    <div className="skills-toolbar">
-      {/* Filter tabs */}
-      <SkillFilterTabs
-        isCodex={isCodex}
-        currentFilter={currentFilter}
-        enabledFilter={enabledFilter}
-        totalCount={totalCount}
-        primaryCount={primaryCount}
-        secondaryCount={secondaryCount}
-        enabledCount={enabledCount}
-        disabledCount={disabledCount}
-        onFilterChange={onFilterChange}
-        onEnabledFilterChange={onEnabledFilterChange}
-      />
-
-      {/* Right-side tools */}
-      <div className="toolbar-right">
-        {/* Search box */}
-        <SkillSearchBox searchQuery={searchQuery} onSearchChange={onSearchChange} />
-
-        {/* Help button */}
-        <button
-          className="icon-btn"
-          onClick={onShowHelp}
-          title={t('skills.whatIsSkills')}
-        >
-          <span className="codicon codicon-question"></span>
-        </button>
-
-        {/* Import button */}
-        <SkillImportDropdown
-          isCodex={isCodex}
-          showDropdown={showDropdown}
-          dropdownRef={dropdownRef}
-          primaryScope={primaryScope}
-          secondaryScope={secondaryScope}
-          onToggleDropdown={onToggleDropdown}
-          onImport={onImport}
-        />
-
-        {/* Refresh button */}
-        <button
-          className="icon-btn"
-          onClick={onRefresh}
-          disabled={loading}
-          title={t('chat.refresh')}
-        >
-          <span className={`codicon codicon-refresh ${loading ? 'spinning' : ''}`}></span>
-        </button>
-      </div>
-    </div>
-  );
+  const primaryScope = isCodex ? 'user' : 'global';
+  const secondaryScope = isCodex ? 'repo' : 'local';
+  return <div className={styles.header}>
+    <ListHeader title={t('settings.skills')} help={t('skills.whatIsSkills')} onHelp={onShowHelp}
+      refresh={t('chat.refresh')} loading={loading} onRefresh={onRefresh}>
+      <ActionMenu add label={t('settings.lists.import')} actions={[
+        { label: t(isCodex ? 'skills.importUserSkill' : 'skills.importGlobalSkill'),
+          icon: <Folder size={15} trigger="none" />, run: () => onImport(primaryScope) },
+        { label: t(isCodex ? 'skills.importRepoSkill' : 'skills.importLocalSkill'),
+          icon: <FolderGit size={15} trigger="none" />, run: () => onImport(secondaryScope) },
+      ]} />
+    </ListHeader>
+    <ListTabs<SkillFilter> label={t('settings.hooks.scope')} value={currentFilter} onChange={onFilterChange}
+      options={[
+        { value: 'all', label: t('skills.all'), count: totalCount },
+        { value: primaryScope, label: t(`skills.${primaryScope}`), count: primaryCount },
+        { value: secondaryScope, label: t(`skills.${secondaryScope}`), count: secondaryCount },
+      ]} />
+    <ListSearch<SkillEnabledFilter> query={searchQuery} onQueryChange={onSearchChange}
+      placeholder={t('skills.searchPlaceholder')} label={t('settings.lists.allStates')}
+      options={[
+        { value: 'all', label: t('settings.lists.allStates'), count: enabledCount + disabledCount },
+        { value: 'enabled', label: t('skills.enabled'), count: enabledCount },
+        { value: 'disabled', label: t('skills.disabled'), count: disabledCount },
+      ]} value={enabledFilter} onChange={onEnabledFilterChange} />
+  </div>;
 }

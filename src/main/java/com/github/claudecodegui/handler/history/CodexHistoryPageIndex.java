@@ -58,6 +58,17 @@ final class CodexHistoryPageIndex implements AutoCloseable {
         Path source = reader.resolveSessionFile(sessionId);
         Snapshot snapshot = Snapshot.read(source);
         Entry entry = this.entries.get(source);
+        // Rebuild only if a changed ledger could reclassify a row already in the spool.
+        String threadId = entry != null && entry.metadata.threadId != null ? entry.metadata.threadId : sessionId;
+        Snapshot ledger = Snapshot.readLedger(threadId);
+        if (entry != null && !Objects.equals(entry.ledger, ledger)) {
+            if (entry.accumulator.reconcileLedger(threadId) && entry.accumulator.retainedBytes() <= maxBytes) {
+                entry.ledger = ledger;
+            } else {
+                remove(source);
+                entry = null;
+            }
+        }
         // Windows replacement can preserve all exposed metadata, so a cache hit still needs content validation.
         // A null snapshot means a half-initialized entry; skip validation and let the indexing branch fill it.
         if (entry != null && entry.snapshot != null
@@ -71,6 +82,8 @@ final class CodexHistoryPageIndex implements AutoCloseable {
                 remove(entries.keySet().iterator().next());
             }
             entry = new Entry();
+            entry.accumulator.beginIndex(sessionId);
+            entry.ledger = ledger;
             entries.put(source, entry);
         }
         boolean indexingStarted = false;
@@ -174,6 +187,15 @@ final class CodexHistoryPageIndex implements AutoCloseable {
             return new Snapshot(attributes.size(), attributes.lastModifiedTime(), attributes.creationTime(), attributes.fileKey(), changed);
         }
 
+        static Snapshot readLedger(String threadId) {
+            try {
+                Path path = CodexSteerLedger.ledgerPath(threadId, null);
+                return path != null && Files.isRegularFile(path) ? read(path) : null;
+            } catch (IOException | RuntimeException ignored) {
+                return null;
+            }
+        }
+
         boolean sameFile(Snapshot other) {
             return Objects.equals(fileKey, other.fileKey) && created.equals(other.created);
         }
@@ -191,6 +213,7 @@ final class CodexHistoryPageIndex implements AutoCloseable {
         private final HistoryMessageInjector.CodexFrontendMessageAccumulator accumulator =
                 new HistoryMessageInjector.CodexFrontendMessageAccumulator(this::append, this::updateUsage);
         private Snapshot snapshot;
+        private Snapshot ledger;
         private byte[] head;
         private byte[] tail;
         private final List<byte[]> blockHashes = new ArrayList<>();
@@ -396,7 +419,7 @@ final class CodexHistoryPageIndex implements AutoCloseable {
 
         @Override
         public void close() throws IOException {
-            try {
+            try (accumulator) {
                 spool.close();
             } finally {
                 Files.deleteIfExists(spoolPath);

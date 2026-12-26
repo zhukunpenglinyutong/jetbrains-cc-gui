@@ -143,6 +143,9 @@ public class QueueRecoveryStoreTest {
         String old = store.bind(KEY, () -> true);
         JsonArray queue = items("possibly-sent", "waiting");
         queue.get(0).getAsJsonObject().addProperty("dispatching", true);
+        queue.get(0).getAsJsonObject().addProperty("status", "steering");
+        queue.get(0).getAsJsonObject().addProperty("steerReason", "cancelled");
+        queue.get(0).getAsJsonObject().addProperty("steerAttemptId", "old");
         store.write(KEY, old, 1, queue);
         store.release(old);
         String current = store.bind(KEY, () -> true);
@@ -151,7 +154,9 @@ public class QueueRecoveryStoreTest {
         assertEquals("waiting", merged.get(0).getAsJsonObject().get("id").getAsString());
         merged = store.restore(KEY, current, 2, merged, sources(old), "possibly-sent");
         assertEquals(2, merged.size());
-        assertFalse(merged.get(1).getAsJsonObject().has("dispatching"));
+        for (String field : java.util.List.of("dispatching", "status", "steerReason", "steerAttemptId")) {
+            assertFalse(merged.get(1).getAsJsonObject().has(field));
+        }
         store.write(KEY, current, 3, new JsonArray());
         store.release(current);
         String reloaded = store.bind(KEY, () -> true);

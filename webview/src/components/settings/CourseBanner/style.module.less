@@ -150,3 +150,13 @@
     color: var(--color-course-banner-accent);
   }
 }
+
+@container settings (max-width: 520px) {
+  .banner { flex-wrap: wrap; padding: 10px; gap: 8px; }
+  .text { flex-basis: 140px; }
+  .title { flex-wrap: wrap; }
+  .tag { white-space: normal; }
+  .titleText { white-space: normal; }
+  .dismissible { padding-right: 26px; }
+  .cta { margin-left: auto; }
+}

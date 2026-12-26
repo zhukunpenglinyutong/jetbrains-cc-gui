@@ -40,6 +40,20 @@ public class ClaudeIncrementalMaterializationTest {
         ApplicationManager.setApplication(previousApplication);
     }
 
+    /** An error-only tail must identify its submission without a preceding user row. */
+    @Test
+    public void startupErrorCarriesSubmittingClientMessageId() {
+        SessionState state = new SessionState();
+        ClaudeMessageHandler taggedHandler = new ClaudeMessageHandler(null, state, new CallbackHandler(),
+                new MessageParser(), new MessageMerger(), new Gson(), null, state.getTurnOwner(), "submitted-client");
+
+        taggedHandler.onError("startup failed");
+
+        ClaudeSession.Message error = state.getMessages().get(0);
+        assertEquals(ClaudeSession.Message.Type.ERROR, error.type);
+        assertEquals("submitted-client", error.raw.get("clientMessageId").getAsString());
+    }
+
     @Test
     public void thirtyDeltasMaterializeOnlyAtCaptureBoundary() {
         SessionState state = new SessionState();

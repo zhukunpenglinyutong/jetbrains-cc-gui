@@ -65,7 +65,7 @@ describe('AppearanceTab ui font selector', () => {
     renderAppearanceTab();
 
     // The appearance dropdowns are DOM listboxes (native <select> is unusable in JCEF).
-    fireEvent.click(screen.getAllByRole('combobox')[0]);
+    fireEvent.click(screen.getByRole('combobox', { name: 'settings.basic.language.label' }));
     fireEvent.click(screen.getByRole('option', { name: 'settings.basic.language.followIde' }));
 
     expect(sendToJava).toHaveBeenCalledWith('clear_user_language:');
@@ -82,7 +82,7 @@ describe('AppearanceTab ui font selector', () => {
 
     renderAppearanceTab();
 
-    fireEvent.click(screen.getAllByRole('combobox')[0]);
+    fireEvent.click(screen.getByRole('combobox', { name: 'settings.basic.language.label' }));
     fireEvent.click(screen.getByRole('option', { name: 'settings.basic.language.english' }));
 
     expect(sendToJava).toHaveBeenCalledWith(
@@ -98,7 +98,7 @@ describe('AppearanceTab ui font selector', () => {
     localStorage.setItem('languageSelectionMode', 'manual');
 
     renderAppearanceTab();
-    const select = screen.getAllByRole('combobox')[0];
+    const select = screen.getByRole('combobox', { name: 'settings.basic.language.label' });
     expect(select.textContent).toBe('settings.basic.language.simplifiedChinese');
 
     // Simulate Java pushing the authoritative followIdea state after a failure

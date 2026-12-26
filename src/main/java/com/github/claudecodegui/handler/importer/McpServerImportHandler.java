@@ -55,6 +55,9 @@ public final class McpServerImportHandler extends BaseMessageHandler {
         JsonObject response = new JsonObject();
         try {
             JsonObject request = gson.fromJson(content, JsonObject.class);
+            if (request != null && request.has("requestId")) {
+                response.add("requestId", request.get("requestId"));
+            }
             boolean isCodexMode = request != null
                 && request.has("isCodexMode")
                 && !request.get("isCodexMode").isJsonNull()

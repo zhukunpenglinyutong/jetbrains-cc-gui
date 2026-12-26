@@ -2,6 +2,7 @@ import { memo, useContext, useEffect, useId, useMemo, useState, useSyncExternalS
 import type { TFunction } from 'i18next';
 import type { ToolResultBlock } from '../../types';
 import { bashGroupCollapsePreference as preference } from '../../utils/bashGroupCollapsePreference';
+import { toolActivityExpandPreference } from '../../utils/toolActivityExpandPreference';
 import { openFile } from '../../utils/bridge';
 import { presentCommand } from '../../utils/commandPresentation';
 import { getFileIcon, getFolderIcon } from '../../utils/fileIcons';
@@ -158,10 +159,11 @@ function ActivityRow({ row, expanded, onToggle, t }: {
 
 export const InlineActivity = memo(function InlineActivity({ groupKey, group, messageIndex, findToolResult, autoOpen, live, t }: Props) {
   const collapsed = useSyncExternalStore(preference.subscribe, preference.get);
+  const expandByDefault = useSyncExternalStore(toolActivityExpandPreference.subscribe, toolActivityExpandPreference.get);
   const choices = useContext(ActivityChoices);
   const [manual, setManual] = useState(() => choices?.get(groupKey));
   const [detail, setDetail] = useState<string>();
-  const open = manual ?? (autoOpen && !collapsed);
+  const open = manual ?? (!collapsed && (expandByDefault || autoOpen));
   const id = useId();
   // Keep the outgoing rows for the height transition only. History starts unmounted.
   const [mounted, setMounted] = useState(open);

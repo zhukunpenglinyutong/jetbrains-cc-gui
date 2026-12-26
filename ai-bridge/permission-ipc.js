@@ -2,7 +2,7 @@
  * File-system IPC primitives for permission communication with Java process.
  * Handles request/response file exchange for permissions, questions, and plan approval.
  */
-import { writeFileSync, readFileSync, existsSync, unlinkSync, readdirSync, mkdirSync } from 'fs';
+import { writeFileSync, readFileSync, renameSync, existsSync, unlinkSync, readdirSync, mkdirSync } from 'fs';
 import { join } from 'path';
 import { tmpdir } from 'os';
 import { randomUUID } from 'crypto';
@@ -40,6 +40,27 @@ export function describeAnswersForLog(answers) {
 
 export function describeContentForLog(content) {
   return { byteLength: Buffer.byteLength(String(content ?? ''), 'utf8') };
+}
+
+const normalizeToolUseId = (toolUseId) => toolUseId?.trim() || undefined;
+
+// Java claims the request by renaming it to .pending. Only a consumed
+// approval may commit a remembered decision. Older watchers delete the
+// request on dispatch and need no acknowledgement.
+function acknowledgeApproval(requestFile, required = false) {
+  const pending = requestFile + '.pending';
+  if (required || existsSync(pending)) renameSync(pending, requestFile + '.accepted');
+}
+
+function finishExchange(requestFile, responseFile) {
+  if (!requestFile) return;
+  for (const file of [requestFile, requestFile + '.pending', responseFile]) {
+    try {
+      unlinkSync(file);
+    } catch (error) {
+      if (error.code !== 'ENOENT') debugLog('IPC_CLEANUP_ERROR', errorClass(error));
+    }
+  }
 }
 
 // Strict-parse the Java -> Node permission response. Only an explicit
@@ -115,9 +136,13 @@ try {
 /**
  * Request AskUserQuestion answers via file system communication with Java process.
  * @param {Object} input - AskUserQuestion tool parameters (contains questions array)
+ * @param {string} [toolUseId] Claude call owning the answer in the transcript, independent of the IPC request ID
+ * @param {AbortSignal} [signal] SDK cancellation
  * @returns {Promise<Object|null>} - User answers object, returns null on failure
  */
-export async function requestAskUserQuestionAnswers(input) {
+export async function requestAskUserQuestionAnswers(input, toolUseId, signal) {
+  if (signal?.aborted) return null;
+  let requestFile, responseFile;
   const requestStartTime = Date.now();
   debugLog('ASK_USER_QUESTION_START', 'Requesting answers for questions', describeInputForLog(input));
 
@@ -125,13 +150,15 @@ export async function requestAskUserQuestionAnswers(input) {
     const requestId = `ask-${randomUUID()}`;
     debugLog('ASK_USER_QUESTION_ID', `Generated request ID: ${requestId}`);
 
-    const requestFile = join(PERMISSION_DIR, `ask-user-question-${SESSION_ID}-${requestId}.json`);
-    const responseFile = join(PERMISSION_DIR, `ask-user-question-response-${SESSION_ID}-${requestId}.json`);
+    requestFile = join(PERMISSION_DIR, `ask-user-question-${SESSION_ID}-${requestId}.json`);
+    responseFile = join(PERMISSION_DIR, `ask-user-question-response-${SESSION_ID}-${requestId}.json`);
 
     const requestData = {
+      acknowledgeDecision: true,
       requestId,
       executionScope: currentExecutionScope(),
       toolName: 'AskUserQuestion',
+      toolUseId: normalizeToolUseId(toolUseId),
       questions: input.questions || [],
       timestamp: new Date().toISOString(),
       cwd: process.cwd()
@@ -166,6 +193,7 @@ export async function requestAskUserQuestionAnswers(input) {
 
     while (Date.now() - requestStartTime < timeout) {
       await new Promise(resolve => setTimeout(resolve, pollInterval));
+      if (signal?.aborted) return null;
       pollCount++;
 
       if (pollCount % 50 === 0) {
@@ -180,18 +208,11 @@ export async function requestAskUserQuestionAnswers(input) {
           debugLog('ASK_USER_QUESTION_RESPONSE_CONTENT', 'Response content read', describeContentForLog(responseContent));
 
           const responseData = JSON.parse(responseContent);
-          const answers = responseData.answers;
+          const answers = responseData.answers ?? null;
           debugLog('ASK_USER_QUESTION_RESPONSE_PARSED', `Parsed answers`, {
             ...describeAnswersForLog(answers),
             elapsed: `${Date.now() - requestStartTime}ms`
           });
-
-          try {
-            unlinkSync(responseFile);
-            debugLog('ASK_USER_QUESTION_FILE_CLEANUP', `Response file deleted`);
-          } catch (cleanupError) {
-            debugLog('ASK_USER_QUESTION_FILE_CLEANUP_ERROR', `Failed to delete response file: ${errorClass(cleanupError)}`);
-          }
 
           return answers;
         } catch (e) {
@@ -208,15 +229,22 @@ export async function requestAskUserQuestionAnswers(input) {
   } catch (error) {
     debugLog('ASK_USER_QUESTION_FATAL_ERROR', `Unexpected error: ${errorClass(error)}`);
     return null;
+  } finally {
+    finishExchange(requestFile, responseFile);
   }
 }
 
 /**
  * Request plan approval via file system communication with Java process.
  * @param {Object} input - ExitPlanMode tool parameters (contains allowedPrompts)
+ * @param {string} [toolUseId] Claude call owning the approval in the transcript
+ * @param {AbortSignal} [signal] SDK cancellation
+ * @param {(mode: string, confirm: () => boolean) => Promise<string|null>} [applyMode] Mode accepted by the runtime
  * @returns {Promise<Object>} - { approved: boolean, targetMode: string, message?: string }
  */
-export async function requestPlanApproval(input) {
+export async function requestPlanApproval(input, toolUseId, signal, applyMode) {
+  if (signal?.aborted) return { approved: false };
+  let requestFile, responseFile;
   const requestStartTime = Date.now();
   debugLog('PLAN_APPROVAL_START', 'Requesting plan approval', describeInputForLog(input));
 
@@ -224,8 +252,8 @@ export async function requestPlanApproval(input) {
     const requestId = `plan-${randomUUID()}`;
     debugLog('PLAN_APPROVAL_ID', `Generated request ID: ${requestId}`);
 
-    const requestFile = join(PERMISSION_DIR, `plan-approval-${SESSION_ID}-${requestId}.json`);
-    const responseFile = join(PERMISSION_DIR, `plan-approval-response-${SESSION_ID}-${requestId}.json`);
+    requestFile = join(PERMISSION_DIR, `plan-approval-${SESSION_ID}-${requestId}.json`);
+    responseFile = join(PERMISSION_DIR, `plan-approval-response-${SESSION_ID}-${requestId}.json`);
 
     const plan = typeof input?.plan === 'string' ? input.plan.substring(0, 100000) : '';
     const rawPrompts = Array.isArray(input?.allowedPrompts) ? input.allowedPrompts : [];
@@ -234,9 +262,11 @@ export async function requestPlanApproval(input) {
       .map(p => ({ tool: String(p.tool), prompt: String(p.prompt) }));
 
     const requestData = {
+      acknowledgeDecision: true,
       requestId,
       executionScope: currentExecutionScope(),
       toolName: 'ExitPlanMode',
+      toolUseId: normalizeToolUseId(toolUseId),
       plan,
       allowedPrompts,
       timestamp: new Date().toISOString(),
@@ -267,6 +297,7 @@ export async function requestPlanApproval(input) {
 
     while (Date.now() - requestStartTime < timeout) {
       await new Promise(resolve => setTimeout(resolve, pollInterval));
+      if (signal?.aborted) return { approved: false };
       pollCount++;
 
       if (pollCount % 100 === 0) {
@@ -291,13 +322,26 @@ export async function requestPlanApproval(input) {
             elapsed: `${Date.now() - requestStartTime}ms`
           });
 
-          try {
-            unlinkSync(responseFile);
-            debugLog('PLAN_APPROVAL_FILE_CLEANUP', `Response file deleted`);
-          } catch (cleanupError) {
-            debugLog('PLAN_APPROVAL_FILE_CLEANUP_ERROR', `Failed to delete response file: ${errorClass(cleanupError)}`);
+          if (approved) {
+            // The live runtime confirms inside its transition queue. Keep the legacy
+            // callback path for callers without a persistent runtime.
+            // If Java retires a claimed request during the SDK call, the rename must fail.
+            const claimed = existsSync(requestFile + '.pending');
+            let confirmed = false;
+            const confirm = () => {
+              if (confirmed) return true;
+              if (signal?.aborted) return false;
+              try {
+                acknowledgeApproval(requestFile, claimed);
+                confirmed = true;
+                return true;
+              } catch {
+                return false;
+              }
+            };
+            if (applyMode && await applyMode(targetMode, confirm) !== targetMode) return { approved: false };
+            if (!confirm()) return { approved: false };
           }
-
           return { approved, targetMode, message };
         } catch (e) {
           debugLog('PLAN_APPROVAL_RESPONSE_ERROR', `Error reading/parsing response: ${errorClass(e)}`);
@@ -313,6 +357,8 @@ export async function requestPlanApproval(input) {
   } catch (error) {
     debugLog('PLAN_APPROVAL_FATAL_ERROR', `Unexpected error: ${errorClass(error)}`);
     return { approved: false, message: 'Unexpected plan approval error' };
+  } finally {
+    finishExchange(requestFile, responseFile);
   }
 }
 
@@ -320,15 +366,14 @@ export async function requestPlanApproval(input) {
  * Request permission via file system communication with Java process.
  * @param {string} toolName - Tool name
  * @param {Object} input - Tool parameters
- * @param {{ signal?: AbortSignal, cwd?: string }} [options]
+ * @param {{ signal?: AbortSignal, cwd?: string, toolUseId?: string }} [options]
  * @returns {Promise<boolean>} - Whether allowed
  */
-export async function requestPermissionFromJava(toolName, input, { signal, cwd = process.cwd() } = {}) {
+export async function requestPermissionFromJava(toolName, input, { signal, cwd = process.cwd(), toolUseId } = {}) {
+  let requestFile, responseFile;
   const requestStartTime = Date.now();
   debugLog('REQUEST_START', `Tool: ${toolName}`, describeInputForLog(input));
 
-  let requestFile;
-  let responseFile;
   try {
     if (signal?.aborted) return false;
     try {
@@ -345,8 +390,10 @@ export async function requestPermissionFromJava(toolName, input, { signal, cwd =
     responseFile = join(PERMISSION_DIR, `response-${SESSION_ID}-${requestId}.json`);
 
     const requestData = {
+      acknowledgeDecision: true,
       requestId,
       toolName,
+      toolUseId: normalizeToolUseId(toolUseId),
       executionScope: currentExecutionScope(),
       inputs: input,
       timestamp: new Date().toISOString(),
@@ -401,13 +448,7 @@ export async function requestPermissionFromJava(toolName, input, { signal, cwd =
           const result = parsePermissionAllowResponse(responseContent);
           debugLog('RESPONSE_PARSED', `Parsed response`, { allow: result, elapsed: `${Date.now() - requestStartTime}ms` });
 
-          try {
-            unlinkSync(responseFile);
-            debugLog('FILE_CLEANUP', `Response file deleted`);
-          } catch (cleanupError) {
-            debugLog('FILE_CLEANUP_ERROR', `Failed to delete response file: ${errorClass(cleanupError)}`);
-          }
-
+          if (result) acknowledgeApproval(requestFile);
           return result;
         } catch (e) {
           debugLog('RESPONSE_ERROR', `Error reading/parsing response: ${errorClass(e)}`);
@@ -432,15 +473,6 @@ export async function requestPermissionFromJava(toolName, input, { signal, cwd =
     debugLog('FATAL_ERROR', `Unexpected error in requestPermissionFromJava: ${errorClass(error)}`);
     return false;
   } finally {
-    if (signal?.aborted) {
-      for (const file of [requestFile, responseFile]) {
-        if (!file) continue;
-        try {
-          unlinkSync(file);
-        } catch (error) {
-          if (error.code !== 'ENOENT') debugLog('CANCEL_CLEANUP_ERROR', errorClass(error));
-        }
-      }
-    }
+    finishExchange(requestFile, responseFile);
   }
 }

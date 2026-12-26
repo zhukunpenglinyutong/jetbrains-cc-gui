@@ -2,6 +2,16 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createKimiLineHandler } from './message-service.js';
 
+test('Kimi validates the raw resume hint before trimming', (t) => {
+  const lines = [];
+  t.mock.method(console, 'log', line => lines.push(line));
+  const handle = createKimiLineHandler();
+  for (const session_id of ['bad\n', '\rbad', 'bad\r\n', ' good ']) {
+    handle(JSON.stringify({ role: 'meta', type: 'session.resume_hint', session_id }));
+  }
+  assert.deepEqual(lines, ['[SESSION_ID] good']);
+});
+
 test('Kimi preserves mixed text, deduplicates growing snapshots and propagates failure', (t) => {
   const messages = [];
   const deltas = [];

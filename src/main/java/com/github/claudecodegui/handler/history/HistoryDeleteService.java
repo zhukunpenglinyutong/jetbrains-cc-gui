@@ -443,7 +443,11 @@ class HistoryDeleteService {
 
     private CodexBatchDeleteResult deleteCodexSessions(Collection<String> sessionIds) throws java.io.IOException {
         String homeDir = NodeDetector.resolveHomeForFileOps();
-        Path sessionDir = Paths.get(homeDir, ".codex", "sessions");
+        return deleteCodexSessions(sessionIds, Paths.get(homeDir));
+    }
+
+    static CodexBatchDeleteResult deleteCodexSessions(Collection<String> sessionIds, Path homeDir) throws java.io.IOException {
+        Path sessionDir = homeDir.resolve(".codex").resolve("sessions");
 
         if (!Files.exists(sessionDir)) {
             LOG.error("[HistoryHandler] Codex session directory not found: " + sessionDir);
@@ -477,6 +481,7 @@ class HistoryDeleteService {
         for (Map.Entry<String, List<Path>> entry : matchesBySession.entrySet()) {
             if (isCodexSessionDeletionComplete(entry.getValue(), failedPaths)) {
                 deletedSessionIds.add(entry.getKey());
+                deleteSteerLedger("codex-" + entry.getKey(), homeDir);
             } else if (!Collections.disjoint(entry.getValue(), failedPaths)) {
                 failedSessionIds.add(entry.getKey());
             }
@@ -633,7 +638,18 @@ class HistoryDeleteService {
             if (home == null || home.isEmpty() || !isValidSessionId(sessionId)) {
                 return;
             }
-            Path ledger = Paths.get(home, ".codemoss", "steer-ledger", sessionId + ".jsonl").normalize();
+            deleteSteerLedger(sessionId, Paths.get(home));
+        } catch (Exception e) {
+            LOG.warn("[HistoryHandler] Could not locate steer ledger for " + sessionId + ": " + e.getMessage());
+        }
+    }
+
+    private static void deleteSteerLedger(String sessionId, Path home) {
+        if (!isValidSessionId(sessionId)) {
+            return;
+        }
+        try {
+            Path ledger = home.resolve(".codemoss").resolve("steer-ledger").resolve(sessionId + ".jsonl");
             Files.deleteIfExists(ledger);
         } catch (Exception e) {
             LOG.warn("[HistoryHandler] Could not delete steer ledger for " + sessionId + ": " + e.getMessage());

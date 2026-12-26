@@ -30,3 +30,30 @@ export function assistantRaw(raw: ClaudeMessage['raw']): ClaudeMessage['raw'] {
   if (typeof content === 'string' && (parsed.message || parsed.type === 'assistant')) return parsed;
   return raw;
 }
+
+interface UserIdentity {
+  clientMessageId?: unknown;
+  uuid?: unknown;
+}
+
+export function userIdentityPair(raw: UserIdentity | null): string | undefined {
+  const { clientMessageId, uuid } = raw ?? {};
+  return typeof clientMessageId === 'string' && clientMessageId && typeof uuid === 'string' && uuid
+    ? JSON.stringify([clientMessageId, uuid]) : undefined;
+}
+
+/** A missing identity allows text fallback. A conflicting one rules it out. */
+export const sameUserIdentity = (
+  a: UserIdentity | null,
+  b: UserIdentity | null,
+): boolean | undefined => {
+  let matches: boolean | undefined;
+  for (const key of ['clientMessageId', 'uuid'] as const) {
+    const left = a?.[key];
+    const right = b?.[key];
+    if (typeof left !== 'string' || !left || typeof right !== 'string' || !right) continue;
+    if (left !== right) return false;
+    matches = true;
+  }
+  return matches;
+};

@@ -1,4 +1,10 @@
-import { useCallback, useEffect, useState } from 'react';
+import GlobeIcon from 'kubai-icons-react/line/icons/globe';
+import FolderOpenIcon from 'kubai-icons-react/line/icons/folder-open';
+import MessagesSquareIcon from 'kubai-icons-react/line/icons/messages-square';
+import PlayIcon from 'kubai-icons-react/line/icons/play';
+import PawIcon from 'kubai-icons-react/line/icons/paw';
+import { SearchContext } from '../preview/SearchResults';
+import { useCallback, useContext, useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   petBridge,
@@ -54,19 +60,20 @@ const DEFAULT_CONFIG: CodexPetConfig = {
   scope: 'project',
 };
 const SCOPE_OPTIONS: CodexPetScope[] = ['project', 'global'];
-const PET_TABS: Array<{ key: PetSettingsTab; labelKey: string; icon: string }> = [
-  { key: 'basic', labelKey: 'settings.pet.tabs.basic', icon: 'codicon-hubot' },
-  { key: 'actions', labelKey: 'settings.pet.tabs.actions', icon: 'codicon-run-all' },
-  { key: 'bubble', labelKey: 'settings.pet.tabs.bubble', icon: 'codicon-comment-discussion' },
-  { key: 'local', labelKey: 'settings.pet.tabs.local', icon: 'codicon-folder-opened' },
-  { key: 'petdex', labelKey: 'settings.pet.tabs.petdex', icon: 'codicon-globe' },
+const PET_TABS: Array<{ key: PetSettingsTab; labelKey: string; icon: typeof PawIcon }> = [
+  { key: 'basic', labelKey: 'settings.pet.tabs.basic', icon: PawIcon },
+  { key: 'actions', labelKey: 'settings.pet.tabs.actions', icon: PlayIcon },
+  { key: 'bubble', labelKey: 'settings.pet.tabs.bubble', icon: MessagesSquareIcon },
+  { key: 'local', labelKey: 'settings.pet.tabs.local', icon: FolderOpenIcon },
+  { key: 'petdex', labelKey: 'settings.pet.tabs.petdex', icon: GlobeIcon },
 ];
 
 export default function PetSettingsSection({ addToast }: PetSettingsSectionProps) {
   const { t } = useTranslation();
   const { draftInput, setDraftInput, setCurrentView } = useUIState();
   const [config, setConfig] = useState(DEFAULT_CONFIG);
-  const [activeTab, setActiveTab] = useState<PetSettingsTab>('basic');
+  const search = useContext(SearchContext);
+  const [activeTab, setActiveTab] = useState<PetSettingsTab>(search?.destination === 'petBubble' ? 'bubble' : 'basic');
   const [localPets, setLocalPets] = useState<LocalCodexPet[]>([]);
   const [pendingPetOperation, setPendingPetOperation] = useState<PendingPetOperation | null>(null);
   const [confirmation, setConfirmation] = useState<PetConfirmation>(null);
@@ -262,7 +269,7 @@ export default function PetSettingsSection({ addToast }: PetSettingsSectionProps
               className={activeTab === tab.key ? styles.sectionTabActive : styles.sectionTab}
               onClick={() => setActiveTab(tab.key)}
             >
-              <span className={`codicon ${tab.icon}`} aria-hidden="true" />
+              <tab.icon size={14} trigger="none" aria-hidden />
               {t(tab.labelKey)}
             </button>
           ))}

@@ -279,58 +279,52 @@ export function buildRuntimeSignature(options, systemPromptAppend, streamingEnab
  * Full Auto transitions mark the runtime for rebuild because the bypass flag is spawn-time only.
  * @param {object} runtime
  * @param {string} targetPermissionMode
+ * @param {{ signal?: AbortSignal, scope?: string, confirm: () => boolean }} [approval]
  * @returns {Promise<boolean>}
  */
-export async function applyPermissionModeToRuntime(runtime, targetPermissionMode) {
-  const normalizedTargetPermissionMode = normalizePermissionMode(targetPermissionMode);
-  if (!runtime || runtime.closed) {
-    return false;
-  }
-
+export async function applyPermissionModeToRuntime(runtime, targetPermissionMode, approval) {
+  if (!runtime || runtime.closed || runtime.permissionModeUncertain) return false;
+  const target = normalizePermissionMode(targetPermissionMode);
   const sequence = (runtime.permissionModeTransitionSequence || 0) + 1;
   runtime.permissionModeTransitionSequence = sequence;
+  const latest = () => runtime.permissionModeTransitionSequence === sequence;
+  const state = runtime.permissionModeState;
+  const valid = () => runtime.currentPermissionMode === 'plan' && !approval.signal?.aborted
+    && approval.scope === state.executionScope && latest();
   const previous = runtime.permissionModeTransitionPromise || Promise.resolve();
   const transition = previous.then(async () => {
-    if (runtime.closed) return false;
-    if (runtime.currentPermissionMode === normalizedTargetPermissionMode) {
-      runtime.permissionModeState.value = normalizedTargetPermissionMode;
-      return runtime.permissionModeTransitionSequence === sequence;
-    }
-
-    const previousMode = runtime.currentPermissionMode;
-    const bypassBitChanged =
-      (normalizedTargetPermissionMode === 'bypassPermissions') !== (previousMode === 'bypassPermissions');
-    if (bypassBitChanged) {
-      // The bypass flag is frozen at process spawn, so a mode transition
-      // involving Full Auto must wait for acquireRuntime to rebuild it.
-      runtime.runtimeSignature = '__rebuild-pending-bypass-change__';
-      runtime.currentPermissionMode = normalizedTargetPermissionMode;
-      runtime.permissionModeState.value = normalizedTargetPermissionMode;
-      return runtime.permissionModeTransitionSequence === sequence;
-    }
-
-    if (typeof runtime.query?.setPermissionMode === 'function') {
+    if (runtime.closed || runtime.permissionModeUncertain || (approval && !valid())) return false;
+    const original = runtime.currentPermissionMode;
+    const rebuild = (target === 'bypassPermissions') !== (original === 'bypassPermissions');
+    const liveChange = target !== original && !rebuild && typeof runtime.query?.setPermissionMode === 'function';
+    if (liveChange) {
       try {
-        await runtime.query.setPermissionMode(normalizedTargetPermissionMode);
+        await runtime.query.setPermissionMode(target);
       } catch {
-        if (!runtime.closed && runtime.permissionModeTransitionSequence === sequence
-            && runtime.currentPermissionMode === previousMode) {
-          runtime.permissionModeState.value = previousMode;
-        }
+        if (!runtime.closed && latest()) state.value = original;
         return false;
       }
     }
-
-    // A successful SDK call changes the live runtime even when a later request
-    // has already superseded this caller. Record that fact before checking the
-    // sequence, so the next queued transition compares against the SDK's real
-    // mode instead of a stale local value.
-    if (runtime.closed) {
+    if (runtime.closed) return false;
+    // Confirm in the same queue slot as the SDK change. If a newer selection
+    // owns the queue, record the actual SDK mode for its comparison below.
+    const accepted = !approval || (valid() && approval.confirm());
+    if (!accepted && latest()) {
+      if (liveChange) {
+        try {
+          await runtime.query.setPermissionMode(original);
+        } catch {
+          // Keep local policy conservative and retire the uncertain SDK peer.
+          runtime.permissionModeUncertain = true;
+        }
+      }
       return false;
     }
-    runtime.currentPermissionMode = normalizedTargetPermissionMode;
-    runtime.permissionModeState.value = normalizedTargetPermissionMode;
-    return runtime.permissionModeTransitionSequence === sequence;
+    if (rebuild && !accepted) return false;
+    if (rebuild) runtime.runtimeSignature = '__rebuild-pending-bypass-change__';
+    runtime.currentPermissionMode = target;
+    state.value = target;
+    return accepted && latest();
   });
   runtime.permissionModeTransitionPromise = transition.catch(() => false);
   return transition;
@@ -505,10 +499,10 @@ async function createRuntime(requestContext, callbacks) {
     options.canUseTool = (...args) => withExecutionScope(runtime.permissionModeState.executionScope,
       () => originalCanUseTool(...args));
   }
-  const preToolUse = createPreToolUseHook(runtime.permissionModeState, options.cwd, async (mode) => {
-    const applied = await applyPermissionModeToRuntime(runtime, mode);
+  const preToolUse = createPreToolUseHook(runtime.permissionModeState, options.cwd, async (mode, approval) => {
+    const applied = await applyPermissionModeToRuntime(runtime, mode, approval);
     if (!applied) {
-      console.warn('[LIFECYCLE] hook setPermissionMode failed, keeping local state unchanged:', mode);
+      console.warn('[LIFECYCLE] hook permission change failed or was superseded:', mode);
     }
     return applied;
   });
@@ -516,7 +510,7 @@ async function createRuntime(requestContext, callbacks) {
   options.hooks = {
     ...(options.hooks || {}),
     PreToolUse: [{
-      hooks: [input => withExecutionScope(runtime.permissionModeState.executionScope, () => preToolUse(input))]
+      hooks: [(...args) => withExecutionScope(runtime.permissionModeState.executionScope, () => preToolUse(...args))]
     }]
   };
 
@@ -994,6 +988,9 @@ async function applyDynamicControls(runtime, requestContext) {
 
   const targetPermissionMode = normalizePermissionMode(requestContext.permissionMode);
   const applied = await applyPermissionModeToRuntime(runtime, targetPermissionMode);
+  if (runtime.permissionModeUncertain) {
+    throw new Error('Claude permission mode could not be restored. Retry with a fresh runtime.');
+  }
   if (!applied) {
     console.error('[DAEMON] setPermissionMode failed; keeping local state unchanged:', targetPermissionMode);
   }
@@ -1178,6 +1175,12 @@ async function acquireRuntimeUnlocked(requestContext, callbacks) {
     console.log('[LIFECYCLE] discardClosedRuntime sessionId=' + (runtime.sessionId || '(new)')
       + ' epoch=' + (runtime.runtimeSessionEpoch || '(none)'));
     removeRuntime(runtime, callbacks?.removeSession);
+    runtime = null;
+  }
+
+  if (runtime?.permissionModeUncertain) {
+    await waitForReaderQuiescent(runtime);
+    await disposeRuntime(runtime, callbacks);
     runtime = null;
   }
 

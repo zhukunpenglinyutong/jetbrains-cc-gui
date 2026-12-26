@@ -13,6 +13,60 @@ export interface ChangelogEntry {
 
 export const CHANGELOG_DATA: ChangelogEntry[] = [
   {
+    version: '0.7.3',
+    date: '2026-12-26',
+    content: {
+      en: `✨ Features
+- **Search across Settings** with Ctrl+K or ⌘K. Find an option by keyword and jump to its panel. Settings now opens on Appearance.
+- **Try settings before changing them**. Click a setting’s name to test send shortcuts, listen to notification sounds or compare how tool groups look expanded and collapsed. Previews leave your preferences unchanged.
+- **Add instructions while Codex is working** (#2216). Choose “Insert into the running turn” on a queued message. Chat marks confirmed insertions, and you can retry unconfirmed messages from the queue.
+- **Ask about selected code** (#2224). Use the floating toolbar to send a reference to CC GUI or ask a question. You can turn off the toolbar for each project.
+- **Expand tool groups by default** (#2220) across all CLIs, including in past conversations. You can still collapse individual groups.
+
+🔧 Improvements
+- **Browse collapsible lists in Settings**. Skills are grouped by scope, MCP servers by connection status and Hooks by event. Search or filter each list to narrow the results.
+- **Compare installed and target SDK versions** side by side. Updates default to the latest stable release. Rolling back or uninstalling an SDK requires confirmation.
+- **See local dates on messages and compaction summaries** (#2201), including when you reopen a conversation.
+- **Resize the chat panel more smoothly** with fewer unnecessary redraws.
+- **Recover a frozen Windows chat tab** while keeping the active session. If your draft arrives after you start typing, you can add it to your input or discard it.
+
+🐛 Fixes
+- **Avoid overwriting MCP changes from another window** (#2207). If the server configuration has changed, refresh it before editing the address or command.
+- **Keep answers and approvals next to the original Claude requests** (#2219). Cancelling approval during a permission change restores plan mode.
+- **Prevent duplicate long prompts when loading older Codex conversations**. Inserting a message into a long conversation can now reuse the history index.
+- **Prevent accidental new chats** when a saved session ID contains a line break (#2227).
+- **Show OpenCode reasoning separately from reply text** and mark failed tool calls correctly (#2228).
+- **Avoid repeated sign-in prompts during Antigravity quota checks**. Automatic checks pause when sign-in is required. You can retry after signing in.
+- **Show DSH connection errors** without starting a second host when authentication fails.
+- **Copy readable local file paths** from chat links, preserving spaces and Chinese characters.
+- **Show Codex, DSH and Grok question dialogs in your interface language** (#2222).`,
+      zh: `✨ 新功能
+- **跨页面搜索设置**。在设置中按 Ctrl+K 或 ⌘K，输入关键词即可跳转到对应页面。打开设置时默认显示“外观”。
+- **设置支持交互预览**。点击设置项名称，可以试用发送快捷键、试听提示音，或对比工具分组展开和收起时的效果。预览不会更改已保存的设置。
+- **在 Codex 回复过程中补充指令**（#2216）。在排队消息上选择“插入当前回合”，无需中断回复。对话会标记已确认插入的消息，未确认送达的消息可在队列中重试。
+- **选中代码后直接提问**（#2224）。通过浮动工具栏将代码引用发送到 CC GUI，或针对选中内容提问。可按项目关闭工具栏。
+- **默认展开工具分组**（#2220）。该选项适用于所有 CLI，也对历史会话生效。仍可手动收起单个分组。
+
+🔧 优化
+- **分组管理 Skills、MCP 服务和 Hooks**。三个列表分别按作用域、连接状态和触发事件分组，支持折叠、搜索和筛选。
+- **并排查看 SDK 的已安装版本和目标版本**。更新时默认选择最新稳定版，回退或卸载前会请求确认。
+- **消息与压缩摘要显示本地日期**（#2201），重新打开历史会话后也能查看。
+- **调整聊天面板大小时更流畅**，减少了不必要的重绘和画面抖动。
+- **在 Windows 上恢复卡住的聊天标签页**，保留当前会话。如果草稿恢复时你已开始输入，可以将草稿追加到新内容后，也可以丢弃草稿。
+
+🐛 修复
+- **避免覆盖其他窗口对 MCP 服务的修改**（#2207）。如果服务配置已变更，需要先刷新再修改地址或命令。
+- **在 Claude 会话中，回答和审批记录紧跟对应的请求显示**（#2219）。切换权限期间取消审批时，恢复计划模式。
+- **修复加载旧版 Codex 历史时重复显示大段输入的问题**。在长会话中插入消息时，还可以复用历史索引。
+- **避免恢复会话时误开新对话**（#2227）。会话 ID 含有换行符时，插件会拒绝该恢复请求。
+- **OpenCode 的推理过程与回复正文分开显示**，工具调用失败时也能正确标记（#2228）。
+- **避免查询 Antigravity 额度时反复弹出登录提示**。需要登录时会暂停自动查询，登录后可手动重试。
+- **DSH 连接失败时显示具体原因**，认证失败时不再重复启动服务。
+- **从聊天链接复制本地文件路径时保留空格和中文**，粘贴后可直接使用。
+- **Codex、DSH 和 Grok 的提问对话框跟随界面语言**（#2222）。`,
+    },
+  },
+  {
     version: '0.7.2',
     date: '2026-12-22',
     content: {
