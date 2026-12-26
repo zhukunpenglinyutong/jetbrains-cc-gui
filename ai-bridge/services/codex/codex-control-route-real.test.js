@@ -62,6 +62,11 @@ test('real CLI keeps manual compaction and review on the confirmed session route
     ]) response.write('event: ' + event.type + '\ndata: ' + JSON.stringify(event) + '\n\n');
     response.end();
   });
+  // The fixture serves Responses over SSE. Tell older built-in clients to
+  // fall back immediately instead of retrying a WebSocket handshake.
+  server.on('upgrade', (_request, socket) => {
+    socket.end('HTTP/1.1 426 Upgrade Required\r\nConnection: close\r\nContent-Length: 0\r\n\r\n');
+  });
   t.after(async () => {
     await shutdown?.();
     server.closeAllConnections();
@@ -219,28 +224,44 @@ test('real CLI keeps manual compaction and review on the confirmed session route
   const builtin = { ...login, channelId: 'builtin-native', threadId: undefined };
   await completed(send(builtin, gpt));
   const builtinThread = { ...builtin, threadId: rootThreads.get(gpt) };
+  await codexShutdownPersistentRuntimes();
   const beforeReverse = calls.length;
-  await assert.rejects(codexPreconnectPersistent({ ...builtinThread, supplierId: 'b' }),
-    { code: 'CODEX_PROVIDER_SWITCH_UNSUPPORTED' });
+  const reverse = { ...builtinThread, channelId: 'builtin-to-managed', supplierId: 'b' };
+  const switchError = await codexPreconnectPersistent(reverse).then(() => null, error => error);
   assert.equal(calls.length, beforeReverse);
-  await completed(send(builtinThread, gpt));
-  assert.deepEqual(calls.slice(beforeReverse), [{ path: '/openai/v1/responses', model: gpt }]);
-
-  expected = 'b';
-  const managed = { ...small, channelId: 'managed-to-builtin', threadId: undefined };
-  await completed(send(managed, flash));
-  expected = 'openai';
-  const restored = { ...builtin, channelId: managed.channelId, threadId: rootThreads.get(flash) };
-  const beforeRestore = calls.length;
-  expectNativeCompaction = true;
-  try {
-    await completed(codexCompactPersistent(restored));
-  } finally {
-    expectNativeCompaction = false;
+  if (switchError) {
+    assert.equal(switchError.code, 'CODEX_PROVIDER_SWITCH_UNSUPPORTED');
+    await completed(send(builtinThread, gpt));
+    assert.deepEqual(calls.slice(beforeReverse), [{ path: '/openai/v1/responses', model: gpt }]);
+  } else {
+    // Older CLIs accept this resume. Verify that its next turn actually uses B.
+    expected = 'b';
+    await completed(send(reverse, flash));
+    assert.deepEqual(calls.slice(beforeReverse), [{ path: '/b/v1/responses', model: flash }]);
   }
-  await completed(codexReviewPersistent(restored));
-  await completed(send(restored, gpt));
-  assert.deepEqual(calls.slice(beforeRestore), Array(3).fill({ path: '/openai/v1/responses', model: gpt }));
+  await codexShutdownPersistentRuntimes();
+
+  await t.test('restores a managed conversation to the configured built-in destination', {
+    skip: process.env.CODEX_CLI_TEST_VERSION === '0.146.0' && 'CLI predates provider-mismatch recovery',
+  }, async () => {
+    expected = 'b';
+    const managed = { ...small, channelId: 'managed-to-builtin', threadId: undefined };
+    await completed(send(managed, flash));
+    expected = 'openai';
+    const restored = { ...builtin, channelId: managed.channelId, threadId: rootThreads.get(flash) };
+    const beforeRestore = calls.length;
+    await codexPreconnectPersistent(restored);
+    assert.equal(calls.length, beforeRestore);
+    expectNativeCompaction = true;
+    try {
+      await completed(codexCompactPersistent(restored));
+    } finally {
+      expectNativeCompaction = false;
+    }
+    await completed(codexReviewPersistent(restored));
+    await completed(send(restored, gpt));
+    assert.deepEqual(calls.slice(beforeRestore), Array(3).fill({ path: '/openai/v1/responses', model: gpt }));
+  });
   assert.deepEqual(mismatches, [], 'Every request must use the selected supplier as a unit');
   assert.equal(await readFile(nativePath, 'utf8'), builtinConfig);
 });
