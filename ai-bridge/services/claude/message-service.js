@@ -30,7 +30,7 @@ export { buildConfigErrorPayload } from './message-utils.js';
 // MCP dependencies
 import {
   getMcpServersStatus,
-  getMcpServerTools as getMcpServerToolsImpl,
+  getClaudeMcpServerTools,
   loadMcpServersConfig
 } from './mcp-status/index.js';
 
@@ -39,7 +39,7 @@ import {
 
 /**
  * Get MCP server connection status.
- * Directly validates the actual connection status of each MCP server (via mcp-status-service module).
+ * Asks Claude Code for the status of each MCP server, with direct probes as fallback (via mcp-status-service module).
  * @param {string} [cwd=null] - Working directory (used to detect project-specific MCP configuration)
  */
 export async function getMcpServerStatus(cwd = null, projectTrusted = false) {
@@ -82,7 +82,7 @@ export async function getMcpServerTools(serverId, cwd = null, projectTrusted = f
     }
 
     // Call mcp-status-service to get the tools list
-    const toolsResult = await getMcpServerToolsImpl(serverId, targetServer.config);
+    const toolsResult = await getClaudeMcpServerTools(serverId, targetServer.config, cwd, projectTrusted);
 
     // Output results with a prefix tag for quick identification by the Java backend
     const tools = toolsResult.tools || [];
