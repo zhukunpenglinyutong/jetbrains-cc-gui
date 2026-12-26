@@ -1,3 +1,8 @@
+import { useState } from 'react';
+import { act, renderHook } from '@testing-library/react';
+import { UIStateProvider, useUIState } from './UIStateContext';
+import { ATTACHMENTS_DRAFT_KEY, useAttachmentPersistence } from '../components/ChatInputBox/hooks/useAttachmentPersistence';
+import type { Attachment } from '../components/ChatInputBox/types';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { makeQuoteToken, registerQuote } from '../components/ChatInputBox/utils/quoteRegistry';
 import { finishSessionTransition, prepareSessionTransition } from '../utils/sessionTransitionState';
@@ -13,6 +18,7 @@ import {
   readDraft,
   readInitialDraft,
   readSessionDraft,
+  recoveryDraftToken,
   writeDraft,
 } from './draftStorage';
 
@@ -162,6 +168,63 @@ describe('draftStorage', () => {
     // The original HTML still includes the old token on an ordinary browser reload.
     window.__CCGUI_RECOVERY_DRAFT_TOKEN__ = token;
     expect(await readInitialDraft()).toEqual({ text: 'old' });
+  });
+
+  it.each(['untouched', 'edited', 'discard', 'switch', 'removed image'])('handles slow recovery after frontend_ready, %s', async action => {
+    const large = { ...attachment, data: 'a'.repeat(2 * 1024 * 1024 + 1) };
+    await prepareRecoveryDraft(token, false, () => ({ text: 'saved', attachments: [large] }));
+    window.sessionStorage.clear();
+    window.__CCGUI_RECOVERY_DRAFT_TOKEN__ = token;
+    if (action === 'removed image') {
+      window.sessionStorage.setItem(ATTACHMENTS_DRAFT_KEY, JSON.stringify([attachment]));
+    }
+    const cache = await fake.open(CACHE_NAME);
+    const match = cache.match;
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    cache.match = async request => { const row = await match(request); await gate; return row; };
+    fake.open.mockResolvedValue(cache);
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const hook = renderHook(() => {
+      const [attachments, onRestore] = useState<Attachment[]>([]);
+      useAttachmentPersistence({ attachments, isControlled: false, onRestore });
+      return { ...useUIState(), attachments, onRestore };
+    }, { wrapper: UIStateProvider });
+    try {
+      await act(async () => { vi.advanceTimersByTime(3100); });
+      expect(hook.result.current.draftInput).toBe('');
+      completeDraftRestore();
+      expect(recoveryDraftToken()).toBe(token);
+      const edited = action === 'edited' || action === 'discard';
+      if (edited) act(() => hook.result.current.setDraftInput('new'));
+      if (action === 'removed image') {
+        expect(hook.result.current.attachments).toHaveLength(1);
+        act(() => hook.result.current.onRestore([]));
+      }
+      if (action === 'switch') act(() => { prepareSessionTransition('other', () => {}, 'change'); });
+      await act(async () => { release(); });
+      if (edited || action === 'removed image') {
+        expect(hook.result.current.draftInput).toBe(edited ? 'new' : '');
+        expect(hook.result.current.attachments).toHaveLength(0);
+        expect(hook.result.current.pendingRecovery).toBeDefined();
+        act(() => action === 'edited'
+          ? hook.result.current.pendingRecovery?.restore()
+          : hook.result.current.pendingRecovery?.discard());
+      }
+      expect(hook.result.current.pendingRecovery).toBeUndefined();
+      if (action !== 'edited' && action !== 'untouched') {
+        expect(hook.result.current.draftInput).toBe(edited ? 'new' : '');
+        expect(hook.result.current.attachments).toHaveLength(0);
+        expect(recoveryDraftToken()).toBeNull();
+        return;
+      }
+      expect(hook.result.current.draftInput).toBe(edited ? 'new\n\nsaved' : 'saved');
+      expect(hook.result.current.attachments[0]?.data.length).toBe(large.data.length);
+      expect(recoveryDraftToken()).toBeNull();
+    } finally {
+      hook.unmount();
+      vi.useRealTimers();
+    }
   });
 
   it('never resurrects an older image-only draft from the original HTML over a fresh reload', async () => {

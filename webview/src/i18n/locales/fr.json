@@ -89,6 +89,8 @@
     "optional": "Optional"
   },
   "chat": {
+    "mergeRecoveredDraft": "Ajouter le brouillon récupéré au texte actuel",
+    "discardRecoveredDraft": "Ignorer le brouillon récupéré",
     "codexImageRequired": "Codex ne peut pas envoyer {{file}}. Joignez une image non vide ou retirez le fichier.",
     "queueRecovery": {
       "label": "Récupération de la file d’attente",

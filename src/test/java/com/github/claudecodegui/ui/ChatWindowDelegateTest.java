@@ -313,21 +313,19 @@ public class ChatWindowDelegateTest {
      * no longer treats a {@code gemini-*} id as 1M.
      */
     @Test
-    public void geminiRecoveryLimitKeepsPrefixOnlyForGeminiProvider() {
-        assertEquals(1_000_000, ChatWindowDelegate.resolveModelContextLimitForRecovery(
-                "gemini",
-                "gemini-2.5-pro",
-                null,
-                null,
-                null
-        ));
-        assertEquals(200_000, ChatWindowDelegate.resolveModelContextLimitForRecovery(
-                "claude",
-                "gemini-2.5-pro",
-                null,
-                null,
-                null
-        ));
+    public void geminiRecoveryLimitKeepsPrefixOnlyForGeminiProvider() throws Exception {
+        Path settings = Files.createTempFile("claude-recovery", ".json");
+        Files.writeString(settings, "{\"env\":{\"CLAUDE_CODE_MAX_CONTEXT_TOKENS\":\"\"}}");
+        ClaudeContextWindowOverrideProvider.setInstanceForTests(ClaudeContextWindowOverrideProvider.createForTests(settings));
+        try {
+            assertEquals(1_000_000, ChatWindowDelegate.resolveModelContextLimitForRecovery(
+                    "gemini", "gemini-2.5-pro", null, null, null));
+            assertEquals(200_000, ChatWindowDelegate.resolveModelContextLimitForRecovery(
+                    "claude", "gemini-2.5-pro", null, null, null));
+        } finally {
+            ClaudeContextWindowOverrideProvider.setInstanceForTests(null);
+            Files.deleteIfExists(settings);
+        }
     }
 
     /**

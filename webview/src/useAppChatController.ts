@@ -416,7 +416,6 @@ export const useAppChatController = ({
     shouldEnqueue,
     requeue: requeueMessageQueue,
     markSteering: markQueuedSteering,
-    markSteered: markQueuedSteered,
     markSteeredUnconfirmed: markQueuedSteeredUnconfirmed,
     markSteeredFailed: markQueuedSteeredFailed,
     markSteeredRejected: markQueuedSteeredRejected,
@@ -441,7 +440,6 @@ export const useAppChatController = ({
   steerQueueRef.current = {
     peekQueuedMessage,
     markSteering: markQueuedSteering,
-    markSteered: markQueuedSteered,
     markSteeredUnconfirmed: markQueuedSteeredUnconfirmed,
     markSteeredFailed: markQueuedSteeredFailed,
     markSteeredRejected: markQueuedSteeredRejected,

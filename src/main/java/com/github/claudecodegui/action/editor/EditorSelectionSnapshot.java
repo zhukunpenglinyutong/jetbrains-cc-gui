@@ -40,6 +40,10 @@ public record EditorSelectionSnapshot(@NotNull Editor editor, @NotNull Document 
 
     /** Read only after the selection has settled, stopping at the first non-whitespace character. */
     public boolean hasCode() {
+        return hasCode(document, start, end);
+    }
+
+    static boolean hasCode(Document document, int start, int end) {
         CharSequence text = document.getCharsSequence();
         for (int i = start; i < end; i++) {
             if (!Character.isWhitespace(text.charAt(i))) {

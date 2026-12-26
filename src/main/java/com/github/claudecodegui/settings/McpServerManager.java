@@ -14,6 +14,7 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
@@ -92,13 +93,19 @@ public class McpServerManager {
      * @param projectPath the project path, used to read project-level MCP configuration
      */
     public List<JsonObject> getMcpServersWithProjectPath(String projectPath) throws IOException {
+        return loadSnapshot(projectPath).servers();
+    }
+
+    public record ServerSnapshot(String sourceToken, List<JsonObject> servers) { }
+
+    ServerSnapshot loadSnapshot(String projectPath) throws IOException {
         String token = sourceToken(projectPath);
         List<JsonObject> rows = loadServers(projectPath);
         if (!token.equals(sourceToken(projectPath))) {
             throw new IOException("MCP configuration source changed while loading");
         }
         rows.forEach(row -> row.addProperty("sourceToken", token));
-        return rows;
+        return new ServerSnapshot(token, rows);
     }
 
     private List<JsonObject> loadServers(String projectPath) throws IOException {
@@ -417,9 +424,12 @@ public class McpServerManager {
                 throw new IllegalStateException("MCP server changed before switching. Reload before editing.");
             }
         }
-        if (!java.util.Objects.equals(current.get("command"), original.get("command"))
-                || !java.util.Objects.equals(current.get("url"), original.get("url"))) {
-            throw new IllegalStateException("MCP endpoint changed. Reload before editing.");
+        // Never move unseen credentials, arguments or future options to a different endpoint.
+        for (String key : List.of("command", "url", "type")) {
+            if (!Objects.equals(current.get(key), original.get(key))
+                    || (!Objects.equals(edited.get(key), original.get(key)) && !current.equals(original))) {
+                throw new IllegalStateException("MCP endpoint changed. Reload before editing.");
+            }
         }
         Set<String> keys = new HashSet<>(original.keySet());
         keys.addAll(edited.keySet());

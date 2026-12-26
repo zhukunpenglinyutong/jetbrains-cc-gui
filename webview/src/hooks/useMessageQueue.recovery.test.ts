@@ -876,7 +876,7 @@ it.each(['folded', 'failed'])('marks a %s steer independently of a later failed 
   await waitFor(() => expect(result.current.recovery.status).toBe('error'));
   await act(async () => {
     result.current.markSteering(id);
-    if (receipt === 'folded') result.current.markSteered(id);
+    if (receipt === 'folded') result.current.removeSteeredRow(id);
     else result.current.markSteeredFailed(id);
   });
   expect(stored).toMatchObject([{ id, dispatching: true }]);

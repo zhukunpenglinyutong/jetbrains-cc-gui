@@ -89,6 +89,8 @@
     "optional": "Opcional"
   },
   "chat": {
+    "mergeRecoveredDraft": "Adicionar rascunho recuperado ao texto atual",
+    "discardRecoveredDraft": "Descartar rascunho recuperado",
     "codexImageRequired": "O Codex não pode enviar {{file}}. Anexe uma imagem não vazia ou remova o arquivo.",
     "queueRecovery": {
       "label": "Recuperação da fila",

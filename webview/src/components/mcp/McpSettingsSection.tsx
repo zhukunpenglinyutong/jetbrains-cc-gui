@@ -174,6 +174,7 @@ function McpProviderPanel({ currentProvider }: { currentProvider: McpProvider })
     handleCopyUrl,
     handleCopyConfig,
   } = useServerActions({
+    reloadNative: nativeCatalog.reloadMcp,
     sourceToken,
     messagePrefix,
     isCodexMode,

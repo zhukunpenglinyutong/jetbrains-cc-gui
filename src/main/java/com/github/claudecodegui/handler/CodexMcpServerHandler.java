@@ -319,9 +319,14 @@ public class CodexMcpServerHandler extends BaseMessageHandler {
 
             requireOriginalSource(server);
             server.addProperty("createOnly", true);
+            boolean deferRefresh = server.has("requestId") && server.has("deferRefresh")
+                    && server.remove("deferRefresh").getAsBoolean();
             codexMcpServerManager.upsertMcpServer(server);
 
             notifyMutation(content, true);
+            if (deferRefresh) {
+                return;
+            }
             String serverId = server.has("id") ? server.get("id").getAsString() : "unknown";
             LOG.info("[CodexMcpServerHandler] Added Codex MCP server: " + serverId);
 

@@ -246,7 +246,7 @@ export const ChatScreen = ({
     contextInfo, setContextInfo,
     setAddModelDialogOpen,
     addToast,
-    draftInput, setDraftInput,
+    draftInput, setDraftInput, pendingRecovery,
     openChangelogDialog,
     searchOpen, setSearchOpen,
   } = useUIState();
@@ -442,6 +442,12 @@ export const ChatScreen = ({
       )}
 
       <div className="input-area" ref={inputAreaRef}>
+        {pendingRecovery && (
+          <div className="draft-recovery" role="status">
+            <button type="button" onClick={pendingRecovery.restore}>{t('chat.mergeRecoveredDraft')}</button>
+            <button type="button" onClick={pendingRecovery.discard}>{t('chat.discardRecoveredDraft')}</button>
+          </div>
+        )}
         {currentView === 'chat' && (
           <CliUpdateNotice onOpenSettings={openCliSettings} />
         )}

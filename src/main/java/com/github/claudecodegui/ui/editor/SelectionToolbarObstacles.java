@@ -1,7 +1,6 @@
 package com.github.claudecodegui.ui.editor;
 
 import com.intellij.openapi.actionSystem.ActionToolbar;
-import com.intellij.openapi.application.ApplicationManager;
 import com.intellij.openapi.editor.Editor;
 import com.intellij.openapi.ui.popup.JBPopup;
 import org.jetbrains.annotations.NotNull;
@@ -45,7 +44,7 @@ final class SelectionToolbarObstacles {
                     if (ownContent != null && (child == ownContent || SwingUtilities.isDescendingFrom(ownContent, child))) {
                         return;
                     }
-                    ApplicationManager.getApplication().invokeLater(recheck);
+                    recheck.run();
                 }
             };
             layeredPane.addContainerListener(containerListener);
@@ -62,7 +61,7 @@ final class SelectionToolbarObstacles {
             if (event.getSource() == ownWindow) {
                 return;
             }
-            ApplicationManager.getApplication().invokeLater(recheck);
+            recheck.run();
         };
         Toolkit.getDefaultToolkit().addAWTEventListener(windowListener, AWTEvent.WINDOW_EVENT_MASK);
         windowOpenedListener = windowListener;

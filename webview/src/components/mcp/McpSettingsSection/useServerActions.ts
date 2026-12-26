@@ -14,6 +14,7 @@ export interface UseServerActionsOptions {
   isCodexMode: boolean;
   addToast: (message: string, type?: ToastMessage['type']) => void;
   loadServers: () => void;
+  reloadNative?: () => void;
   closeDropdown: () => void;
   t: (key: string, options?: Record<string, unknown>) => string;
 }
@@ -24,6 +25,7 @@ export function useServerActions({
   isCodexMode,
   addToast,
   loadServers,
+  reloadNative,
   closeDropdown,
   t,
 }: UseServerActionsOptions) {
@@ -40,6 +42,8 @@ export function useServerActions({
 
   const [syncPending, setSyncPending] = useState(false);
   const generation = useRef(0);
+  // The dialog can close while a write is in flight. Its provider may still need a refresh.
+  const providerGeneration = useRef(0);
   const createSource = useRef<string | undefined>(undefined);
   const savedEdit = useRef<McpServer | null>(null);
   const inFlight = useRef(new Map<string, Promise<boolean>>());
@@ -60,13 +64,14 @@ export function useServerActions({
     window.onMcpMutationResult = receive;
     return () => {
       generation.current++;
+      providerGeneration.current++;
       if (window.onMcpMutationResult === receive) delete window.onMcpMutationResult;
       requests.forEach(resolve => resolve(false));
     };
   }, [isCodexMode]);
 
   const mutate = useCallback((operation: 'add' | 'update' | 'delete' | 'retry' | 'toggle',
-    server: Pick<McpServer, 'id'> & Partial<McpServer>, onSaved?: (revision?: string) => void) => {
+    server: Pick<McpServer, 'id'> & Partial<McpServer> & { deferRefresh?: boolean }, onSaved?: (revision?: string) => void) => {
     if (operation === 'add') server = { ...server, sourceToken: createSource.current };
     const command = `${operation}_${messagePrefix}mcp_server`;
     const key = JSON.stringify([generation.current, command, server]);
@@ -75,7 +80,7 @@ export function useServerActions({
     const result = new Promise<boolean>(resolve => {
       const requestId = crypto.randomUUID();
       const timer = window.setTimeout(() => {
-        loadServers();
+        if (!server.deferRefresh) loadServers();
         pending.current.get(requestId)?.(false, undefined, true);
       }, 15000);
       const finish = (ok: boolean, syncFailed?: boolean, timedOut?: boolean, revision?: string) => {
@@ -87,7 +92,7 @@ export function useServerActions({
         if (syncFailed !== undefined) setSyncPending(syncFailed);
         if (timedOut) addToast(t('mcp.checkResult'), 'error');
         else if (!ok) addToast(`${t('toast.operationFailed')} ${server.id}`, 'error');
-        else if (!isCodexMode && !syncFailed) addToast(`${t(label)} ${server.id}`, 'success');
+        else if (!server.deferRefresh && !isCodexMode && !syncFailed) addToast(`${t(label)} ${server.id}`, 'success');
         resolve(ok);
       };
       pending.current.set(requestId, finish);
@@ -157,11 +162,25 @@ export function useServerActions({
   // Persist imported servers via the same save path as handleSaveServer
   const handleImportServers = useCallback(async (importedServers: McpServer[]) => {
     const batch = ++generation.current;
-    for (const [index, server] of importedServers.entries()) {
-      if (batch !== generation.current || !await mutate('add', server)) return index;
+    const provider = providerGeneration.current;
+    let saved = 0;
+    try {
+      for (const server of importedServers) {
+        if (batch !== generation.current || !await mutate('add', { ...server, deferRefresh: true })) break;
+        saved++;
+      }
+      return saved;
+    } finally {
+      // Refresh a partially saved batch too, including ambiguous timeout results.
+      if (provider === providerGeneration.current && importedServers.length) {
+        loadServers();
+        if (isCodexMode) reloadNative?.();
+        if (batch === generation.current && saved === importedServers.length) {
+          addToast(t('mcp.added') + ' ' + saved, 'success');
+        }
+      }
     }
-    return importedServers.length;
-  }, [mutate]);
+  }, [mutate, loadServers, isCodexMode, reloadNative, addToast, t]);
 
   // Save server
   const handleSaveServer = useCallback(async (server: McpServer) => {

@@ -114,14 +114,20 @@ export function createPreToolUseHook(permissionModeState, cwd = null, onModeChan
     }
     return normalizePermissionMode(permissionModeState);
   };
-  const updatePermissionMode = async (mode) => {
+  const updatePermissionMode = async (mode, approval) => {
     const normalized = normalizePermissionMode(mode);
     if (typeof onModeChange === 'function') {
-      // The runtime owns SDK acknowledgements and concurrent transitions. A
-      // superseded hook must not roll back the mode that the SDK already accepted.
-      await onModeChange(normalized);
+      const previous = readPermissionMode();
+      const applied = await onModeChange(normalized, approval);
+      if (approval && applied === false) return null;
+      // A simple mode setter may not support transactional confirmation.
+      if (approval && readPermissionMode() === normalized && !approval.confirm()) {
+        await onModeChange(previous);
+        return null;
+      }
       return readPermissionMode();
     }
+    if (approval && !approval.confirm()) return null;
     if (permissionModeState && typeof permissionModeState === 'object') {
       permissionModeState.value = normalized;
     }
@@ -193,7 +199,9 @@ export function createPreToolUseHook(permissionModeState, cwd = null, onModeChan
       // because ExitPlanMode is in SAFE_ALWAYS_ALLOW_TOOLS but needs special handling here)
       if (toolName === 'ExitPlanMode') {
         try {
-          const result = await requestPlanApproval(input?.tool_input, toolUseID, signal, updatePermissionMode);
+          const scope = permissionModeState?.executionScope;
+          const result = await requestPlanApproval(input?.tool_input, toolUseID, signal, (mode, confirm) =>
+            normalizePermissionMode(mode) === mode ? updatePermissionMode(mode, { signal, scope, confirm }) : null);
           if (result?.approved) {
             const nextMode = result.targetMode || 'default';
             return {

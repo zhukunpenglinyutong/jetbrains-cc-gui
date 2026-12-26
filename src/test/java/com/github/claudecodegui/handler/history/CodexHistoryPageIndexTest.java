@@ -882,6 +882,32 @@ public class CodexHistoryPageIndexTest {
     }
 
     @Test
+    public void oversizedDualUserRowsPairEvenAcrossAnAppend() throws Exception {
+        String text = "中".repeat(1_500_000);
+        String event = "{\"type\":\"event_msg\",\"payload\":{\"type\":\"user_message\",\"message\":\"" + text + "\"}}\n";
+        String response = "{\"type\":\"response_item\",\"payload\":{\"type\":\"message\",\"role\":\"user\","
+                + "\"content\":[{\"type\":\"input_text\",\"text\":\"" + text + "\"}]}}\n";
+        for (boolean eventFirst : new boolean[]{true, false}) {
+            Files.writeString(session, eventFirst ? event : response);
+            assertEquals(1, index.read(reader, "fixture", null, 5, () -> true).totalTurns);
+            Files.writeString(session, eventFirst ? response : event, StandardOpenOption.APPEND);
+            var page = index.read(reader, "fixture", null, 5, () -> true);
+            assertEquals(1, page.totalTurns);
+            assertEquals(text.length(), page.messages.get(0).get("content").getAsString().length());
+            assertEquals(1, HistoryMessageInjector.scanCodexHistoryPageUncached(reader, "fixture", null, 5, () -> true).totalTurns);
+        }
+
+        // Independent sends can have identical text. Preserve their IDs even when both spill to disk.
+        String first = event.replace("\"message\":", "\"client_id\":\"one\",\"message\":");
+        String next = response.replace("\"role\":", "\"client_id\":\"two\",\"role\":");
+        Files.writeString(session, first + next);
+        var separate = index.read(reader, "fixture", null, 5, () -> true);
+        assertEquals(2, separate.totalTurns);
+        assertEquals("one", separate.messages.get(0).getAsJsonObject("raw").get("clientMessageId").getAsString());
+        assertEquals("two", separate.messages.get(1).getAsJsonObject("raw").get("clientMessageId").getAsString());
+    }
+
+    @Test
     public void appendedCorrectionKeepsOneDirectoryEntryAndPreviewAcrossPages() throws Exception {
         Path ledger = Files.createDirectories(directory.resolve("steer-ledger")).resolve("codex-fixture.jsonl");
         CodexSteerLedger.setBaseDir(directory);
@@ -898,6 +924,7 @@ public class CodexHistoryPageIndexTest {
                     {"type":"event_msg","payload":{"type":"item_completed","thread_id":"fixture","item":{"type":"UserMessage","client_id":"steer-1","content":[{"type":"text","text":"correction"}]}}}
                     """ + assistant("answer") + user("next"), StandardOpenOption.APPEND);
             var page = index.read(reader, "fixture", null, 1, () -> true);
+            assertEquals(4, page.rawRecordCount);
             assertEquals(2, page.totalTurns);
             assertEquals(1, page.directory.size());
             var preview = index.read(reader, "fixture", 1, 1, () -> true);

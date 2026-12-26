@@ -445,13 +445,13 @@ public class McpConfigLossGuardTest {
         edit.addProperty("oldId", "a");
         edit.addProperty("originalEnabled", true);
         edit.add("originalSpec", edit.getAsJsonObject("server").deepCopy());
-        edit.getAsJsonObject("server").addProperty("command", "changed");
+        edit.getAsJsonObject("server").add("args", JsonParser.parseString("['new']"));
         Files.writeString(claudeJsonPath, initial.replace("1", "2"));
         manager.upsertMcpServer(edit, "/proj");
         assertEquals("global", manager.getMcpServers().get(0).getAsJsonObject("server").get("command").getAsString());
         assertEquals(2, manager.getMcpServersWithProjectPath("/proj").get(0).getAsJsonObject("server").get("future").getAsInt());
         String saved = Files.readString(claudeJsonPath);
-        edit.getAsJsonObject("server").addProperty("command", "conflicting");
+        edit.getAsJsonObject("server").add("args", JsonParser.parseString("['conflicting']"));
         org.junit.Assert.assertThrows(IllegalStateException.class, () -> manager.upsertMcpServer(edit, "/proj"));
         edit.addProperty("id", "taken");
         org.junit.Assert.assertThrows(IllegalStateException.class, () -> manager.upsertMcpServer(edit, "/proj"));
@@ -806,6 +806,22 @@ public class McpConfigLossGuardTest {
         row.add("oldId", row.get("id"));
         row.add("originalEnabled", row.get("enabled"));
         return row;
+    }
+
+    @Test
+    public void changingEndpointCannotInheritUnseenFields() throws Exception {
+        for (String endpoint : List.of("command", "url", "type")) {
+            String spec = "command".equals(endpoint) ? "{\"command\":\"old\"}" : "{\"url\":\"https://a.invalid\",\"type\":\"http\"}";
+            writeClaudeJson("{\"a\":" + spec + "}");
+            JsonObject edit = editRow(null);
+            edit.getAsJsonObject("server").addProperty(endpoint, "url".equals(endpoint) ? "https://b.invalid" : "sse");
+            JsonObject changed = readClaudeJson();
+            JsonObject concurrent = changed.getAsJsonObject("mcpServers").getAsJsonObject("a");
+            concurrent.add("command".equals(endpoint) ? "env" : "headers", JsonParser.parseString("{'Authorization':'synthetic-new'}"));
+            Files.writeString(claudeJsonPath, changed.toString());
+            org.junit.Assert.assertThrows(IllegalStateException.class, () -> manager.upsertMcpServer(edit));
+            assertEquals(changed, readClaudeJson());
+        }
     }
 
     @Test

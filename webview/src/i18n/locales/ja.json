@@ -87,6 +87,8 @@
     "optional": "Optional"
   },
   "chat": {
+    "mergeRecoveredDraft": "復元した下書きを現在の入力に追加",
+    "discardRecoveredDraft": "復元した下書きを破棄",
     "codexImageRequired": "Codex は {{file}} を送信できません。空でない画像を添付するか、ファイルを削除してください。",
     "queueRecovery": {
       "label": "キューの復元",
