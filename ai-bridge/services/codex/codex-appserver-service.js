@@ -32,7 +32,8 @@
 import { EventEmitter } from 'node:events';
 import { setTimeout as pause } from 'node:timers/promises';
 import { dressContextForTurn } from './codex-ide-context.js';
-import { projectCodexItemMessages } from './codex-item-projection.js';
+import { codexUserClientId, isUserMessageItemType, projectCodexItemMessages } from './codex-item-projection.js';
+import { recordCodexSteer } from './codex-steer-ledger.js';
 import { ASYNC_QUESTION_METHOD, normalizeAsyncQuestions, asyncQuestionAnswer, asyncQuestionDismissal }
   from './codex-async-questions.js';
 import { CodexAppServerClient, ClassifiedError } from './codex-appserver-client.js';
@@ -172,6 +173,12 @@ export class CodexAppServerService extends EventEmitter {
     // without trusting a browser supplied method name.
     this.pendingInteractions = new Map();
     this.seenAsyncQuestions = new Set();
+    /** threadId:turnId → steers awaiting the native turn's terminal. */
+    this.activeSteers = new Map();
+    // Attempts whose turn ended before the turn/steer reply resolved; the
+    // final receipt waits for the reply so a rejection cannot arrive after a
+    // folded claim (reconcile by thread, turn and attempt).
+    this.pendingSteerReceipts = new Map();
     // Session FIFO: at most one active send/compact/review operation.
     this.queue = [];
     this.activeOperationId = null;
@@ -835,7 +842,7 @@ export class CodexAppServerService extends EventEmitter {
     }
   }
 
-  #envelope({ kind, threadId = null, turnId = null, itemId = null, clientOperationId = null, payload = {} }) {
+  #envelope({ kind, threadId = null, turnId = null, itemId = null, clientOperationId = null, sessionId = null, payload = {} }) {
     const thread = threadId ? this.threads.get(threadId) : null;
     return {
       type: 'daemon',
@@ -850,6 +857,7 @@ export class CodexAppServerService extends EventEmitter {
       turnId: turnId ?? null,
       itemId: itemId ?? null,
       kind,
+      ...(sessionId ? { sessionId } : {}),
       payload,
     };
   }
@@ -1232,6 +1240,23 @@ export class CodexAppServerService extends EventEmitter {
     }
     operation.settled = true;
     if (outcome !== 'completed') this.#closeAsyncQuestions(operation.threadId, operation.nativeTurnId);
+    if (operation.threadId && operation.nativeTurnId) {
+      const key = `${operation.threadId}:${operation.nativeTurnId}`;
+      const steers = this.activeSteers.get(key) ?? [];
+      this.activeSteers.delete(key);
+      for (const steer of steers) {
+        if (steer.settled) continue;
+        steer.turnEnded = true;
+        if (steer.replyPending) {
+          // A late refusal still owns the result until the RPC resolves.
+          const pending = this.pendingSteerReceipts.get(key) ?? [];
+          pending.push(steer);
+          this.pendingSteerReceipts.set(key, pending);
+        } else {
+          this.#finalizeSteerReceipt(steer);
+        }
+      }
+    }
     operation.outcome = outcome;
     operation.dispatchPhase = 'terminal';
     for (const [key, item] of this.itemSnapshots) {
@@ -1583,6 +1608,14 @@ export class CodexAppServerService extends EventEmitter {
     const turnId = params?.turnId ?? null;
     const itemId = params?.item?.id ?? null;
     const itemType = params?.item?.type ?? params?.item?.itemType ?? null;
+    const steerClientId = codexUserClientId(params?.item);
+    if (turnId && steerClientId && method === 'item/completed' && isUserMessageItemType(itemType)) {
+      const key = `${threadId}:${turnId}`;
+      const steers = this.activeSteers.get(key) ?? this.pendingSteerReceipts.get(key);
+      const attempt = steers?.find(steer => steer.steerUuid === steerClientId
+        && steer.threadId === threadId && steer.turnId === turnId);
+      if (attempt && !attempt.settled) this.#finalizeSteerReceipt(attempt, true);
+    }
     let safeItem = this.privacyIndex?.redact(params?.item, { threadId, turnId, itemId }) ?? params?.item;
     if (['contextCompaction', 'reasoning'].includes(itemType) && safeItem && !safeItem.status) {
       safeItem = { ...safeItem, status: method === 'item/completed' ? 'completed' : 'inProgress' };
@@ -1785,6 +1818,15 @@ export class CodexAppServerService extends EventEmitter {
   }
 
   #emitItemMarkers(operation, item, { authoritative = false } = {}) {
+    let steerIds = null;
+    if (isUserMessageItemType(item?.type ?? item?.itemType)) {
+      const id = codexUserClientId(item);
+      const attempts = this.activeSteers.get(`${operation.threadId}:${operation.nativeTurnId}`);
+      const attempt = id && attempts?.find(steer => steer.steerUuid === id);
+      // The local bubble owns provisional updates. Only scoped completion can replace it.
+      if (attempt && !attempt.recorded) return;
+      if (attempt) steerIds = new Set([id]);
+    }
     const protectedItem = this.privacyIndex?.redact(item, {
       threadId: operation.threadId, turnId: operation.nativeTurnId,
       itemId: item?.id ?? null, callId: item?.callId ?? item?.call_id ?? null,
@@ -1792,6 +1834,7 @@ export class CodexAppServerService extends EventEmitter {
     for (const message of projectCodexItemMessages(protectedItem, {
       threadId: operation.threadId, turnId: operation.nativeTurnId,
       authoritative, kind: operation.kind,
+      steerIds,
     })) {
       const identities = operation.itemDisplayIdentities ??= new Map();
       const key = message.codexItemId;
@@ -2287,6 +2330,110 @@ export class CodexAppServerService extends EventEmitter {
     }
   }
 
+  /**
+   * Whether a queued message can be injected into the active native turn.
+   * Shared by the capability probe and the dispatch gate so the webview never
+   * renders a steer button that the daemon would immediately refuse.
+   */
+  canSteerActiveTurn({ threadId, turnId } = {}) {
+    const operation = this.activeOperationId ? this.operations.get(this.activeOperationId) : null;
+    if (!operation || operation.settled || operation.cancelRequested || !this.client?.alive) return false;
+    // A compaction or review turn binds a native turn id too, but the runtime
+    // refuses a steer into it; reporting support for one would only render a
+    // button the daemon immediately rejects.
+    if (operation.kind !== 'send') return false;
+    if (threadId && operation.threadId !== threadId) return false;
+    if (turnId && operation.nativeTurnId !== turnId) return false;
+    return !!operation.nativeTurnId;
+  }
+
+  /**
+   * Inject a queued message into the active native turn. Unlike the session
+   * FIFO, a steer must reach the app-server while the current operation is
+   * still running; a stale expectedTurnId must be refused so a late click
+   * cannot rewrite a later turn.
+   *
+   * The webview attempt id is the receipt key, so it is stored verbatim as
+   * `steerUuid`; this provider has no CLI UUID to substitute.
+   *
+   * @returns {{steerUuid: string, threadId: string, turnId: string}|null}
+   */
+  async steerActiveTurn({ threadId, turnId, text, attachments = [], steerUuid, sessionId, skills = [] }) {
+    if (!threadId || !turnId || !steerUuid || (sessionId && sessionId !== threadId)
+        || !this.canSteerActiveTurn({ threadId, turnId })) return null;
+    const operation = this.operations.get(this.activeOperationId);
+    const input = [];
+    const content = typeof text === 'string' ? text.trim() : '';
+    if (content) input.push({ type: 'text', text: content });
+    // Skills only load their instructions on turn/start. Never silently send a subset.
+    if (!Array.isArray(skills) || skills.length || !Array.isArray(attachments)) return null;
+    for (const attachment of attachments) {
+      if (typeof attachment?.path !== 'string' || !attachment.path.trim()) return null;
+      input.push({ type: 'localImage', path: attachment.path });
+    }
+    if (!input.length) return null;
+    // Codex echoes clientUserMessageId on the native user item.
+    const key = `${threadId}:${turnId}`;
+    const steers = this.activeSteers.get(key) ?? [];
+    const accepted = { steerUuid, threadId, turnId };
+    if (steers.some(steer => steer.steerUuid === steerUuid)) return accepted;
+    const attempt = {
+      ...accepted, key, clientOperationId: operation.clientOperationId,
+      replyPending: true, turnEnded: false, settled: false,
+    };
+    steers.push(attempt);
+    this.activeSteers.set(key, steers);
+    try {
+      const response = await this.client.request('turn/steer', {
+        threadId, expectedTurnId: turnId, input, clientUserMessageId: steerUuid,
+      }, { timeoutMs: this.asyncQuestionSteerTimeoutMs });
+      // A scoped native item wins even if the reply later contradicts it.
+      if (!attempt.settled && response?.turnId && response.turnId !== turnId) {
+        throw new ClassifiedError('DELIVERY_UNCONFIRMED', 'Codex acknowledged a different turn');
+      }
+    } catch (error) {
+      if (attempt.settled) return accepted;
+      if (error?.code === 'RPC_ERROR' || error?.phase === 'notWritten') {
+        this.#removeSteerAttempt(attempt);
+      }
+      throw error;
+    } finally {
+      attempt.replyPending = false;
+      if (attempt.turnEnded && !attempt.settled) this.#finalizeSteerReceipt(attempt);
+      if (attempt.recorded) await attempt.recorded;
+    }
+    return accepted;
+  }
+
+  // Only a native user item proves insertion. An acknowledgement merely
+  // means Codex accepted the request and may still discard it on interrupt.
+  #finalizeSteerReceipt(steer, delivered = false) {
+    if (steer.settled) return;
+    steer.settled = true;
+    if (steer.turnEnded) this.#removeSteerAttempt(steer);
+    if (delivered) steer.recorded = recordCodexSteer(steer);
+    this.emit('codex_event', this.#envelope({
+      kind: 'steerResult',
+      threadId: steer.threadId,
+      turnId: steer.turnId,
+      clientOperationId: steer.clientOperationId,
+      sessionId: steer.threadId,
+      payload: delivered
+        ? { steerId: steer.steerUuid, status: 'folded', atResult: false }
+        : { steerId: steer.steerUuid, status: 'undelivered', atResult: false, reason: 'delivery_unknown' },
+    }));
+  }
+
+  #removeSteerAttempt(attempt) {
+    attempt.settled = true;
+    const map = attempt.turnEnded ? this.pendingSteerReceipts : this.activeSteers;
+    const steers = map.get(attempt.key);
+    if (!steers) return;
+    const index = steers.indexOf(attempt);
+    if (index !== -1) steers.splice(index, 1);
+    if (!steers.length) map.delete(attempt.key);
+  }
+
   async #answerAsyncQuestion(id, interaction, result) {
     const answer = asyncQuestionAnswer(interaction.questions, result, interaction.itemId);
     if (answer === null || interaction.answering) return false;
@@ -2555,6 +2702,8 @@ export class CodexAppServerService extends EventEmitter {
     }
     this.queue = this.queue.filter((operation) => !operation.settled);
     this.pendingInteractions.clear();
+    this.activeSteers.clear();
+    this.pendingSteerReceipts.clear();
     this.pendingSettingsApplication?.resolve(false);
     this.pendingSettingsApplication = null;
     this.effectiveSettings = null;

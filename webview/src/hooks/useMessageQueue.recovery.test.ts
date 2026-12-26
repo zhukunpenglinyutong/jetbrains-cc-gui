@@ -655,21 +655,208 @@ it('rebinds without the provisional owner after the host rejects it for a replac
   expect(request.mock.calls.some(([value]) => value.action === 'write' && value.owner === 'history-owner')).toBe(true);
 });
 
-it.each(['steering', 'steered-failed'])('keeps a %s row out of ordinary recovery until explicitly retried', async status => {
+it.each(['steering', 'steered-unconfirmed', 'steered-failed'] as const)(
+  'round-trips a %s row with its status so reopening never sends it again', async status => {
+    const { result, unmount } = renderHook(() => useMessageQueue({
+      isLoading: true, onExecute: () => 'started', recoveryScope: scope,
+    }));
+    await waitFor(() => expect(result.current.recovery.status).toBe('saved'));
+    let id = '';
+    act(() => {
+      id = result.current.enqueue('follow-up');
+      result.current.markSteering(id);
+      if (status === 'steered-unconfirmed') result.current.markSteeredUnconfirmed(id);
+      if (status === 'steered-failed') result.current.markSteeredFailed(id, 'turn_failed');
+    });
+    await waitFor(() => expect(result.current.recovery.status).toBe('saved'));
+    // The backup keeps the delivery state: reopening must not turn a settled
+    // steer into a fresh queued message that auto-sends again.
+    await waitFor(() => expect(stored[0]).toMatchObject({
+      content: 'follow-up', status, dispatching: true,
+    }));
+    if (status === 'steered-failed') expect(stored[0].steerReason).toBe('turn_failed');
+    const backup = structuredClone(stored);
+    // A row that leaves the queue leaves the backup too.
+    act(() => result.current.removeSteeredRow(id));
+    await waitFor(() => expect(stored).toEqual([]));
+    unmount();
+
+    const execute = vi.fn(() => 'started' as const);
+    stored = structuredClone(backup);
+    candidates = [{ owner: 'closed', revision: 2, items: backup }];
+    const next = renderHook(() => useMessageQueue({
+      isLoading: false, onExecute: execute, recoveryScope: scope,
+    }));
+    await waitFor(() => expect(next.result.current.recovery.candidates[0]?.items[0]).toMatchObject({ id, status }));
+    // A settled row never comes back through ordinary bulk recovery.
+    await act(async () => next.result.current.recovery.restore());
+    expect(next.result.current.queue.find(row => row.id === id)).toBeUndefined();
+    // ONE explicit retry (opinion 5): the confirmed Requeue behind its dialog
+    // returns the row as a plain queued message directly — no second click to
+    // clear the review marker — and the paused restore never auto-sends it.
+    await act(async () => next.result.current.recovery.restore('closed', id));
+    const retried = next.result.current.queue.find(row => row.id === id);
+    expect(retried).toBeTruthy();
+    expect(retried!.status).toBeUndefined();
+    expect(retried!.steerReason).toBeUndefined();
+    expect(retried!.dispatching).toBeUndefined();
+    expect(next.result.current.recovery.paused).toBe(true);
+    expect(execute).not.toHaveBeenCalled();
+  },
+);
+
+/**
+ * A cold-restart host holds exactly the saved rows; retryItem and restore
+ * consume the selected row from the candidate owner into the live page, and
+ * discard removes it — same ownership rules as the real QueueRecoveryHandler.
+ */
+function mockOrphanHost(orphan: QueuedMessage & Record<string, unknown>) {
+  let hostItems: QueuedMessage[] = [structuredClone(orphan)];
+  request.mockImplementation(async value => {
+    if (value.action === 'bind') {
+      return { owner: 'active', revision: 0, candidates: [{ owner: 'closed', revision: 1, items: hostItems }] };
+    }
+    if (value.action === 'putAttachment') {
+      const blobHash = `blob-${value.attachment!.data}`;
+      blobs.set(blobHash, structuredClone(value.attachment!));
+      return { blobHash };
+    }
+    if (value.action === 'write') stored = materialize(value.items);
+    if (value.action === 'retryItem' || value.action === 'restore') {
+      const wanted = value.action === 'retryItem' ? value.itemId : value.requestedIds?.[0];
+      const picked = hostItems.filter(item => item.id === wanted);
+      hostItems = hostItems.filter(item => item.id !== wanted);
+      return { items: [...materialize(value.items), ...structuredClone(picked)],
+        candidates: [{ owner: 'closed', revision: 1, items: hostItems }] };
+    }
+    if (value.action === 'discard') {
+      if (value.itemId) hostItems = hostItems.filter(item => item.id !== value.itemId);
+      else if (value.requestedIds?.length) hostItems = hostItems.filter(item => !value.requestedIds!.includes(item.id));
+      else hostItems = [];
+      return { items: materialize(value.items), candidates: [{ owner: 'closed', revision: 1, items: hostItems }] };
+    }
+    return { items: stored, candidates: [{ owner: 'closed', revision: 1, items: hostItems }] };
+  });
+  return () => hostItems;
+}
+
+it.each(['claude', 'codex'] as const)('re-queues an orphan steering row with one explicit retry under %s', async provider => {
+  // Opinion 5: after a cold restart the saved steering row is an orphan — the
+  // page has no attempt left behind. ONE explicit retry behind its dialog
+  // returns it as a plain queued row (attachments kept), and Continue sending
+  // dispatches it as an ordinary message.
+  const orphan = { id: 'orphan', content: 'steered before restart', queuedAt: 1,
+    status: 'steering', dispatching: true, attachments: [file] } as QueuedMessage & Record<string, unknown>;
+  mockOrphanHost(orphan);
+  const execute = vi.fn(() => 'started' as const);
+  // Idle page: only the restore pause may gate dispatch, never a live turn.
   const { result } = renderHook(() => useMessageQueue({
-    isLoading: true, onExecute: () => 'started', recoveryScope: { ...scope, provider: 'claude' },
+    isLoading: false, onExecute: execute, recoveryScope: { ...scope, provider },
+  }));
+  await waitFor(() => expect(result.current.recovery.candidates[0]?.items[0]).toMatchObject({ id: 'orphan', status: 'steering' }));
+
+  await act(async () => result.current.recovery.restore('closed', 'orphan'));
+  const retried = result.current.queue.find(row => row.id === 'orphan');
+  expect(retried).toBeTruthy();
+  // One step: no steer outcome, no review marker, nothing lost.
+  expect(retried!.status).toBeUndefined();
+  expect(retried!.dispatching).toBeUndefined();
+  expect(retried!.attachments).toEqual([file]);
+  // Restoring pauses the queue, so it still never auto-sends.
+  expect(result.current.recovery.paused).toBe(true);
+  expect(execute).not.toHaveBeenCalled();
+
+  // Continue sending dispatches it exactly once.
+  act(() => result.current.recovery.resume());
+  await waitFor(() => expect(execute).toHaveBeenCalledExactlyOnceWith('steered before restart', [file], {}));
+});
+
+it.each(['claude', 'codex'])('keeps a committed retry actionable after a lost %s reply', async provider => {
+  const orphan = { id: 'orphan', content: 'before restart', queuedAt: 1, status: 'steering' as const,
+    steerAttemptId: 'old', dispatching: true, attachments: [file], quotes: { q: 'quote' },
+    skills: [{ name: 'check', path: '/one/SKILL.md' }],
+    fileTags: ['/one/code.ts', '/two with spaces/code.ts'].map(absolutePath => ({ absolutePath, displayPath: 'code.ts' })) };
+  mockOrphanHost(orphan);
+  const original = request.getMockImplementation()!;
+  request.mockImplementation(async value => {
+    if (value.action === 'retryItem') {
+      const reply = await original(value);
+      stored = reply.items!.map(row => ({ ...row, dispatching: false }));
+      throw new Error('QUEUE_RESTORE_UNCONFIRMED');
+    }
+    return original(value);
+  });
+  const execute = vi.fn(() => 'started' as const);
+  const { result } = renderHook(() => useMessageQueue({ isLoading: false, onExecute: execute,
+    recoveryScope: { ...scope, provider } }));
+  await waitFor(() => expect(result.current.recovery.candidates).toHaveLength(1));
+  await act(async () => result.current.recovery.restore('closed', 'orphan'));
+  expect(result.current.recovery.unconfirmed).toBe(true);
+  await act(async () => result.current.recovery.retry());
+  const row = result.current.queue[0];
+  expect(row).toMatchObject({ id: 'orphan', attachments: [file], content: 'before restart' });
+  expect(Object.values(row.quotes!)).toEqual(['quote']);
+  expect(row.steerAttemptId).toBeUndefined();
+  expect(row.status).toBeUndefined();
+  expect(result.current.recovery.paused).toBe(true);
+  expect(execute).not.toHaveBeenCalled();
+  act(() => result.current.recovery.resume());
+  await waitFor(() => expect(execute).toHaveBeenCalledExactlyOnceWith('before restart', [file], {},
+    expect.objectContaining({ skills: orphan.skills, fileTags: orphan.fileTags })));
+});
+
+it('discards an orphan steering row instead of leaving it stranded', async () => {
+  const orphan = { id: 'orphan', content: 'steered before restart', queuedAt: 1,
+    status: 'steering', dispatching: true } as QueuedMessage & Record<string, unknown>;
+  const host = mockOrphanHost(orphan);
+  const execute = vi.fn(() => 'started' as const);
+  const { result } = renderHook(() => useMessageQueue({
+    isLoading: false, onExecute: execute, recoveryScope: scope,
+  }));
+  await waitFor(() => expect(result.current.recovery.candidates[0]?.items[0]).toMatchObject({ id: 'orphan', status: 'steering' }));
+
+  // Discard the host row (the review entry before restore): gone, never sent.
+  await act(async () => result.current.recovery.discard('closed', 'orphan'));
+  expect(result.current.queue.find(row => row.id === 'orphan')).toBeUndefined();
+  expect(host()).toEqual([]);
+  expect(execute).not.toHaveBeenCalled();
+});
+
+it('discards a restored orphan row through its live review entry', async () => {
+  const orphan = { id: 'orphan', content: 'steered before restart', queuedAt: 1,
+    status: 'steering', dispatching: true } as QueuedMessage & Record<string, unknown>;
+  mockOrphanHost(orphan);
+  const execute = vi.fn(() => 'started' as const);
+  const { result } = renderHook(() => useMessageQueue({
+    isLoading: true, onExecute: execute, recoveryScope: scope,
+  }));
+  await waitFor(() => expect(result.current.recovery.candidates[0]?.items[0]).toMatchObject({ id: 'orphan', status: 'steering' }));
+  // Explicit retry brings the host row into the live queue.
+  await act(async () => result.current.recovery.restore('closed', 'orphan'));
+  expect(result.current.queue.find(row => row.id === 'orphan')).toBeTruthy();
+  // The live review entry's Remove (owner '' + id) discards the row in place.
+  await act(async () => result.current.recovery.discard('', 'orphan'));
+  expect(result.current.queue.find(row => row.id === 'orphan')).toBeUndefined();
+  expect(execute).not.toHaveBeenCalled();
+});
+
+it('keeps a settled row without re-marking it as possibly sent when its pending flag is rebuilt', async () => {
+  // A settled row already states what happened. Rebuilding the pending marker
+  // must not force it into manual review as if its delivery were unknown.
+  candidates = [{ owner: 'closed', revision: 1, items: [
+    { id: 'settled', content: 'already sent', queuedAt: 1, status: 'steered-failed', verifyPending: true },
+  ] }];
+  const execute = vi.fn(() => 'started' as const);
+  const { result } = renderHook(() => useMessageQueue({
+    isLoading: false, onExecute: execute, recoveryScope: scope,
   }));
   await waitFor(() => expect(result.current.recovery.status).toBe('saved'));
-  act(() => {
-    const id = result.current.enqueue('follow-up');
-    result.current.markSteering(id);
-    if (status === 'steered-failed') result.current.markSteeredFailed(id);
-  });
-  await waitFor(() => expect(result.current.recovery.status).toBe('saved'));
-  await waitFor(() => expect(stored[0]).toMatchObject({ content: 'follow-up', dispatching: true }));
-  expect(stored[0]).not.toHaveProperty('status');
-  act(() => result.current.markSteered(result.current.queue[0].id));
-  await waitFor(() => expect(stored).toEqual([]));
+  expect(result.current.recovery.candidates[0]?.items[0]).toMatchObject({ status: 'steered-failed' });
+  expect(result.current.recovery.candidates[0]?.items[0].dispatching).toBeUndefined();
+
+  await act(async () => result.current.recovery.restore());
+  expect(result.current.queue.find(row => row.id === 'settled')).toMatchObject({ status: 'steered-failed' });
+  expect(execute).not.toHaveBeenCalled();
 });
 
 it.each(['folded', 'failed'])('marks a %s steer independently of a later failed upload', async receipt => {

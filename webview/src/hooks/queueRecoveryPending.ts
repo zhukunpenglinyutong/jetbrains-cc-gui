@@ -37,7 +37,12 @@ function stillPending(id: string) {
 export function checkPendingRows(candidates: QueueBackup[]): QueueBackup[] {
   return candidates.map(candidate => ({
     ...candidate,
+    // A row that already carries a delivery status (steering, steered,
+    // steered-unconfirmed, steered-failed) states its own outcome: it is never
+    // handed to the idle dispatcher, so the pending marker must not re-mark it
+    // as possibly sent.
     items: candidate.items.map(item => item.verifyPending && !item.dispatching && !stillPending(item.id)
+      && (item.status === undefined || item.status === 'queued')
       ? { ...item, dispatching: true }
       : item),
   }));

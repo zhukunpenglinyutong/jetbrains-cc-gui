@@ -360,15 +360,55 @@
   font-size: 12px;
 }
 
-/* Non-queued rows (steering / steered / steered-failed) are settled: they stay
-   visible but cannot be edited or dragged, so they read as muted. */
+/* Non-queued rows (steering / steered / steered-unconfirmed /
+   steered-failed) are settled: they stay visible but cannot be edited or
+   dragged, so they read as muted. */
 .message-queue-item-steering,
-.message-queue-item-steered {
+.message-queue-item-steered,
+.message-queue-item-steered-unconfirmed {
   opacity: 0.7;
 }
 
 .message-queue-item-steered-failed {
   border-color: var(--error-color);
+}
+
+/* The visible state of a steered row. Each row states its own outcome, so the
+   user can tell which queued message was inserted, refused or left behind. */
+.message-queue-state {
+  flex: none;
+  font-size: 11px;
+  line-height: 1.4;
+  padding: 1px 6px;
+  border-radius: 3px;
+  border: 1px solid var(--error-color);
+  color: var(--error-color);
+  background: color-mix(in srgb, var(--error-color) 8%, transparent);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 45%;
+}
+
+.message-queue-state-queued,
+.message-queue-state-steering {
+  border-color: var(--accent-primary);
+  color: var(--accent-primary);
+  background: color-mix(in srgb, var(--accent-primary) 8%, transparent);
+}
+
+.message-queue-state-steered {
+  border-color: var(--accent-primary);
+  color: var(--accent-primary);
+  background: color-mix(in srgb, var(--accent-primary) 8%, transparent);
+}
+
+/* An unconfirmed steer is neither confirmed nor failed: it stays neutral so
+   it is never read as a delivered message. */
+.message-queue-state-steered-unconfirmed {
+  border-color: var(--text-secondary);
+  color: var(--text-secondary);
+  background: color-mix(in srgb, var(--text-secondary) 8%, transparent);
 }
 
 /* Light theme adaptation */

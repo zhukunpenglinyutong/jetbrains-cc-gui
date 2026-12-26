@@ -318,6 +318,11 @@ public final class QueueRecoveryStore {
                     continue;
                 }
                 item.remove("dispatching");
+                if (itemId != null || (item.has("status") && "steering".equals(string(item, "status")))) {
+                    item.remove("status");
+                    item.remove("steerReason");
+                    item.remove("steerAttemptId");
+                }
                 if (ids.add(id)) {
                     merged.add(item);
                 }

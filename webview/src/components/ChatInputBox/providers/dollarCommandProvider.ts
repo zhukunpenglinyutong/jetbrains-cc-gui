@@ -1,4 +1,6 @@
 import type { CommandItem, DropdownItemData } from '../types';
+import { selectedNativeSkills, selectedCodexSkillInputs } from './codexSkillSelection';
+export { selectedCodexSkillInputs } from './codexSkillSelection';
 import { debugLog, debugWarn } from '../../../utils/debug.js';
 import { sendBridgeEvent } from '../../../utils/bridge';
 import i18n from '../../../i18n/config';
@@ -28,7 +30,6 @@ let callbackRegistered = false;
 let nativeCatalogActive = false;
 let pendingScanId: string | undefined;
 let allowLegacyScan = true;
-const selectedNativeSkills = new Map<string, { name: string; path: string }>();
 let pendingWaiters: Array<() => void> = [];
 // Match slash-command wait: Codex skill scan is local but can hitch on large trees,
 // and the merged picker would otherwise return commands while skills are still in flight.
@@ -295,10 +296,14 @@ export function rememberNativeCodexSkill(command: CommandItem): boolean {
   return true;
 }
 
-/** Passes selected skill identities as metadata without expanding file contents. */
-export function selectedCodexSkillInputs(text: string): Array<{ name: string; path: string }> {
-  return Array.from(selectedNativeSkills.values()).filter((skill) => {
-    const escaped = skill.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    return new RegExp(`\\$${escaped}(?=$|\\s|[.,;:!?])`, 'u').test(text);
-  });
+/** Never replace an active draft's same-name choice or revive a stale catalog entry. */
+export function restoreQueuedCodexSkills(skills: { name: string; path: string }[], draft: string): boolean {
+  const current = selectedCodexSkillInputs(draft);
+  if (skills.some(({ name, path }) =>
+    current.some(skill => skill.name === name && skill.path !== path)
+    || !cachedCommands.some(item => item.nativeSkillPath === path && item.label === '$' + name))) {
+    return false;
+  }
+  for (const skill of skills) selectedNativeSkills.set(skill.name, skill);
+  return true;
 }

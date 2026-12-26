@@ -153,5 +153,14 @@ public class HistoryTurnDirectoryTest {
         assertEquals(List.of(rows.get(0), answer),
                 HistoryTurnDirectory.selectNativeTurn(List.of(rows.get(0), answer, rows.get(1)), "b"));
         assertThrows(IllegalStateException.class, () -> HistoryTurnDirectory.selectNativeTurn(rows, "a"));
+        JsonObject correction = JsonParser.parseString("""
+                {"type":"user","content":"correction","raw":{"uuid":"fix","steered":true,"steerId":"attempt"}}
+                """).getAsJsonObject();
+        JsonObject deferred = correction.deepCopy();
+        deferred.addProperty("steerDeferred", true);
+        deferred.getAsJsonObject("raw").addProperty("uuid", "next");
+        var messages = List.of(rows.get(0), correction, answer, deferred);
+        assertEquals(messages.subList(0, 3), HistoryTurnDirectory.selectNativeTurn(messages, "b"));
+        assertEquals(List.of(deferred), HistoryTurnDirectory.selectNativeTurn(messages, "next"));
     }
 }

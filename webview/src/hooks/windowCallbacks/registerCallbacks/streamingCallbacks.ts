@@ -662,6 +662,7 @@ export function registerStreamingCallbacks(options: UseWindowCallbacksOptions, f
       // older turn, so its attempts stay pending.
       if (!(isPendingStreamStartActive() && !isSessionTransitionPreparing())) {
         options.steerCallbacksRef?.current?.settleUnsettledAtStreamEnd();
+        if (options.currentProviderRef.current === 'codex') options.resetSteerCapabilities?.();
       }
       flushDeferredInterTurnOutput?.();
       return;
@@ -1029,6 +1030,7 @@ export function registerStreamingCallbacks(options: UseWindowCallbacksOptions, f
     // A suppressed end belongs to an older turn, whose steers stay pending.
     if (!suppressLoadingReset) {
       options.steerCallbacksRef?.current?.settleUnsettledAtStreamEnd();
+      if (options.currentProviderRef.current === 'codex') options.resetSteerCapabilities?.();
     }
 
     // Mark this turn as processed — idempotency guard for dual-path delivery

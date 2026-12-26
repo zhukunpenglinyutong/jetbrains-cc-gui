@@ -324,6 +324,78 @@ describe('MessageList paged collapse', () => {
     expect(onTurnWindowChange).toHaveBeenLastCalledWith(expect.objectContaining({ hiddenTurns: 20 }));
   });
 
+  it('keeps one steer correction inside its turn instead of splitting the preview', () => {
+    // 附加 1: a transcript where turn 1 carries two corrections — a folded
+    // steer and a reloaded row the backstop degraded to unconfirmed (its
+    // replay lost the steered flag, only the attempt id survives). Counting
+    // either as a human turn start splits the single turn at the correction:
+    // the directory preview then shows the prompt (and corrections) with the
+    // answer hidden behind the pagination boundary. Prompt + corrections +
+    // answer must stay one turn.
+    const messages = [
+      { type: 'user', content: 'Question 1', id: 'q1' },
+      { type: 'assistant', content: 'Opening', id: 'a1' },
+      { type: 'user', content: 'Use B', id: 's1', steered: true, steerId: 'steer-1', raw: { steered: true, steerId: 'steer-1' } },
+      { type: 'assistant', content: 'Middle', id: 'a2' },
+      { type: 'user', content: 'Use C', id: 's2', steerUnconfirmed: true, raw: { steerId: 'steer-2' } },
+      { type: 'assistant', content: 'Answer', id: 'a3' },
+      { type: 'user', content: 'Question 2', id: 'q2' },
+      { type: 'assistant', content: 'Answer 2', id: 'a4' },
+    ] as unknown as ClaudeMessage[];
+    const onTurnWindowChange = vi.fn();
+    render(
+      <MessageList
+        messages={messages}
+        messageKeys={keysFor(messages)}
+        streamingActive={false}
+        isThinking={false}
+        loading={false}
+        loadingStartTime={null}
+        t={t}
+        getMessageText={noopGetText}
+        getContentBlocks={noopGetBlocks}
+        findToolResult={noopFindToolResult}
+        extractMarkdownContent={noopExtractMd}
+        messagesEndRef={createRef<HTMLDivElement>()}
+        onTurnWindowChange={onTurnWindowChange}
+      />,
+    );
+
+    // Two human turns: indices 0 and 6 — neither steer row is a boundary.
+    expect(onTurnWindowChange).toHaveBeenLastCalledWith(expect.objectContaining({ startIndexes: [0, 6] }));
+  });
+
+  it('treats only a non-deferred steer row as turn-continuing', () => {
+    // A deferred steer ran as its own separate turn (turnScope's continuesTurn
+    // rule): it legitimately starts a new boundary, unlike an injected one.
+    const messages = [
+      { type: 'user', content: 'Question 1', id: 'q1' },
+      { type: 'assistant', content: 'Opening', id: 'a1' },
+      { type: 'user', content: 'Use B', id: 's1', steerDeferred: true },
+      { type: 'assistant', content: 'Answer', id: 'a2' },
+    ] as unknown as ClaudeMessage[];
+    const onTurnWindowChange = vi.fn();
+    render(
+      <MessageList
+        messages={messages}
+        messageKeys={keysFor(messages)}
+        streamingActive={false}
+        isThinking={false}
+        loading={false}
+        loadingStartTime={null}
+        t={t}
+        getMessageText={noopGetText}
+        getContentBlocks={noopGetBlocks}
+        findToolResult={noopFindToolResult}
+        extractMarkdownContent={noopExtractMd}
+        messagesEndRef={createRef<HTMLDivElement>()}
+        onTurnWindowChange={onTurnWindowChange}
+      />,
+    );
+
+    expect(onTurnWindowChange).toHaveBeenLastCalledWith(expect.objectContaining({ startIndexes: [0, 2] }));
+  });
+
   it('resets revealed turns when id-less history messages switch sessions', () => {
     const firstSession = makeMessages(40).map(({ id: _id, ...message }, index) => ({
       ...message,

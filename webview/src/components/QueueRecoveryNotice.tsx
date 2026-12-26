@@ -46,6 +46,22 @@ export function QueueRecoveryNotice({ recovery, queue }: Props) {
   const needsReview: { owner: string; item: QueueBackup['items'][number] }[] = [];
   let pending = 0;
   let pausedCount = 0;
+  // The live queue wins over the host candidates: an entry restored into the
+  // queue is rendered from the queue itself, so a steer row must carry its own
+  // outcome label there instead of the generic "delivery uncertain" copy.
+  const liveById = new Map(queue.map(row => [row.id, row]));
+  const stateCopy = (item: QueuedMessage): string | null => {
+    if (item.status === 'steering') return t('chat.queue.steering');
+    if (item.status === 'steered') return t('chat.queue.steered');
+    if (item.status === 'steered-unconfirmed') return t('chat.queue.steeredUnconfirmed');
+    if (item.status === 'steered-failed') return t('chat.queue.steeredFailed');
+    return null;
+  };
+  const reviewText = (item: QueuedMessage, damaged: boolean): string => {
+    const steer = stateCopy(item);
+    if (damaged) return t('chat.queueRecovery.damaged');
+    return steer ?? t('chat.queueRecovery.uncertain');
+  };
   for (const { owner, items } of candidates) {
     for (const item of items) {
       if (item.dispatching || item.error) needsReview.push({ owner, item });
@@ -53,8 +69,14 @@ export function QueueRecoveryNotice({ recovery, queue }: Props) {
     }
   }
   for (const item of queue) {
-    if (item.dispatching) needsReview.push({ owner: '', item });
-    else if (recovery.paused && (!item.status || item.status === 'queued')) pausedCount++;
+    if (item.dispatching) {
+      // A row already restored to the live queue needs no second review entry
+      // from the host candidate list — it is decided through the queue row.
+      for (let i = needsReview.length - 1; i >= 0; i--) {
+        if (needsReview[i].item.id === item.id) needsReview.splice(i, 1);
+      }
+      needsReview.push({ owner: '', item });
+    } else if (recovery.paused && (!item.status || item.status === 'queued')) pausedCount++;
   }
 
   // Background writes must not take space or trigger live announcements.
@@ -92,7 +114,7 @@ export function QueueRecoveryNotice({ recovery, queue }: Props) {
       {needsReview.map(({ owner, item }) => <div className="queue-recovery-review" key={`${owner}:${item.id}`}>
         <div className="queue-recovery-review-copy">
           <span className="queue-recovery-review-status">
-            {t(item.error ? 'chat.queueRecovery.damaged' : 'chat.queueRecovery.uncertain')}
+            {reviewText(liveById.get(item.id) ?? item, !!item.error)}
           </span>
           <span className="queue-recovery-preview" title={item.content}>
             {item.content || item.attachments?.map(attachment => attachment.fileName).join(', ')}

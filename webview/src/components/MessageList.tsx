@@ -32,7 +32,22 @@ function isHumanUserMessage(message: ClaudeMessage): boolean {
     typeof nestedMessage === 'object' && nestedMessage !== null ? nestedMessage.content : undefined
   );
 
-  if (message.steered || raw?.steered === true || raw?.isCompactSummary || raw?.isMeta || raw?.toolUseResult) return false;
+  // A steer correction continues the turn it was injected into. Counting it as
+  // a human turn start would split one turn at the steer boundary, so the
+  // directory preview of that turn shows the prompt and corrections without
+  // the answer (the paging boundary hides everything before it). Every row
+  // carrying a steer identity — live bubble, pending badge, unconfirmed
+  // backstop, or the persisted copy — stays inside its original turn. A
+  // deferred steer is the exception: the CLI ran it as a separate turn, so it
+  // starts that turn (mirrors turnScope's continuesTurn rule).
+  // A row the history already marks as deferred (Java writes raw.steered =
+  // false beside the attempt id) ran as its own turn, exactly like the live
+  // steerDeferred flag.
+  const steerDeferredRow = message.steerDeferred === true || raw?.steered === false;
+  const steerContinuesTurn = !steerDeferredRow && (message.steered === true
+    || raw?.steered === true
+    || !!message.steerId || !!raw?.steerId || message.steerPending === true || message.steerUnconfirmed === true);
+  if (steerContinuesTurn || raw?.isCompactSummary || raw?.isMeta || raw?.toolUseResult) return false;
   if (Array.isArray(rawContent)) {
     return rawContent.some((block) => block
       && typeof block === 'object'

@@ -24,7 +24,9 @@ import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -66,6 +68,9 @@ public class SessionHandler extends BaseMessageHandler {
      */
     private final AtomicInteger sendsBeforeTurnStart = new AtomicInteger();
 
+    // Chain only dispatch calls. Waiting for receipts would block later steers.
+    private final Map<String, CompletableFuture<Void>> steerTails = new ConcurrentHashMap<>();
+
     private final Runnable clearPendingPermissions;
 
     /**
@@ -75,23 +80,35 @@ public class SessionHandler extends BaseMessageHandler {
         private final String steerId;
         private final String text;
         private final List<ClaudeSession.Attachment> attachments;
+        private final List<String> fileTagPaths;
         private final String sessionId;
         private final String runtimeSessionEpoch;
+        private final String threadId;
+        private final String turnId;
+        private final com.google.gson.JsonArray skills;
         private final ClaudeSession session;
 
         SteerRequest(
                 String steerId,
                 String text,
                 List<ClaudeSession.Attachment> attachments,
+                List<String> fileTagPaths,
                 String sessionId,
                 String runtimeSessionEpoch,
+                String threadId,
+                String turnId,
+                com.google.gson.JsonArray skills,
                 ClaudeSession session
         ) {
             this.steerId = steerId;
             this.text = text;
             this.attachments = attachments;
+            this.fileTagPaths = fileTagPaths;
             this.sessionId = sessionId;
             this.runtimeSessionEpoch = runtimeSessionEpoch;
+            this.threadId = threadId;
+            this.turnId = turnId;
+            this.skills = skills;
             this.session = session;
         }
 
@@ -106,6 +123,26 @@ public class SessionHandler extends BaseMessageHandler {
         /** Attachments to carry, or null when the payload had none. */
         public List<ClaudeSession.Attachment> getAttachments() {
             return attachments;
+        }
+
+        /** Selected file references for Codex context injection, or null. */
+        public List<String> getFileTagPaths() {
+            return fileTagPaths;
+        }
+
+        /** Selected Codex skill identities, or null when none were selected. */
+        public com.google.gson.JsonArray getSkills() {
+            return skills;
+        }
+
+        /** Native thread captured at click time, or null. */
+        public String getThreadId() {
+            return threadId;
+        }
+
+        /** Native turn captured at click time, or null. */
+        public String getTurnId() {
+            return turnId;
         }
 
         public String getSessionId() {
@@ -152,7 +189,7 @@ public class SessionHandler extends BaseMessageHandler {
                 handleSteerMessage(content);
                 return true;
             case "steerCapabilitiesRequest":
-                handleSteerCapabilitiesRequest();
+                handleSteerCapabilitiesRequest(content);
                 return true;
             case "interrupt_session":
                 LOG.debug("[SessionHandler] 处理: interrupt_session");
@@ -481,14 +518,14 @@ public class SessionHandler extends BaseMessageHandler {
      * than a cached flag. It runs off the JCEF UI thread: the probe reaches the
      * daemon and may wait for its reply.
      */
-    private void handleSteerCapabilitiesRequest() {
+    private void handleSteerCapabilitiesRequest(String requestId) {
         ClaudeSession session = context.getSession();
         if (session == null) {
             return;
         }
         CompletableFuture.runAsync(() -> {
             try {
-                session.requestSteerCapabilities();
+                session.requestSteerCapabilities(requestId);
             } catch (Throwable t) {
                 LOG.warn("[SessionHandler] steer capability probe failed: " + t.getMessage());
             }
@@ -537,7 +574,7 @@ public class SessionHandler extends BaseMessageHandler {
         // and refuse instead of injecting into the new turn.
         String payloadSessionId = stringOrEmpty(payload, "sessionId");
         String runtimeSessionEpoch = stringOrEmpty(payload, "runtimeSessionEpoch");
-        if (runtimeSessionEpoch.isBlank() && session != null) {
+        if (runtimeSessionEpoch.isBlank() && session != null && !"codex".equals(session.getProvider())) {
             runtimeSessionEpoch = session.getRuntimeSessionEpoch();
         }
 
@@ -545,12 +582,12 @@ public class SessionHandler extends BaseMessageHandler {
             // Never log the raw value: the pattern exists to keep log lines inert.
             LOG.warn("[SessionHandler] Rejecting steer with a malformed steerId ("
                     + steerId.length() + " chars)");
-            notifySteerRejected(steerId, sessionId, "invalid_steer_id");
+            notifySteerRejected(steerId, sessionId, "invalid_steer_id", payload);
             return;
         }
         if (text.length() > MAX_STEER_TEXT_CHARS) {
             LOG.warn("[SessionHandler] Rejecting oversized steer (" + text.length() + " chars)");
-            notifySteerRejected(steerId, sessionId, "message_too_large");
+            notifySteerRejected(steerId, sessionId, "message_too_large", payload);
             return;
         }
 
@@ -559,51 +596,103 @@ public class SessionHandler extends BaseMessageHandler {
             attachments = parseSteerAttachments(payload);
         } catch (Exception e) {
             LOG.warn("[SessionHandler] Failed to read steer attachments: " + e.getMessage());
-            notifySteerRejected(steerId, sessionId, "invalid_steer_id");
+            notifySteerRejected(steerId, sessionId, "attachment_failed", payload);
             return;
         }
         if (attachments.size() > MAX_STEER_ATTACHMENTS) {
             LOG.warn("[SessionHandler] Rejecting steer with " + attachments.size() + " attachments");
-            notifySteerRejected(steerId, sessionId, "attachment_limit");
+            notifySteerRejected(steerId, sessionId, "attachment_limit", payload);
             return;
         }
 
         if (session == null || sessionId == null || sessionId.isBlank()) {
             LOG.info("[SessionHandler] Rejecting steer without a bound session");
-            notifySteerRejected(steerId, sessionId, "invalid_session");
+            notifySteerRejected(steerId, sessionId, "invalid_session", payload);
             return;
         }
+
+        // Selected file references travel the same context-injection path as a
+        // normal send: the session resolves them into the steered message text.
+        List<String> fileTagPaths = parseSteerFileTags(payload);
+        // The native turn the webview recorded when the steer was clicked. The
+        // daemon validates these against its active turn so a steer aimed at a
+        // finished turn is refused instead of folding into a newer one.
+        String clickThreadId = stringOrEmpty(payload, "threadId");
+        String clickTurnId = stringOrEmpty(payload, "turnId");
+        // Preserve selections from older clients so Codex can reject the whole
+        // steer when a skill requires a fresh turn.
+        JsonArray skills = parseSteerSkills(payload);
 
         SteerRequest request = new SteerRequest(
                 steerId,
                 text,
                 attachments.isEmpty() ? null : attachments,
-                payloadSessionId.isBlank() ? sessionId : payloadSessionId,
+                fileTagPaths,
+                payloadSessionId.isBlank() && !"codex".equals(session.getProvider()) ? sessionId : payloadSessionId,
                 runtimeSessionEpoch,
+                clickThreadId.isBlank() ? null : clickThreadId,
+                clickTurnId.isBlank() ? null : clickTurnId,
+                skills,
                 session
         );
         final String finalSteerId = steerId;
         final String finalSessionId = request.getSessionId();
-        CompletableFuture.runAsync(() -> {
+        final ClaudeSession finalSession = session;
+        // Serialize dispatch entry per session before any reference resolution,
+        // so two concurrent steers reach the daemon in arrival order (review
+        // round 2, item 6). The lock covers the session.steer call (reference
+        // resolution + dispatch start) and is released before the daemon reply
+        // wait, so a slow steer never blocks the next one from starting.
+        String provider = stringOrEmpty(payload, "provider");
+        enqueueSteer(finalSessionId, () -> {
+            if (context.getSession() != finalSession || (!provider.isBlank() && !provider.equals(finalSession.getProvider()))) {
+                notifySteerRejected(finalSteerId, finalSessionId, "no_active_turn", payload);
+                return;
+            }
+            CompletableFuture<Void> dispatch;
             try {
-                CompletableFuture<Void> dispatch = session.steer(
+                dispatch = finalSession.steer(
                         request.getSteerId(),
                         request.getText(),
                         request.getAttachments(),
+                        request.getFileTagPaths(),
                         request.getSessionId(),
-                        request.getRuntimeSessionEpoch());
-                dispatch.exceptionally(error -> {
-                    // The dispatcher failed before it could settle the steer;
-                    // answer here so the row is not left steering forever.
-                    notifySteerRejected(finalSteerId, finalSessionId, "runtime_closed");
-                    LOG.warn("[SessionHandler] steer dispatch failed: " + error.getMessage());
-                    return null;
-                });
+                        request.getRuntimeSessionEpoch(),
+                        request.getThreadId(),
+                        request.getTurnId(),
+                        request.getSkills());
             } catch (Throwable t) {
-                notifySteerRejected(finalSteerId, finalSessionId, "runtime_closed");
+                notifySteerRejected(finalSteerId, finalSessionId, "runtime_closed", payload);
                 LOG.warn("[SessionHandler] steer dispatch threw: " + t.getMessage());
+                return;
             }
+            dispatch.exceptionally(error -> {
+                // The dispatcher failed before it could settle the steer;
+                // answer here so the row is not left steering forever.
+                notifySteerRejected(finalSteerId, finalSessionId, "runtime_closed", payload);
+                LOG.warn("[SessionHandler] steer dispatch failed: " + error.getMessage());
+                return null;
+            });
         });
+    }
+
+    /** Already queued calls recheck session ownership before starting on the shared pool. */
+    private void enqueueSteer(String sessionId, Runnable dispatch) {
+        CompletableFuture<Void> tail = steerTails.compute(sessionId, (key, previous) -> {
+            CompletableFuture<Void> ready = previous != null ? previous : CompletableFuture.completedFuture(null);
+            return ready.handleAsync((ignored, failure) -> {
+                dispatch.run();
+                return null;
+            });
+        });
+        tail.whenComplete((ignored, failure) -> steerTails.remove(sessionId, tail));
+    }
+
+    private static JsonArray parseSteerSkills(JsonObject payload) {
+        if (!payload.has("skills") || !payload.get("skills").isJsonArray()) {
+            return null;
+        }
+        return payload.getAsJsonArray("skills").deepCopy();
     }
 
     /**
@@ -614,13 +703,16 @@ public class SessionHandler extends BaseMessageHandler {
      */
     private static List<ClaudeSession.Attachment> parseSteerAttachments(JsonObject payload) {
         List<ClaudeSession.Attachment> attachments = new ArrayList<>();
-        if (!payload.has("attachments") || !payload.get("attachments").isJsonArray()) {
+        if (!payload.has("attachments") || payload.get("attachments").isJsonNull()) {
             return attachments;
+        }
+        if (!payload.get("attachments").isJsonArray()) {
+            throw new IllegalArgumentException("Expected an attachment list");
         }
         JsonArray array = payload.getAsJsonArray("attachments");
         for (JsonElement element : array) {
             if (!element.isJsonObject()) {
-                continue;
+                throw new IllegalArgumentException("Invalid attachment entry");
             }
             JsonObject attachment = element.getAsJsonObject();
             String fileName = stringOrDefault(attachment, "fileName",
@@ -630,6 +722,32 @@ public class SessionHandler extends BaseMessageHandler {
             attachments.add(new ClaudeSession.Attachment(fileName, mediaType, data));
         }
         return attachments;
+    }
+
+    /**
+     * Read the optional file-tag references of a steer payload so the session
+     * can inject their content into the steered message, exactly like a normal
+     * Codex send.
+     *
+     * @param payload steer payload
+     * @return selected absolute paths, or null when none were selected
+     */
+    private static List<String> parseSteerFileTags(JsonObject payload) {
+        if (!payload.has("fileTags") || !payload.get("fileTags").isJsonArray()) {
+            return null;
+        }
+        List<String> paths = new ArrayList<>();
+        JsonArray array = payload.getAsJsonArray("fileTags");
+        for (JsonElement element : array) {
+            if (!element.isJsonObject()) {
+                continue;
+            }
+            JsonObject fileTag = element.getAsJsonObject();
+            if (fileTag.has("absolutePath") && !fileTag.get("absolutePath").isJsonNull()) {
+                paths.add(fileTag.get("absolutePath").getAsString());
+            }
+        }
+        return paths.isEmpty() ? null : paths;
     }
 
     /**
@@ -663,7 +781,7 @@ public class SessionHandler extends BaseMessageHandler {
      * @param reason  reject reason translated by the webview
      */
     private void notifySteerRejected(String steerId, String reason) {
-        notifySteerRejected(steerId, contextSessionId(), reason);
+        notifySteerRejected(steerId, contextSessionId(), reason, null);
     }
 
     private String contextSessionId() {
@@ -678,12 +796,18 @@ public class SessionHandler extends BaseMessageHandler {
      * @param sessionId session the request was captured under, may be null
      * @param reason    reject reason translated by the webview
      */
-    private void notifySteerRejected(String steerId, String sessionId, String reason) {
+    private void notifySteerRejected(String steerId, String sessionId, String reason, JsonObject payload) {
         JsonObject receipt = new JsonObject();
         receipt.addProperty("steerId", steerId != null ? steerId : "");
         receipt.addProperty("sessionId", sessionId != null ? sessionId : "");
         receipt.addProperty("status", "rejected");
         receipt.addProperty("reason", reason);
+        if (payload != null) {
+            for (String field : List.of("threadId", "turnId", "runtimeSessionEpoch")) {
+                if (payload.has(field)) receipt.addProperty(field, stringOrEmpty(payload, field));
+            }
+        }
+
         // Route the receipt through the bound session instead of writing to the
         // webview directly: the session owns the callback chain and can drop a
         // receipt for a session that is no longer bound.

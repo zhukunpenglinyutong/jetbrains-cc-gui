@@ -231,6 +231,63 @@ const findSteerInsertIndex = (
 };
 
 /**
+ * Stamp a settled steer bubble's attempt identity onto the snapshot row that
+ * carries the same user text.
+ *
+ * A history reload normally restores the badge through the steer ledger (Java
+ * rewrites `raw.steered`/`raw.steerId` when the persisted item's client id is a
+ * recorded attempt). When the ledger entry is missing — e.g. the daemon wrote
+ * the steer but its RPC timed out, so no attempt id was ever recorded — the
+ * reloaded row arrives plain. Dropping the local bubble against it would then
+ * silently erase a badge the user already saw. Carry the bubble's identity onto
+ * exactly one plain text-matching user row (a second candidate makes the bind
+ * ambiguous, so nothing is stamped). The unconfirmed backstop flag travels with
+ * it so the badge stays honest about what was confirmed.
+ */
+const carrySteerIdentity = (
+  list: ClaudeMessage[],
+  bubble: ClaudeMessage,
+): ClaudeMessage[] => {
+  const steerId = getSteerIdOfMessage(bubble);
+  if (!steerId) return list;
+  const origin = parseRawMessage(bubble.raw);
+  const text = getUserMessageComparableContent(bubble);
+  if (!text) return list;
+  let matchIndex = -1;
+  for (let i = 0; i < list.length; i++) {
+    const row = list[i];
+    if (row.type !== 'user' || isToolResultOnlyUserMessage(row) || isCompactionRow(row)) continue;
+    // A row that already names a steer keeps its own provenance.
+    if (getSteerIdOfMessage(row) || isSteeredUserMessage(row)) continue;
+    const candidate = parseRawMessage(row.raw);
+    if (candidate?.clientMessageId && candidate.clientMessageId !== steerId) continue;
+    if (candidate?.codexThreadId && candidate.codexThreadId !== origin?.codexThreadId) continue;
+    if (candidate?.codexTurnId && candidate.codexTurnId !== origin?.codexTurnId) continue;
+    if (sameUserIdentity(origin, candidate) === false) continue;
+    if (getUserMessageComparableContent(row) !== text) continue;
+    if (matchIndex >= 0) return list;
+    matchIndex = i;
+  }
+  if (matchIndex < 0) return list;
+  const row = list[matchIndex];
+  const raw = parseRawMessage(row.raw);
+  // Stamp the attempt identity in raw only (the same shape the ledger rewrite
+  // produces): a top-level steerId would make this persisted backend row look
+  // like a webview-only bubble and break the backend index accounting of the
+  // tail-slice path.
+  const next: ClaudeMessage = {
+    ...row,
+    steered: true,
+    steerPending: false,
+    ...(bubble.steerUnconfirmed === true ? { steerUnconfirmed: true } : {}),
+    raw: { ...(raw && typeof raw === 'object' ? raw : {}), steered: true, steerId } as ClaudeRawMessage,
+  };
+  const result = list.slice();
+  result[matchIndex] = next;
+  return result;
+};
+
+/**
  * Keep every steer bubble that the snapshot does not carry.
  *
  * A steer bubble lives only in the transcript: the daemon drops the
@@ -240,7 +297,9 @@ const findSteerInsertIndex = (
  * since two steers can repeat the same words).
  *
  * Only legacy folds need text counts. A current steer, even before the first
- * delta, is replaced only by the persisted row carrying its attempt ID.
+ * delta, is replaced only by the persisted row carrying its attempt ID. When
+ * the snapshot DOES carry a matching plain row (the ledger lost the attempt),
+ * the bubble's identity is carried onto it instead of being dropped silently.
  */
 const keepSteerBubbles = (
   prevList: ClaudeMessage[],
@@ -278,7 +337,17 @@ const keepSteerBubbles = (
       if (text) {
         previousTextCounts ??= countUserTexts(prevList);
         nextTextCounts ??= countUserTexts(nextList);
-        if ((nextTextCounts.get(text) ?? 0) >= (previousTextCounts.get(text) ?? 0)) continue;
+        if ((nextTextCounts.get(text) ?? 0) >= (previousTextCounts.get(text) ?? 0)) {
+          // The snapshot's plain copy supersedes the bubble. When the reload
+          // replay could not stamp steer provenance onto that copy (the ledger
+          // entry is missing — e.g. the daemon wrote the steer but its RPC
+          // timed out, so no attempt id was recorded), dropping the bubble here
+          // would silently erase the badge the user already saw. Carry the
+          // attempt identity onto the matching row instead (opinion: keep the
+          // steer badge across reload with a matching user item).
+          kept = carrySteerIdentity(kept, message);
+          continue;
+        }
       }
     }
     let insertAt = findSteerInsertIndex(kept, message);

@@ -9,8 +9,30 @@ export function isMcpInvocation(name, input) {
   );
 }
 
+/**
+ * Whether a native item type denotes a user prompt row.
+ *
+ * Single source of truth for the two spellings the app-server has used: the
+ * projection, the history reader and the steer settlement in the service all
+ * branch on this, so adding a new spelling here keeps them in lockstep instead
+ * of letting one layer recognise a row the others do not.
+ *
+ * @param {string|null|undefined} type item.type ?? item.itemType
+ * @returns {boolean}
+ */
+export function isUserMessageItemType(type) {
+  return type === 'userMessage' || type === 'user_message';
+}
+
+// Live events and persisted items use both spellings. Conflicting IDs cannot prove identity.
+export function codexUserClientId(item) {
+  if (item?.clientId != null && item.client_id != null && item.clientId !== item.client_id) return null;
+  const id = item?.clientId ?? item?.client_id;
+  return typeof id === 'string' && id ? id : null;
+}
+
 /** Shared native item projection for live streaming and persisted history. */
-export function projectCodexItemMessages(item, { threadId = null, turnId = null, authoritative = false, kind = null } = {}) {
+export function projectCodexItemMessages(item, { threadId = null, turnId = null, authoritative = false, kind = null, steerIds = null } = {}) {
   const messages = [];
   if (!item || typeof item !== 'object') return messages;
   const emit = (line) => messages.push(JSON.parse(line.slice('[MESSAGE] '.length)));
@@ -54,10 +76,17 @@ export function projectCodexItemMessages(item, { threadId = null, turnId = null,
     // Native clock waits are orchestration, without a tool result or failure status.
     // Exposing them as generic tools leaves a false unfinished/error receipt.
     if (type === 'sleep' || type === 'Extension' && item.kind === 'clock.sleep') return messages;
-    if (type === 'userMessage' || type === 'user_message') {
+    if (isUserMessageItemType(type)) {
+      // A steered row is persisted with the attempt id the plugin sent as
+      // `clientUserMessageId`. Only a recorded attempt may be badged, so an
+      // unknown or missing client id stays an ordinary prompt.
+      const clientId = codexUserClientId(item);
+      const steerId = typeof clientId === 'string' && clientId && steerIds?.has?.(clientId)
+        ? clientId : null;
       emit( `[MESSAGE] ${JSON.stringify({
         type: 'user',
-        clientMessageId: item.clientId ?? null,
+        clientMessageId: clientId,
+        ...(steerId ? { steered: true, steerId } : {}),
         ...markerMeta,
         message: {
           role: 'user',

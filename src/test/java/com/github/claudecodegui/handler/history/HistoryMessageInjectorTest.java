@@ -15,6 +15,7 @@ import com.github.claudecodegui.util.PlatformUtils;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
 import com.google.gson.JsonPrimitive;
 import com.intellij.openapi.project.Project;
 import org.junit.Test;
@@ -22,7 +23,9 @@ import org.junit.Test;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 import java.lang.reflect.Proxy;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
@@ -70,6 +73,248 @@ public class HistoryMessageInjectorTest {
         assertEquals("userMessage", messages.get(1).getAsJsonObject().getAsJsonObject("raw").get("codexItemType").getAsString());
         assertFalse(messages.toString().contains("Request User Input Async"));
     }
+    /**
+     * A steered row replayed from a legacy rollout keeps its provenance after a restart.
+     *
+     * Codex persists a steered row twice, and the visible row comes FIRST: the
+     * response_item user message, then the event_msg item_completed UserMessage whose
+     * client id is the attempt id the plugin sent. The visible row must carry the steer flag
+     * that belongs to it, and only to it.
+     */
+    @Test
+    public void badgesTheSteeredRowWithItsOwnAttemptId() throws Exception {
+        Path ledgerRoot = steerLedgerRoot("steer-attempt-1", "steer-attempt-2");
+        JsonArray records = legacyRecords(List.of(
+                new SteeredRow("队列一号 AAA", "steer-attempt-1"),
+                new SteeredRow("队列二号 BBB", "steer-attempt-2")));
+        List<JsonObject> messages = HistoryMessageInjector.convertCodexMessagesToFrontendBatch(records, ledgerRoot);
+        assertEquals(2, messages.size());
+        JsonObject first = messages.get(0).getAsJsonObject().getAsJsonObject("raw");
+        assertTrue(first.get("steered").getAsBoolean());
+        assertEquals("steer-attempt-1", first.get("steerId").getAsString());
+        JsonObject second = messages.get(1).getAsJsonObject().getAsJsonObject("raw");
+        assertTrue(second.get("steered").getAsBoolean());
+        assertEquals("steer-attempt-2", second.get("steerId").getAsString());
+    }
+
+    /**
+     * The most common case: one steered row among ordinary prompts. The row must get the
+     * badge of its own attempt, not the previous row's.
+     */
+    @Test
+    public void badgesTheSingleSteeredRowAndLeavesTheOrdinaryRowsAlone() throws Exception {
+        Path ledgerRoot = steerLedgerRoot("steer-attempt-only");
+        JsonArray records = legacyRecords(List.of(
+                new SteeredRow("普通提示词", null),
+                new SteeredRow("被插队的消息", "steer-attempt-only"),
+                new SteeredRow("另一条普通提示词", null)));
+        List<JsonObject> messages = HistoryMessageInjector.convertCodexMessagesToFrontendBatch(records, ledgerRoot);
+        assertEquals(3, messages.size());
+        assertFalse(messages.get(0).getAsJsonObject().getAsJsonObject("raw").has("steered"));
+        JsonObject steered = messages.get(1).getAsJsonObject().getAsJsonObject("raw");
+        assertTrue(steered.get("steered").getAsBoolean());
+        assertEquals("steer-attempt-only", steered.get("steerId").getAsString());
+        assertFalse(messages.get(2).getAsJsonObject().getAsJsonObject("raw").has("steered"));
+    }
+
+    /** An ordinary prompt whose client id was never recorded stays unbadged. */
+    @Test
+    public void leavesALegacyRowUnbadgedWhenItsClientIdIsNotARecordedSteerAttempt() throws Exception {
+        Path ledgerRoot = steerLedgerRoot("steer-attempt-recorded");
+        JsonArray records = legacyRecords(List.of(
+                new SteeredRow("队列一号 AAA", "87009e25-292a-409b-b82f-2196a7f1c505")));
+        List<JsonObject> messages = HistoryMessageInjector.convertCodexMessagesToFrontendBatch(records, ledgerRoot);
+        assertEquals(1, messages.size());
+        JsonObject raw = messages.get(0).getAsJsonObject().getAsJsonObject("raw");
+        assertFalse(raw.has("steered"));
+        assertFalse(raw.has("steerId"));
+    }
+
+    /** An empty ledger leaves every persisted row unbadged, and never reads the real home. */
+    @Test
+    public void leavesEveryLegacyRowUnbadgedWhenTheLedgerRecordsNoAttempts() throws Exception {
+        Path ledgerRoot = steerLedgerRoot();
+        JsonArray records = legacyRecords(List.of(
+                new SteeredRow("队列一号 AAA", "steer-attempt-recorded")));
+        List<JsonObject> messages = HistoryMessageInjector.convertCodexMessagesToFrontendBatch(records, ledgerRoot);
+        assertEquals(1, messages.size());
+        assertFalse(messages.get(0).getAsJsonObject().getAsJsonObject("raw").has("steered"));
+    }
+
+    /**
+     * Two visible rows with the same text cannot be told apart by their text, so neither may
+     * claim the single persisted item that carries that text.
+     */
+    @Test
+    public void doesNotCreditASteeredRowWhenItsTextIsAmbiguous() throws Exception {
+        Path ledgerRoot = steerLedgerRoot("steer-attempt-1");
+        JsonArray records = new JsonArray();
+        records.add(sessionMetaRecord());
+        records.add(responseItemUserRecord("同样的内容"));
+        records.add(responseItemUserRecord("同样的内容"));
+        records.add(userItemRecord("同样的内容", "steer-attempt-1"));
+        List<JsonObject> messages = HistoryMessageInjector.convertCodexMessagesToFrontendBatch(records, ledgerRoot);
+        assertEquals(2, messages.size());
+        for (JsonObject message : messages) {
+            assertFalse(message.getAsJsonObject().getAsJsonObject("raw").has("steered"));
+        }
+    }
+
+    /**
+     * A reasoning row must never claim the steer badge, even when its text matches
+     * the steered row's text.
+     */
+    @Test
+    public void neverBadgesAReasoningRowWithTheSteeredText() throws Exception {
+        Path ledgerRoot = steerLedgerRoot("steer-attempt-1");
+        JsonArray records = new JsonArray();
+        records.add(sessionMetaRecord());
+        records.add(responseItemUserRecord("队列一号 AAA"));
+        records.add(userItemRecord("队列一号 AAA", "steer-attempt-1"));
+        records.add(responseItemReasoningRecord("队列一号 AAA"));
+        List<JsonObject> messages = HistoryMessageInjector.convertCodexMessagesToFrontendBatch(records, ledgerRoot);
+        assertEquals(2, messages.size());
+        for (JsonObject message : messages) {
+            JsonObject raw = message.getAsJsonObject().getAsJsonObject("raw");
+            if ("assistant".equals(message.getAsJsonObject().get("type").getAsString())) {
+                assertFalse(raw.has("steered"));
+                assertFalse(raw.has("steerId"));
+            }
+        }
+    }
+
+    /** Only a user row may be badged; an assistant row must never claim a steer. */
+    @Test
+    public void neverBadgesANonUserRow() throws Exception {
+        Path ledgerRoot = steerLedgerRoot("steer-attempt-1");
+        JsonArray records = new JsonArray();
+        records.add(sessionMetaRecord());
+        records.add(responseItemUserRecord("队列一号 AAA"));
+        records.add(userItemRecord("队列一号 AAA", "steer-attempt-1"));
+        records.add(responseItemAssistantRecord("助手回复"));
+        List<JsonObject> messages = HistoryMessageInjector.convertCodexMessagesToFrontendBatch(records, ledgerRoot);
+        JsonObject assistant = messages.stream()
+                .map(message -> message.getAsJsonObject())
+                .filter(message -> "assistant".equals(message.get("type").getAsString()))
+                .findFirst()
+                .orElseThrow();
+        assertFalse(assistant.getAsJsonObject("raw").has("steered"));
+        assertFalse(assistant.getAsJsonObject("raw").has("steerId"));
+    }
+
+    /** One visible user prompt plus its persisted UserMessage item with a client id. */
+    private record SteeredRow(String text, String clientId) {
+    }
+
+    /**
+     * Builds rollout records in the order a real rollout writes them: the visible user row
+     * first, then its persisted UserMessage item.
+     */
+    private static JsonObject responseItemReasoningRecord(String text) {
+        JsonObject record = new JsonObject();
+        record.addProperty("type", "response_item");
+        JsonObject payload = new JsonObject();
+        payload.addProperty("type", "reasoning");
+        JsonArray summary = new JsonArray();
+        JsonObject entry = new JsonObject();
+        entry.addProperty("type", "summary_text");
+        entry.addProperty("text", text);
+        summary.add(entry);
+        payload.add("summary", summary);
+        record.add("payload", payload);
+        return record;
+    }
+
+    private static JsonArray legacyRecords(List<SteeredRow> rows) {
+        JsonArray records = new JsonArray();
+        records.add(sessionMetaRecord());
+        for (SteeredRow row : rows) {
+            records.add(responseItemUserRecord(row.text()));
+            records.add(userItemRecord(row.text(), row.clientId()));
+        }
+        return records;
+    }
+
+    private static JsonObject sessionMetaRecord() {
+        JsonObject record = new JsonObject();
+        record.addProperty("type", "session_meta");
+        JsonObject payload = new JsonObject();
+        payload.addProperty("id", "root-thread");
+        record.add("payload", payload);
+        return record;
+    }
+
+    private static JsonObject responseItemUserRecord(String text) {
+        JsonObject record = new JsonObject();
+        record.addProperty("type", "response_item");
+        JsonObject payload = new JsonObject();
+        payload.addProperty("type", "message");
+        payload.addProperty("role", "user");
+        JsonArray content = new JsonArray();
+        JsonObject inputText = new JsonObject();
+        inputText.addProperty("type", "input_text");
+        inputText.addProperty("text", text);
+        content.add(inputText);
+        payload.add("content", content);
+        record.add("payload", payload);
+        return record;
+    }
+
+    private static JsonObject responseItemAssistantRecord(String text) {
+        JsonObject record = new JsonObject();
+        record.addProperty("type", "response_item");
+        JsonObject payload = new JsonObject();
+        payload.addProperty("type", "message");
+        payload.addProperty("role", "assistant");
+        JsonArray content = new JsonArray();
+        JsonObject outputText = new JsonObject();
+        outputText.addProperty("type", "output_text");
+        outputText.addProperty("text", text);
+        content.add(outputText);
+        payload.add("content", content);
+        record.add("payload", payload);
+        return record;
+    }
+
+    private static JsonObject userItemRecord(String text, String clientId) {
+        JsonObject record = new JsonObject();
+        record.addProperty("type", "event_msg");
+        JsonObject payload = new JsonObject();
+        payload.addProperty("type", "item_completed");
+        payload.addProperty("thread_id", "root-thread");
+        JsonObject item = new JsonObject();
+        item.addProperty("type", "UserMessage");
+        item.addProperty("id", "item-" + text);
+        if (clientId != null) {
+            item.addProperty("client_id", clientId);
+        }
+        JsonArray content = new JsonArray();
+        JsonObject block = new JsonObject();
+        block.addProperty("type", "text");
+        block.addProperty("text", text);
+        content.add(block);
+        item.add("content", content);
+        payload.add("item", item);
+        record.add("payload", payload);
+        return record;
+    }
+
+    /** A ledger root that records the given attempt ids for the test thread. */
+    private static Path steerLedgerRoot(String... attemptIds) throws Exception {
+        Path root = Files.createTempDirectory("ccgui-steer-ledger-test");
+        Path ledgerDir = root.resolve("steer-ledger");
+        Files.createDirectories(ledgerDir);
+        StringBuilder content = new StringBuilder();
+        for (String attemptId : attemptIds) {
+            content.append("{\"steerUuid\":\"").append(attemptId)
+                    .append("\",\"steerId\":\"").append(attemptId)
+                    .append("\",\"timestamp\":1,\"sessionId\":\"codex-root-thread\"}\n");
+        }
+        Files.writeString(ledgerDir.resolve("codex-root-thread.jsonl"), content.toString(),
+                StandardCharsets.UTF_8);
+        return root;
+    }
+
     /** Earlier pages must follow the selected session's directory rather than the IDE project root. */
     @Test
     public void delegatesEarlierClaudePagesWithTheSessionsCustomDirectory() throws Exception {
@@ -346,6 +591,85 @@ public class HistoryMessageInjectorTest {
         JsonObject tool = getOnlyRawContentBlock(HistoryMessageInjector.convertCodexMessagesToFrontendBatch(records).get(0));
         assertEquals("apply_patch", tool.get("name").getAsString());
         assertTrue(tool.getAsJsonObject("input").get("patch").getAsString().contains("${name}"));
+    }
+
+    @Test
+    public void boundsVisibleTextByBytesAndRowCountWithoutRetainingCompletedItems() {
+        var accumulator = new HistoryMessageInjector.CodexFrontendMessageAccumulator(message -> { }, message -> { });
+        for (int i = 0; i < 80; i++) accumulator.accept(responseItemUserRecord("中".repeat(1000)));
+        long retained = accumulator.retainedBytes();
+        assertTrue(retained > 60L * 3000 && retained < 70L * 3000);
+        accumulator.accept(userItemRecord("unrelated".repeat(20_000), "ignored"));
+        assertEquals(retained, accumulator.retainedBytes());
+        long budget = 8L * 1024 * 1024;
+        for (int i = 0; i < 65; i++) {
+            accumulator.accept(responseItemUserRecord("x".repeat(200_000)));
+            assertTrue(accumulator.retainedBytes() <= budget);
+        }
+        assertTrue(accumulator.retainedBytes() > budget - 500_000);
+        accumulator.accept(responseItemUserRecord("中".repeat(1_500_000)));
+        assertTrue(accumulator.retainedBytes() <= budget);
+        assertNull(accumulator.pendingMessage());
+    }
+
+    @Test
+    public void repeatedSteersWithDistinctCompletionsStaySeparateAndBadged() throws Exception {
+        Path root = steerLedgerRoot("first", "second");
+        JsonArray records = legacyRecords(List.of(new SteeredRow("same", "first"), new SteeredRow("same", "second")));
+        var rows = HistoryMessageInjector.convertCodexMessagesToFrontendBatch(records, root);
+        assertEquals(2, rows.size());
+        assertEquals("first", rows.get(0).getAsJsonObject("raw").get("steerId").getAsString());
+        assertEquals("second", rows.get(1).getAsJsonObject("raw").get("steerId").getAsString());
+    }
+
+    @Test
+    public void imageOnlySteerPairsWithEitherNativeRecordFormat() throws Exception {
+        Path root = steerLedgerRoot("image");
+        Path image = Files.write(root.resolve("sample.png"), new byte[]{1, 2, 3});
+        for (boolean legacy : List.of(false, true)) {
+            JsonArray records = new JsonArray();
+            records.add(sessionMetaRecord());
+            records.add(JsonParser.parseString("""
+                    {"type":"response_item","payload":{"type":"message","role":"user","content":[
+                      {"type":"input_image","image_url":"data:image/png;base64,AQID"}]}}
+                    """));
+            JsonObject event = JsonParser.parseString(legacy ? """
+                    {"type":"event_msg","payload":{"type":"user_message","client_id":"image","message":"","local_images":[]}}
+                    """ : """
+                    {"type":"event_msg","payload":{"type":"item_completed","thread_id":"root-thread",
+                      "item":{"type":"UserMessage","client_id":"image","content":[{"type":"local_image","path":"sample.png"}]}}}
+                    """).getAsJsonObject();
+            if (legacy) event.getAsJsonObject("payload").getAsJsonArray("local_images").add(image.toString());
+            records.add(event);
+            var rows = HistoryMessageInjector.convertCodexMessagesToFrontendBatch(records, root);
+            assertEquals(1, rows.size());
+            assertEquals("image", rows.get(0).getAsJsonObject("raw").get("steerId").getAsString());
+        }
+    }
+
+    @Test
+    public void legacyUserEventsRespectClientIdentityAndTurnScope() throws Exception {
+        Path root = steerLedgerRoot("steer-1", "steer-2");
+        JsonArray records = new JsonArray();
+        records.add(sessionMetaRecord());
+        records.add(JsonParser.parseString("""
+                {"type":"event_msg","payload":{"type":"user_message","message":"continue","client_id":"ordinary","turn_id":"a"}}
+                """));
+        records.add(userItemRecord("continue", "steer-1"));
+        JsonObject response = responseItemUserRecord("continue");
+        response.getAsJsonObject("payload").addProperty("turn_id", "b");
+        records.add(response);
+        JsonObject event = userItemRecord("continue", "steer-1");
+        event.getAsJsonObject("payload").addProperty("turn_id", "b");
+        records.add(event);
+        records.add(JsonParser.parseString("""
+                {"type":"event_msg","payload":{"type":"user_message","message":"","local_images":["/tmp/pic.png"],"client_id":"steer-2"}}
+                """));
+        List<JsonObject> rows = HistoryMessageInjector.convertCodexMessagesToFrontendBatch(records, root);
+        assertEquals(3, rows.size());
+        assertFalse(rows.get(0).getAsJsonObject("raw").has("steered"));
+        assertEquals("steer-1", rows.get(1).getAsJsonObject("raw").get("steerId").getAsString());
+        assertEquals("steer-2", rows.get(2).getAsJsonObject("raw").get("steerId").getAsString());
     }
 
     /** Running and completed process owners must charge their command text to the replay budget. */
