@@ -1,0 +1,306 @@
+.templateGrid {
+  display: inline-grid;
+  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+  gap: 16px;
+  width: 100%;
+  margin-top: 16px;
+}
+
+.templateField {
+  display: grid;
+  gap: 7px;
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+
+.templateField textarea {
+  min-width: 0;
+  min-height: 74px;
+  padding: 8px;
+  resize: vertical;
+  color: var(--text-primary);
+  background: var(--bg-primary);
+  border: 1px solid var(--border-secondary);
+  border-radius: 4px;
+  outline: none;
+  line-height: 1.4;
+}
+
+.templateField textarea:focus {
+  border-color: var(--accent-primary);
+}
+
+.searchBox input {
+  flex: 1;
+  height: 30px;
+  padding: 0;
+  border: 0;
+}
+
+.catalogGrid {
+  display: grid;
+  gap: 8px;
+}
+
+.petCard {
+  display: grid;
+  grid-template-rows: 96px minmax(40px, auto) 30px;
+  gap: 7px;
+  min-width: 0;
+  padding: 6px;
+  background: var(--bg-secondary);
+  border: 1px solid var(--border-primary);
+  border-radius: 6px;
+}
+
+.remotePreview {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: min(88px, 100%);
+  max-height: 96px;
+  aspect-ratio: 11 / 12;
+  margin: 0 auto;
+  overflow: hidden;
+  background-repeat: no-repeat;
+  background-position: 0 0;
+  background-size: 800% auto;
+  image-rendering: pixelated;
+}
+
+.remotePreviewLoaded {
+  animation: pet-preview-idle 840ms steps(5, end) infinite;
+}
+
+.previewError {
+  color: var(--color-error);
+  font-size: 22px;
+}
+
+.petInfo {
+  display: grid;
+  align-content: start;
+  min-width: 0;
+}
+
+.petInfo strong,
+.petInfo span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.petInfo strong {
+  font-size: 13px;
+}
+
+.petInfo span {
+  margin-top: 3px;
+  color: var(--text-tertiary);
+  font-size: 11px;
+}
+
+.installedLabel {
+  align-self: center;
+  color: var(--color-success);
+  font-size: 12px;
+  text-align: center;
+}
+
+.errorState,
+.emptyState,
+.loadingState {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 64px;
+  margin-bottom: 12px;
+  color: var(--text-tertiary);
+}
+
+.errorState {
+  color: var(--color-error);
+}
+
+.spinning {
+  animation: pet-spin 900ms linear infinite;
+}
+
+.pagination {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  min-height: 32px;
+  margin-top: 16px;
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+
+.pageButton {
+  width: 30px;
+  padding: 0;
+}
+
+.pageJump {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.pageJump input {
+  width: 58px;
+  height: 30px;
+  padding: 0 8px;
+  color: var(--text-primary);
+  background: var(--bg-primary);
+  border: 1px solid var(--border-secondary);
+  border-radius: 4px;
+  outline: none;
+}
+
+.pageJump input:focus {
+  border-color: var(--accent-primary);
+}
+
+.pageButton:hover:not(:disabled) {
+  background: var(--bg-hover);
+  border-color: var(--border-hover);
+}
+
+@keyframes pet-spin {
+  to { transform: rotate(360deg); }
+}
+
+@keyframes pet-preview-idle {
+  from { background-position-x: 0; }
+  to { background-position-x: 71.4286%; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .spritePreviewAnimated,
+  .remotePreviewLoaded {
+    animation: none;
+  }
+}
+
+@media (max-width: 960px) {
+  .basicLayout,
+  .actionWorkspace,
+  .hatchWorkspace {
+    grid-template-columns: 1fr;
+  }
+
+  .previewPanel {
+    min-height: 370px;
+  }
+
+  .previewStage {
+    min-height: clamp(300px, 38vw, 380px);
+  }
+
+  .actionPreview {
+    min-height: 0;
+    padding: 14px 0 0;
+    border-top: 1px solid var(--border-primary);
+    border-left: 0;
+  }
+
+  .hatchFields {
+    min-height: 0;
+  }
+
+  .hatchDescriptionField textarea {
+    min-height: 220px;
+  }
+
+  .referenceWorkspace {
+    padding-top: 16px;
+    padding-left: 0;
+    border-top: 1px solid var(--border-primary);
+    border-left: 0;
+  }
+}
+
+@media (max-width: 640px) {
+  .scopeBar,
+  .sectionHeader,
+  .catalogHeader,
+  .hatchHeader,
+  .hatchFooter {
+    align-items: stretch;
+    flex-direction: column;
+  }
+
+  .scopeBar {
+    gap: 12px;
+  }
+
+  .segmentedControl {
+    width: 172px;
+  }
+
+  .repositorySettings {
+    grid-template-columns: 1fr;
+  }
+
+  .bubbleActions {
+    flex-wrap: wrap;
+    gap: 10px 16px;
+  }
+
+  .operationRow {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 10px;
+  }
+
+  .operationsActions,
+  .hatchHeaderActions,
+  .hatchFooter > .hatchActions {
+    justify-content: flex-start;
+  }
+
+  .hatchFieldGrid {
+    grid-template-columns: 1fr;
+  }
+
+  .actionOptionGrid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .referenceDropzone {
+    min-height: 132px;
+  }
+
+  .previewPanel {
+    min-height: 0;
+  }
+
+  .previewStage {
+    min-height: 300px;
+  }
+
+  .placeholderTable th:first-child,
+  .placeholderTable td:first-child {
+    width: 108px;
+  }
+}
+
+@container settings (max-width: 550px) {
+  .sectionTabs { flex-wrap: wrap; gap: 4px; }
+  .sectionTab, .sectionTabActive {
+    flex: 1 1 auto;
+    min-height: 34px;
+    padding: 0 3px;
+    font-size: 12px;
+    color: var(--sp-body);
+    white-space: normal;
+    :global(.codicon) { display: none; }
+  }
+  .sectionTabActive { color: var(--sp-blue); }
+  .title { font-size: 16px; }
+  .previewStage { min-height: 135px; }
+  .description, .sectionHeader p { color: var(--sp-sub); font-size: 12px; }
+  .tabbedGroup { margin-top: 10px; }
+}

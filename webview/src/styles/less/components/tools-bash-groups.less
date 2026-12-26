@@ -1,0 +1,353 @@
+/* ==================== Bash Group 批量命令样式 ==================== */
+.bash-group-container {
+    margin: 8px 0;
+}
+
+.bash-group-header.expanded {
+    border-bottom: 1px solid var(--border-primary);
+}
+
+.bash-group-count {
+    margin-left: 8px;
+    min-width: 18px;
+    padding: 0 6px;
+    border: 1px solid var(--border-primary);
+    border-radius: 8px;
+    background: color-mix(in srgb, var(--text-tertiary) 12%, transparent);
+    color: var(--text-tertiary);
+    font-size: 11px;
+    line-height: 16px;
+    text-align: center;
+    flex-shrink: 0;
+}
+
+.bash-group-peek {
+    margin-left: 12px;
+    min-width: 0;
+    font-size: 12px;
+    color: var(--text-tertiary);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+/* 右侧汇总状态，和单条「运行命令」卡片的状态点对齐 */
+.bash-group-summary {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex-shrink: 0;
+    margin: 0 8px 0 12px;
+}
+
+.bash-group-progress {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 12px;
+    color: var(--text-tertiary);
+    white-space: nowrap;
+}
+
+.bash-group-progress.error {
+    color: var(--color-error);
+}
+
+.bash-group-progress .tool-status-indicator {
+    margin: 0;
+}
+
+.bash-group-header:focus-visible,
+.edit-group-header:focus-visible {
+    outline: 1px solid var(--color-link);
+    outline-offset: -2px;
+}
+
+.edit-group-header {
+    flex-wrap: wrap;
+    gap: 6px 12px;
+}
+
+.edit-group-header .task-title-section {
+    flex-basis: auto;
+}
+
+.edit-group-summary {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-shrink: 0;
+}
+
+.edit-group-progress {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    font-size: 12px;
+    color: var(--text-tertiary);
+    white-space: nowrap;
+}
+
+.edit-group-progress.completed {
+    color: var(--color-success);
+}
+
+.edit-group-progress.error {
+    color: var(--color-error);
+}
+
+/* 命令列表容器 */
+.bash-group-list {
+    padding: 4px;
+    overflow-x: hidden;
+}
+
+/* 自定义滚动条 */
+.bash-group-list::-webkit-scrollbar,
+.bash-group-detail-body::-webkit-scrollbar {
+    width: 6px;
+    height: 6px;
+}
+
+.bash-group-list::-webkit-scrollbar-track,
+.bash-group-detail-body::-webkit-scrollbar-track {
+    background: transparent;
+}
+
+.bash-group-list::-webkit-scrollbar-thumb,
+.bash-group-detail-body::-webkit-scrollbar-thumb {
+    background-color: rgba(128, 128, 128, 0.4);
+    border-radius: 3px;
+}
+
+.bash-group-list::-webkit-scrollbar-thumb:hover,
+.bash-group-detail-body::-webkit-scrollbar-thumb:hover {
+    background-color: rgba(128, 128, 128, 0.6);
+}
+
+/* 命令行：左侧状态图标 + 描述/命令 + 悬停复制 */
+.bash-group-row {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    height: 30px;
+    padding-right: 4px;
+    border-radius: 5px;
+    transition: background-color 0.15s ease;
+}
+
+.bash-group-row:hover,
+.bash-group-item.expanded .bash-group-row {
+    background-color: var(--bg-secondary);
+}
+
+.bash-group-row-toggle {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex: 1;
+    min-width: 0;
+    height: 100%;
+    padding: 0 0 0 8px;
+    border: 0;
+    border-radius: 5px;
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    text-align: left;
+    cursor: pointer;
+}
+
+.bash-group-row-toggle:focus-visible {
+    outline: 1px solid var(--color-link);
+    outline-offset: -1px;
+}
+
+.bash-group-row-status {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 14px;
+    flex-shrink: 0;
+}
+
+.bash-group-row-status .codicon {
+    font-size: 13px;
+}
+
+.bash-group-row-status.completed {
+    color: var(--color-success);
+    opacity: 0.8;
+}
+
+.bash-group-row-status.error {
+    color: var(--color-error);
+}
+
+.bash-group-spinner {
+    width: 10px;
+    height: 10px;
+    border: 1.5px solid var(--color-warning);
+    border-top-color: transparent;
+    border-radius: 50%;
+    animation: tool-status-spin 0.85s linear infinite;
+}
+
+.bash-group-row-main {
+    display: flex;
+    align-items: baseline;
+    gap: 8px;
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+}
+
+.bash-group-row-desc {
+    max-width: 60%;
+    flex-shrink: 0;
+    font-size: 12px;
+    color: var(--text-primary);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.bash-group-row-desc.solo {
+    max-width: none;
+    flex-shrink: 1;
+}
+
+.bash-group-row-command {
+    flex: 1;
+    min-width: 0;
+    font-size: 12px;
+    color: var(--text-tertiary);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.bash-group-row-command.solo {
+    color: var(--text-primary);
+}
+
+.bash-group-item.error .bash-group-row-desc,
+.bash-group-item.error .bash-group-row-command.solo {
+    color: var(--color-error);
+}
+
+.bash-group-prompt {
+    margin-right: 6px;
+    color: var(--text-tertiary);
+    opacity: 0.7;
+    user-select: none;
+}
+
+/* 复制按钮：行悬停或聚焦时出现 */
+.bash-group-copy {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 22px;
+    height: 22px;
+    padding: 0;
+    border: 0;
+    border-radius: 4px;
+    background: transparent;
+    color: var(--text-tertiary);
+    cursor: pointer;
+    flex-shrink: 0;
+    opacity: 0;
+    transition: opacity 0.15s ease, background-color 0.15s ease;
+}
+
+.bash-group-row:hover .bash-group-copy,
+.bash-group-row:focus-within .bash-group-copy,
+.bash-group-detail-bar .bash-group-copy,
+.bash-group-copy.copied {
+    opacity: 1;
+}
+
+.bash-group-copy:hover {
+    background-color: var(--bg-hover);
+    color: var(--text-secondary);
+}
+
+.bash-group-copy:focus-visible {
+    opacity: 1;
+    outline: 1px solid var(--color-link);
+    outline-offset: -1px;
+}
+
+.bash-group-copy.copied {
+    color: var(--color-success);
+}
+
+.bash-group-copy .codicon {
+    font-size: 14px;
+}
+
+/* 展开的输出面板 */
+.bash-group-detail {
+    margin: 2px 4px 6px 32px;
+    border: 1px solid var(--border-primary);
+    border-radius: 6px;
+    background: var(--bg-secondary);
+    overflow: hidden;
+    animation: toolItemEnter 0.15s ease;
+}
+
+.bash-group-detail-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    min-height: 26px;
+    padding: 2px 4px 2px 10px;
+    border-bottom: 1px solid var(--border-primary);
+    font-size: 11px;
+    color: var(--text-tertiary);
+}
+
+.bash-group-detail-reason {
+    padding: 6px 10px 0;
+    font-size: 11px;
+    color: var(--text-tertiary);
+}
+
+.bash-group-detail-body {
+    max-height: 220px;
+    padding: 8px 10px;
+    overflow: auto;
+    font-size: 12px;
+    line-height: 1.55;
+}
+
+.bash-group-detail-command {
+    color: var(--text-tertiary);
+    white-space: pre-wrap;
+    word-break: break-all;
+}
+
+.bash-group-detail-output {
+    margin-top: 4px;
+    color: var(--text-primary);
+    white-space: pre-wrap;
+    word-break: break-word;
+}
+
+.bash-group-detail.error {
+    border-color: color-mix(in srgb, var(--color-error) 40%, var(--border-primary));
+    background: color-mix(in srgb, var(--color-error) 6%, var(--bg-secondary));
+}
+
+.bash-group-detail.error .bash-group-detail-label,
+.bash-group-detail.error .bash-group-detail-output {
+    color: var(--color-error);
+}
+
+/* 亮色模式适配 */
+[data-theme="light"] .bash-group-row:hover,
+[data-theme="light"] .bash-group-item.expanded .bash-group-row {
+    background-color: rgba(0, 0, 0, 0.04);
+}
