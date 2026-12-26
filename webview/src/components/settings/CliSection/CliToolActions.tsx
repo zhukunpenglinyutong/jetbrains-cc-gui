@@ -44,7 +44,7 @@ const CliToolActions = ({
           title={installGuideLabel}
           aria-label={installGuideLabel}
         >
-          <DownloadIcon size={15} trigger="parent" aria-hidden />
+          <DownloadIcon size={15} trigger="none" aria-hidden />
           <span className={styles.primaryBtnLabel}>{installGuideLabel}</span>
         </button>
       )}
@@ -58,7 +58,7 @@ const CliToolActions = ({
         aria-label={visibilityLabel}
         aria-pressed={switcherHidden}
       >
-        {switcherHidden ? <EyeClosedIcon size={15} trigger="parent" /> : <EyeIcon size={15} trigger="parent" />}
+        {switcherHidden ? <EyeClosedIcon size={15} trigger="none" /> : <EyeIcon size={15} trigger="none" />}
       </button>
     </div>
   );

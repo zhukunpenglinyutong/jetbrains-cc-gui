@@ -55,7 +55,7 @@ export default function PreviewDialog({ request, close }: { request: PreviewRequ
     }}>
     <div className="sp-modal">
       <header>
-        <TitleIcon size={18} />
+        <TitleIcon size={18} trigger="none" />
         <h2 id="sp-title">{t(pair ? pair[0] + '.event' : id + '.name')}</h2>
         <button type="button" onClick={close} aria-label={t('close')}><Icon name="x" size={18} /></button>
       </header>

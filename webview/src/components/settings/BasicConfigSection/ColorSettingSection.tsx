@@ -80,7 +80,7 @@ const ColorSettingSection = ({
   return (
     <div className={styles.bgColorSection}>
       <div className={styles.fieldHeader}>
-        <Icon size={16} trigger="parent" />
+        <Icon size={16} trigger="none" />
         <span className={styles.fieldLabel}>{t(`${i18nPrefix}.label`)}</span>
       </div>
 
@@ -141,14 +141,14 @@ const ColorSettingSection = ({
             onClick={handleResetColor}
             title={t(`${i18nPrefix}.reset`)}
           >
-            <RotateCcwIcon size={16} trigger="parent" />
+            <RotateCcwIcon size={16} trigger="none" />
             {t(`${i18nPrefix}.reset`)}
           </button>
         )}
       </div>
 
       <small className={styles.formHint}>
-        <InfoIcon size={16} trigger="parent" />
+        <InfoIcon size={16} trigger="none" />
         <span>{t(`${i18nPrefix}.hint`)}</span>
       </small>
     </div>

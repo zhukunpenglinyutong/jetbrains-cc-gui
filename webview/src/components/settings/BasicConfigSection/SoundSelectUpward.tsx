@@ -23,7 +23,7 @@ export const SoundSelectUpward = ({
       <ListboxSelect value={value} onChange={onChange} options={options} placement="up" ariaLabel={label} />
       <button type="button" className={styles.soundTestBtn} onClick={onTestSound}
         title={testSoundLabel} aria-label={testSoundLabel}>
-        <Play size={15} trigger="parent" />
+        <Play size={15} trigger="none" />
       </button>
     </div>
   );

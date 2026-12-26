@@ -38,7 +38,7 @@ const DiffThemeSection = ({ diffTheme, onDiffThemeChange }: DiffThemeSectionProp
   return (
     <div className={styles.diffThemeSection}>
       <div className={styles.fieldHeader}>
-        <FileDiffIcon size={16} trigger="parent" />
+        <FileDiffIcon size={16} trigger="none" />
         <span className={styles.fieldLabel}>{t('settings.basic.diffTheme.label')}</span>
       </div>
 

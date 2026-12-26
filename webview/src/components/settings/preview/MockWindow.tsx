@@ -5,7 +5,7 @@ type Glyph = keyof typeof icons;
 
 export function Icon({ name, size = 15 }: { name: Glyph; size?: number }) {
   const Component = icons[name];
-  return <Component size={size} />;
+  return <Component size={size} trigger="none" />;
 }
 
 export function MockWindow({ icon, title, children, variant = '' }: {

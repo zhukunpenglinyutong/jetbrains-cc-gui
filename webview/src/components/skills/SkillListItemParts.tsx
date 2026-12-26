@@ -34,7 +34,7 @@ function getSkillIconStyle(skillId: string, enabled: boolean): React.CSSProperti
 export function SkillIcon({ skill }: { skill: Skill }) {
   return (
     <div className="skill-icon-wrapper" style={getSkillIconStyle(skill.id, skill.enabled)}>
-      <Folder color="white" size={16} trigger="parent" />
+      <Folder color="white" size={16} trigger="none" />
     </div>
   );
 }
@@ -77,11 +77,11 @@ export function SkillCardHeader({
         title={skill.enabled ? t('chat.clickToDisable') : t('chat.clickToEnable')}
       >
         {toggling ? (
-          <Loading className="codicon-modifier-spin" size={14} trigger="parent" />
+          <Loading className="codicon-modifier-spin" size={14} trigger="none" />
         ) : skill.enabled ? (
-          <Check size={14} trigger="parent" />
+          <Check size={14} trigger="none" />
         ) : (
-          <Ban size={14} trigger="parent" />
+          <Ban size={14} trigger="none" />
         )}
       </button>
 
@@ -92,7 +92,7 @@ export function SkillCardHeader({
           <PreviewTrigger id="skill" label={skill.name} />
           <span className={`scope-badge ${skill.scope}`}>
             {skill.scope === 'global' || skill.scope === 'user'
-              ? <Globe size={12} trigger="parent" /> : <Download size={12} trigger="parent" />}
+              ? <Globe size={12} trigger="none" /> : <Download size={12} trigger="none" />}
             {scopeLabelMap[skill.scope] || skill.scope}
           </span>
           {!skill.enabled && (
@@ -105,7 +105,7 @@ export function SkillCardHeader({
       </div>
 
       <button type="button" className="expand-indicator" aria-expanded={expanded} aria-label={t(expanded ? 'common.collapse' : 'common.expand') + ' · ' + skill.name}>
-        {expanded ? <ChevronDown size={14} trigger="parent" /> : <ChevronRight size={14} trigger="parent" />}
+        {expanded ? <ChevronDown size={14} trigger="none" /> : <ChevronRight size={14} trigger="none" />}
       </button>
     </div>
   );
@@ -136,10 +136,10 @@ export function SkillExpandedContent({ skill, onOpen, onDelete }: SkillExpandedC
 
       <div className="actions-section">
         <button className="action-btn edit-btn" onClick={() => onOpen(skill)}>
-          <PencilLine size={14} trigger="parent" /> {t('common.edit')}
+          <PencilLine size={14} trigger="none" /> {t('common.edit')}
         </button>
         <button className="action-btn delete-btn" onClick={() => onDelete(skill)}>
-          <Trash size={14} trigger="parent" /> {t('common.delete')}
+          <Trash size={14} trigger="none" /> {t('common.delete')}
         </button>
       </div>
     </div>

@@ -82,7 +82,7 @@ const DshMoreMenu = ({
         aria-expanded={menuOpen}
         aria-controls="dsh-more-menu"
       >
-        <MoreHorizontalIcon size={15} trigger="parent" aria-hidden />
+        <MoreHorizontalIcon size={15} trigger="none" aria-hidden />
       </button>
       {menuOpen && (
         <div
@@ -101,7 +101,7 @@ const DshMoreMenu = ({
                 setMenuOpen(false);
               }}
             >
-              <GlobeIcon size={15} trigger="parent" aria-hidden />
+              <GlobeIcon size={15} trigger="none" aria-hidden />
               {t('settings.cli.dsh.openWebUi')}
             </button>
           )}
@@ -115,7 +115,7 @@ const DshMoreMenu = ({
                 setMenuOpen(false);
               }}
             >
-              <SquareIcon size={15} trigger="parent" aria-hidden />
+              <SquareIcon size={15} trigger="none" aria-hidden />
               {t('settings.cli.dsh.stopHost')}
             </button>
           )}

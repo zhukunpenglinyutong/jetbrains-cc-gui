@@ -20,7 +20,7 @@ const BasicConfigSection = (props: BasicConfigSectionProps) => {
   const { t, i18n } = useTranslation();
   const search = useContext(SearchContext);
   const [activeTab, setActiveTab] = useState<BasicTab>(
-    search?.destination === 'appearance' || search?.destination === 'environment' ? search.destination : 'behavior',
+    search?.destination === 'environment' ? 'environment' : 'appearance',
   );
 
   if (search?.query) {

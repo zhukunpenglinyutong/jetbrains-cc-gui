@@ -87,7 +87,7 @@ const UiFontSection = ({
   return (
     <div className={styles.editorFontSection}>
       <div className={styles.fieldHeader}>
-        <CaseSensitiveIcon size={16} trigger="parent" />
+        <CaseSensitiveIcon size={16} trigger="none" />
         <label className={styles.fieldLabel} htmlFor={UI_FONT_SELECT_ID}>
           {t('settings.basic.editorFont.label')}
         </label>
@@ -114,7 +114,7 @@ const UiFontSection = ({
       {isCustomUiFontSelected && (
         <div className={styles.nodePathSection} style={NODE_PATH_SECTION_STYLE}>
           <div className={styles.fieldHeader}>
-            <FileIcon size={16} trigger="parent" />
+            <FileIcon size={16} trigger="none" />
             <label className={styles.fieldLabel} htmlFor={UI_FONT_CUSTOM_PATH_ID}>
               {t('settings.basic.editorFont.customPathLabel')}
             </label>
@@ -135,7 +135,7 @@ const UiFontSection = ({
               aria-label={t('settings.basic.editorFont.browse')}
               title={t('settings.basic.editorFont.browse')}
             >
-              <FolderOpenIcon size={16} trigger="parent" />
+              <FolderOpenIcon size={16} trigger="none" />
             </button>
             <button
               type="button"
@@ -150,7 +150,7 @@ const UiFontSection = ({
       )}
 
       <small className={styles.formHint}>
-        <InfoIcon size={16} trigger="parent" />
+        <InfoIcon size={16} trigger="none" />
         <span>{uiFontHint}</span>
       </small>
     </div>

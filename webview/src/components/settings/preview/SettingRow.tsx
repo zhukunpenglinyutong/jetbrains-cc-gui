@@ -15,7 +15,7 @@ export function SettingsGroup({ group, icon: Icon, children }: {
   const matches = useContext(Matches);
   if (matches) return scenarios[group].some(id => matches.has(id)) ? <>{children}</> : null;
   return <section className={styles.group} aria-label={t('preview.groups.' + group)}>
-    <h3><Icon size={17} trigger="parent" />{t('preview.groups.' + group)}</h3>
+    <h3><Icon size={17} trigger="none" />{t('preview.groups.' + group)}</h3>
     {children}
   </section>;
 }
@@ -33,7 +33,7 @@ export function PreviewTrigger({ label, hint, iconOnly, ...request }: TriggerPro
       event.stopPropagation();
       open(request);
     }}>
-    <span>{!iconOnly && name}<PlayCircle trigger="auto" size={14} /></span>
+    <span>{!iconOnly && name}<PlayCircle trigger="none" size={14} /></span>
     {hint && <small>{hint}</small>}
   </button>;
 }

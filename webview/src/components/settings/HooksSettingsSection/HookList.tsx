@@ -69,7 +69,7 @@ export function HookToolbar({
 
       <div className={styles.toolbarActions}>
         <label className={styles.searchField}>
-          <Search size={15} trigger="parent" aria-hidden />
+          <Search size={15} trigger="none" aria-hidden />
           <span className={styles.visuallyHidden}>{t('settings.hooks.search')}</span>
           <input
             type="search"
@@ -97,7 +97,7 @@ export function HookToolbar({
           title={t('settings.hooks.refresh')}
           aria-label={t('settings.hooks.refresh')}
         >
-          <Refresh size={15} trigger="parent" className={loading ? 'codicon-modifier-spin' : ''} aria-hidden />
+          <Refresh size={15} trigger="none" className={loading ? 'codicon-modifier-spin' : ''} aria-hidden />
         </button>
       </div>
     </div>
@@ -173,13 +173,13 @@ const HookRow = memo(function HookRow({ item, toggleLoading, toggleDisabled, onE
           aria-label={item.enabled ? t('settings.hooks.disable') : t('settings.hooks.enable')}
           title={item.enabled ? t('settings.hooks.disable') : t('settings.hooks.enable')}
         >
-          {toggleLoading ? <Loading className="codicon-modifier-spin" size={14} trigger="parent" />
-            : item.enabled ? <Check size={14} trigger="parent" /> : <Ban size={14} trigger="parent" />}
+          {toggleLoading ? <Loading className="codicon-modifier-spin" size={14} trigger="none" />
+            : item.enabled ? <Check size={14} trigger="none" /> : <Ban size={14} trigger="none" />}
         </button>
       )}
       <div className={styles.hookCardMain}>
         <span className={`${styles.providerIcon} ${PROVIDER_ICON_STYLES[item.provider]}`} aria-hidden="true">
-          {item.provider === 'claude' ? <Zap size={16} trigger="parent" /> : <SquareTerminal size={16} trigger="parent" />}
+          {item.provider === 'claude' ? <Zap size={16} trigger="none" /> : <SquareTerminal size={16} trigger="none" />}
         </span>
         <span className={styles.rowIdentity}>
           <span className={styles.rowTitleLine}>
@@ -187,7 +187,7 @@ const HookRow = memo(function HookRow({ item, toggleLoading, toggleDisabled, onE
             <span className={styles.scopeBadge}>{scopeLabel(item.scope, t)}</span>
             {item.validationIssues.length > 0 && (
               <span className={styles.warningStatus} title={validationSummary}>
-                <Alert size={14} trigger="parent" aria-hidden />
+                <Alert size={14} trigger="none" aria-hidden />
                 {t('settings.hooks.validationWarning')}
               </span>
             )}
@@ -204,7 +204,7 @@ const HookRow = memo(function HookRow({ item, toggleLoading, toggleDisabled, onE
           title={editSupported ? t('settings.hooks.editSource') : issueLabel(item.readOnlyReason ?? 'LINKED_SOURCE_READ_ONLY', t)}
           aria-label={`${editSupported ? t('settings.hooks.editSource') : t('settings.hooks.readOnly')}: ${item.event}`}
         >
-          {editSupported ? <ChevronRight size={14} trigger="parent" /> : <Lock size={14} trigger="parent" />}
+          {editSupported ? <ChevronRight size={14} trigger="none" /> : <Lock size={14} trigger="none" />}
         </button>
       </div>
     </article>

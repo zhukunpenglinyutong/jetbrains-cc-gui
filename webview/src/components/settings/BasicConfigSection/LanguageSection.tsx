@@ -68,7 +68,7 @@ const LanguageSection = () => {
   return (
     <div className={styles.languageSection}>
       <div className={styles.fieldHeader}>
-        <GlobeIcon size={16} trigger="parent" />
+        <GlobeIcon size={16} trigger="none" />
         <span className={styles.fieldLabel}>{t('settings.basic.language.label')}</span>
       </div>
       <ListboxSelect

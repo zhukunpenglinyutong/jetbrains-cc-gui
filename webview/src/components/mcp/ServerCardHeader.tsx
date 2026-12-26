@@ -54,7 +54,7 @@ export function ServerCardHeader({
     <div className="card-header" onClick={onToggleExpand}>
       <div className="header-left-section">
         <button type="button" aria-expanded={isExpanded} aria-label={t(isExpanded ? 'common.collapse' : 'common.expand') + ' · ' + (server.name || server.id)} className="expand-icon">
-          {isExpanded ? <ChevronDownIcon size={14} trigger="parent" /> : <ChevronRightIcon size={14} trigger="parent" />}
+          {isExpanded ? <ChevronDownIcon size={14} trigger="none" /> : <ChevronRightIcon size={14} trigger="none" />}
         </button>
         <div className="server-icon" style={iconStyle}>
           {getServerInitial(server)}
@@ -80,7 +80,7 @@ export function ServerCardHeader({
           }}
           title={t('chat.editConfig')}
         >
-          <PencilLineIcon size={15} trigger="parent" aria-hidden />
+          <PencilLineIcon size={15} trigger="none" aria-hidden />
         </button>
         {/* Copy button */}
         <button
@@ -91,7 +91,7 @@ export function ServerCardHeader({
           }}
           title={t('chat.copyConfig')}
         >
-          <CopyIcon size={15} trigger="parent" aria-hidden />
+          <CopyIcon size={15} trigger="none" aria-hidden />
         </button>
         {/* Delete button */}
         <button
@@ -102,7 +102,7 @@ export function ServerCardHeader({
           }}
           title={t('chat.deleteServer')}
         >
-          <TrashIcon size={15} trigger="parent" aria-hidden />
+          <TrashIcon size={15} trigger="none" aria-hidden />
         </button>
         <label className="toggle-switch">
           <input

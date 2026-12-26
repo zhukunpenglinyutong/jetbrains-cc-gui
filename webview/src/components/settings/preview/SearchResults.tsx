@@ -64,7 +64,7 @@ export function SearchResults({ query, navigate, children, isCodex }: Search & {
     {other}
     {fields}
     {tabs.map(tab => <button className={styles.link} key={tab.key} onClick={() => navigate(tab.key)}>
-      <tab.icon size={15} trigger="parent" />{t(tab.labelKey)}
+      <tab.icon size={15} trigger="none" />{t(tab.labelKey)}
     </button>)}
   </div>;
 }

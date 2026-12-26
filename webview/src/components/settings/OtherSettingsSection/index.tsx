@@ -52,7 +52,7 @@ class OtherSettingsErrorBoundary extends Component<
     if (this.state.hasError) {
       return (
         <div className={styles.errorFallback}>
-          <TriangleAlertIcon size={15} aria-hidden />
+          <TriangleAlertIcon size={15} trigger="none" aria-hidden />
           <span>{this.props.fallbackMessage}</span>
         </div>
       );
@@ -105,7 +105,7 @@ const OtherSettingsSection = ({
   historyCompletionEnabled,
   onHistoryCompletionEnabledChange,
 }: OtherSettingsSectionProps) => {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const [historyItems, setHistoryItems] = useState<HistoryItem[]>([]);
   const [showHistoryList, setShowHistoryList] = useState(false);
   const [editorState, setEditorState] = useState<EditorState>({
@@ -196,6 +196,9 @@ const OtherSettingsSection = ({
 
   // Count items with low importance for display
   const lowImportanceCount = historyItems.filter((item) => item.importance <= 1).length;
+  const addLabel = t('settings.other.historyCompletion.add');
+  const clearLowLabel = t('settings.other.historyCompletion.clearLow');
+  const clearAllLabel = t('settings.other.historyCompletion.clearAll');
 
   return (
     <div className={styles.configSection}>
@@ -213,7 +216,7 @@ const OtherSettingsSection = ({
             className={styles.expandButton}
             onClick={() => setShowHistoryList(!showHistoryList)}
           >
-            {showHistoryList ? <ChevronDownIcon trigger="parent" size={14} /> : <ChevronRightIcon trigger="parent" size={14} />}
+            {showHistoryList ? <ChevronDownIcon trigger="none" size={14} /> : <ChevronRightIcon trigger="none" size={14} />}
             <span>{t('settings.other.historyCompletion.manageHistory')}</span>
             {historyItems.length > 0 && showHistoryList && (
               <span className={styles.historyCount}>({historyItems.length})</span>
@@ -224,41 +227,47 @@ const OtherSettingsSection = ({
             <div className={styles.historyListContainer}>
               {historyItems.length === 0 ? (
                 <div className={styles.emptyHistory}>
-                  <InboxIcon size={15} aria-hidden />
+                  <InboxIcon size={15} trigger="none" aria-hidden />
                   <span>{t('settings.other.historyCompletion.empty')}</span>
                 </div>
               ) : (
                 <>
-                  <div className={styles.historyActions}>
+                  <div
+                    className={styles.historyActions}
+                    lang={i18n.language}
+                    role="group"
+                    aria-label={t('settings.other.historyCompletion.manageHistory')}
+                  >
                     <button
                       type="button"
                       className={styles.addButton}
                       onClick={handleOpenAddEditor}
+                      title={addLabel}
                     >
-                      <PlusIcon size={15} trigger="parent" aria-hidden />
-                      <span>{t('settings.other.historyCompletion.add')}</span>
+                      <PlusIcon size={15} trigger="none" aria-hidden />
+                      <span>{addLabel}</span>
                     </button>
-                    <div className={styles.actionsSpacer} />
                     {lowImportanceCount > 0 && (
                       <button
                         type="button"
                         className={styles.clearLowButton}
                         onClick={handleClearLowImportance}
+                        aria-label={`${clearLowLabel} (${lowImportanceCount})`}
                         title={t('settings.other.historyCompletion.clearLowHint')}
                       >
-                        <FilterIcon size={15} trigger="parent" aria-hidden />
-                        <span>
-                          {t('settings.other.historyCompletion.clearLow')} ({lowImportanceCount})
-                        </span>
+                        <FilterIcon size={15} trigger="none" aria-hidden />
+                        <span>{clearLowLabel}</span>
+                        ({lowImportanceCount})
                       </button>
                     )}
                     <button
                       type="button"
                       className={styles.clearAllButton}
                       onClick={handleClearAll}
+                      title={clearAllLabel}
                     >
-                      <TrashIcon size={15} trigger="parent" aria-hidden />
-                      <span>{t('settings.other.historyCompletion.clearAll')}</span>
+                      <TrashIcon size={15} trigger="none" aria-hidden />
+                      <span>{clearAllLabel}</span>
                     </button>
                   </div>
                   <ul className={styles.historyList}>
@@ -282,7 +291,7 @@ const OtherSettingsSection = ({
                             onClick={() => handleOpenEditEditor(item)}
                             title={t('settings.other.historyCompletion.edit')}
                           >
-                            <PencilLineIcon size={15} trigger="parent" aria-hidden />
+                            <PencilLineIcon size={15} trigger="none" aria-hidden />
                           </button>
                           <button
                             type="button"
@@ -290,7 +299,7 @@ const OtherSettingsSection = ({
                             onClick={() => handleDeleteItem(item)}
                             title={t('settings.other.historyCompletion.delete')}
                           >
-                            <XIcon size={15} trigger="parent" aria-hidden />
+                            <XIcon size={15} trigger="none" aria-hidden />
                           </button>
                         </div>
                       </li>
@@ -307,8 +316,8 @@ const OtherSettingsSection = ({
                     className={styles.addButton}
                     onClick={handleOpenAddEditor}
                   >
-                    <PlusIcon size={15} trigger="parent" aria-hidden />
-                    <span>{t('settings.other.historyCompletion.add')}</span>
+                    <PlusIcon size={15} trigger="none" aria-hidden />
+                    <span>{addLabel}</span>
                   </button>
                 </div>
               )}

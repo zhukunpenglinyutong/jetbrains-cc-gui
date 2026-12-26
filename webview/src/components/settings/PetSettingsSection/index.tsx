@@ -269,7 +269,7 @@ export default function PetSettingsSection({ addToast }: PetSettingsSectionProps
               className={activeTab === tab.key ? styles.sectionTabActive : styles.sectionTab}
               onClick={() => setActiveTab(tab.key)}
             >
-              <tab.icon size={14} trigger="parent" aria-hidden />
+              <tab.icon size={14} trigger="none" aria-hidden />
               {t(tab.labelKey)}
             </button>
           ))}

@@ -23,7 +23,7 @@ const FontSizeSection = ({ fontSizeLevel, onFontSizeLevelChange }: FontSizeSecti
   return (
     <div className={styles.fontSizeSection}>
       <div className={styles.fieldHeader}>
-        <TypeIcon size={16} trigger="parent" />
+        <TypeIcon size={16} trigger="none" />
         <span className={styles.fieldLabel}>{t('settings.basic.fontSize.label')}</span>
       </div>
       <ListboxSelect

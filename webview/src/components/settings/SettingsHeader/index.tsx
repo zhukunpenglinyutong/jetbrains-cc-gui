@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react';
+import { useCallback, useEffect, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import ArrowLeft from 'kubai-icons-react/line/icons/arrow-left';
 import PlayCircle from 'kubai-icons-react/line/icons/play-circle';
@@ -18,6 +18,11 @@ export default function SettingsHeader({ onClose, usage, query, onQuery }: Setti
   const input = useRef<HTMLInputElement>(null);
   const search = useRef<HTMLButtonElement>(null);
   const searching = query !== null;
+  const closeSearch = useCallback(() => {
+    onQuery(null);
+    requestAnimationFrame(() => search.current?.focus());
+  }, [onQuery]);
+
   useEffect(() => {
     if (usage) return;
     function keydown(event: KeyboardEvent) {
@@ -28,33 +33,32 @@ export default function SettingsHeader({ onClose, usage, query, onQuery }: Setti
         else onQuery('');
       } else if (searching && event.key === 'Escape') {
         event.preventDefault();
-        onQuery(null);
-        requestAnimationFrame(() => search.current?.focus());
+        closeSearch();
       }
     }
     document.addEventListener('keydown', keydown);
     return () => document.removeEventListener('keydown', keydown);
-  }, [onQuery, searching, usage]);
+  }, [closeSearch, onQuery, searching, usage]);
 
   return (
     <div className={styles.header}>
-      <button type="button" aria-label={t('common.back')} onClick={searching ? () => onQuery(null) : onClose}>
-        <ArrowLeft className="codicon-arrow-left" size={18} trigger="parent" />
+      <button type="button" aria-label={t('common.back')} onClick={searching ? closeSearch : onClose}>
+        <ArrowLeft className="codicon-arrow-left" size={18} trigger="none" />
       </button>
       {searching ? <div className={styles.search}>
-        <Search size={15} trigger="parent" />
+        <Search size={15} trigger="none" />
         <input type="search" autoFocus ref={input} aria-label={t('preview.search')} placeholder={t('preview.search')}
           value={query} onChange={event => onQuery(event.target.value)} />
-        <button aria-label={t('preview.clear')} onClick={() => { onQuery(''); input.current?.focus(); }}>
-          <X size={15} trigger="parent" />
+        <button type="button" aria-label={t('chat.search.close')} title={t('chat.search.close')} onClick={closeSearch}>
+          <X size={15} trigger="none" />
         </button>
       </div> : <>
         <h2 className={styles.title}>{t(usage ? 'settings.usage' : 'settings.title')}</h2>
         {usage ? <div id="usage-actions" /> : <>
-          <span className={styles.tip}><PlayCircle size={14} trigger="parent" />{t('preview.tip')}</span>
+          <span className={styles.tip}><PlayCircle size={14} trigger="none" />{t('preview.tip')}</span>
           <button ref={search} title={t('preview.search') + ' (Ctrl / ⌘ K)'}
             aria-label={t('preview.search')} onClick={() => onQuery('')}>
-            <Search size={18} trigger="parent" />
+            <Search size={18} trigger="none" />
           </button>
         </>}
       </>}

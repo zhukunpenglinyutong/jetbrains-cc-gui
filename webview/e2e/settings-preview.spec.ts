@@ -41,13 +41,72 @@ test.beforeEach(async ({ page }, info) => {
   await page.emulateMedia({ reducedMotion: 'reduce' });
 });
 
-async function settings(page: Page, width: number) {
+async function openSettings(page: Page, width: number) {
   await page.setViewportSize({ width, height: 734 });
   await page.goto('/');
   await page.addStyleTag({ content: '#__vconsole { display:none!important; }' });
   await page.locator('.header button:has(.codicon-settings-gear)').click();
+}
+
+async function openBehavior(page: Page, width: number) {
+  await openSettings(page, width);
+  await page.locator('[data-basic-tab=behavior]').click();
   await expect(page.locator('[data-setting=stream]')).toBeVisible();
 }
+
+test('settings opens on Appearance', async ({ page }) => {
+  await openSettings(page, 400);
+  await expect(page.locator('[data-basic-tab=appearance]')).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.getByText(zh.settings.basic.theme.label, { exact: true })).toBeVisible();
+});
+
+test('the cross closes both empty and populated searches and restores the current tab', async ({ page }) => {
+  await openBehavior(page, 400);
+  const trigger = page.getByRole('button', { name: zh.preview.search });
+  const search = page.getByRole('searchbox');
+  for (const query of [zh.settings.basic.theme.label, '']) {
+    await trigger.click();
+    await expect(search).toHaveValue('');
+    if (query) await search.fill(query);
+    await page.getByRole('button', { name: zh.chat.search.close, exact: true }).click();
+    await expect(search).toHaveCount(0);
+    await expect(trigger).toBeFocused();
+    await expect(page.locator('[data-basic-tab=behavior]')).toHaveAttribute('aria-pressed', 'true');
+  }
+});
+
+test('history actions fit on one line with a three-digit count', async ({ page }) => {
+  await openSettings(page, 400);
+  await page.evaluate(() => localStorage.setItem('chat-input-history', JSON.stringify(
+    Array.from({ length: 121 }, (_, i) => 'entry ' + i)
+  )));
+  await page.locator('[data-settings-tab=other]').click();
+  const labels = zh.settings.other.historyCompletion;
+  await page.getByRole('button', { name: labels.manageHistory }).click();
+  const actions = page.getByRole('group', { name: labels.manageHistory });
+  await expect(actions).toContainText('(121)');
+  await expect(actions.getByRole('button')).toHaveCount(3);
+  for (const width of [400, 360, 320]) {
+    await page.setViewportSize({ width, height: 734 });
+    expect(await actions.evaluate(bar => {
+      const buttons = [...bar.querySelectorAll('button')];
+      return bar.scrollWidth <= bar.clientWidth && buttons.every(button => {
+        const label = button.querySelector('span')!;
+        const range = document.createRange();
+        range.selectNodeContents(label);
+        return range.getClientRects().length === 1 && label.scrollWidth <= label.clientWidth
+          && button.scrollWidth <= button.clientWidth;
+      });
+    }), `history actions at ${width}px`).toBe(true);
+  }
+  await page.setViewportSize({ width: 270, height: 734 });
+  for (const name of [labels.add, labels.clearLow + ' (121)', labels.clearAll]) {
+    const button = actions.getByRole('button', { name, exact: true });
+    await expect(button.locator('svg')).toBeVisible();
+    await expect(button).toBeInViewport({ ratio: 1 });
+  }
+  await expect(actions).toHaveText('(121)', { useInnerText: true });
+});
 
 async function snapshot(page: Page) {
   return page.evaluate(() => ({
@@ -61,7 +120,7 @@ for (const width of [320, 360, 400]) {
   for (const theme of ['dark', 'light']) {
     test(`all previews are isolated and stable at ${width}px in ${theme}`, async ({ page }, info) => {
       test.setTimeout(120_000);
-      await settings(page, width);
+      await openBehavior(page, width);
       await page.evaluate(value => { document.documentElement.dataset.theme = value; }, theme);
       await page.mouse.move(0, 0);
       await page.screenshot({ path: info.outputPath('behavior.png') });
@@ -121,7 +180,7 @@ for (const width of [320, 360, 400]) {
 }
 
 test('real controls, keyboard, drafts, sound and scroll stay independent', async ({ page }) => {
-  await settings(page, 320);
+  await openBehavior(page, 320);
   const dialog = page.locator('dialog.sp-dialog');
   const shortcut = page.locator('[data-setting=shortcut]');
   await shortcut.locator('[data-preview]').press('Enter');
@@ -178,7 +237,7 @@ test('real controls, keyboard, drafts, sound and scroll stay independent', async
 });
 
 test('animation replay, focus loop and the scrollable body work in a short tool window', async ({ page }) => {
-  await settings(page, 320);
+  await openBehavior(page, 320);
   await page.setViewportSize({ width: 320, height: 340 });
   await page.emulateMedia({ reducedMotion: 'no-preference' });
   await page.locator('[data-preview=stream]').click();
@@ -211,7 +270,7 @@ test('direct panel entries open local simulations and search navigates to fields
   await page.addInitScript(() => localStorage.setItem('model-selection-state', JSON.stringify({
     provider: 'codex', codexModel: 'gpt-5.5', reasoningEffort: 'high',
   })));
-  await settings(page, 320);
+  await openBehavior(page, 320);
   const dialog = page.locator('dialog.sp-dialog');
   const open = async (id: string) => {
     const trigger = page.locator('[data-preview="' + id + '"]').first();
@@ -288,7 +347,7 @@ test('larger text and Ctrl shortcuts fit a 320px tool window', async ({ page }) 
     localStorage.setItem('fontSizeLevel', '6');
     Object.defineProperty(navigator, 'platform', { value: 'Win32' });
   });
-  await settings(page, 320);
+  await openBehavior(page, 320);
   await expect(page.locator('[data-setting=shortcut]')).toContainText('Ctrl Enter');
   for (const id of ['shortcut', 'reviewKey', 'commit', 'permission', 'history', 'scope'] as const) {
     await page.keyboard.press('Control+k');

@@ -81,7 +81,7 @@ const CodeFontSection = ({
   return (
     <div className={styles.editorFontSection}>
       <div className={styles.fieldHeader}>
-        <CodeIcon size={16} trigger="parent" />
+        <CodeIcon size={16} trigger="none" />
         <label className={styles.fieldLabel} htmlFor={CODE_FONT_SELECT_ID}>
           {t('settings.basic.codeFont.label')}
         </label>
@@ -108,7 +108,7 @@ const CodeFontSection = ({
       {isCustomCodeFontSelected && (
         <div className={styles.nodePathSection} style={NODE_PATH_SECTION_STYLE}>
           <div className={styles.fieldHeader}>
-            <FileIcon size={16} trigger="parent" />
+            <FileIcon size={16} trigger="none" />
             <label className={styles.fieldLabel} htmlFor={CODE_FONT_CUSTOM_PATH_ID}>
               {t('settings.basic.codeFont.customPathLabel')}
             </label>
@@ -129,7 +129,7 @@ const CodeFontSection = ({
               aria-label={t('settings.basic.codeFont.browse')}
               title={t('settings.basic.codeFont.browse')}
             >
-              <FolderOpenIcon size={16} trigger="parent" />
+              <FolderOpenIcon size={16} trigger="none" />
             </button>
             <button
               type="button"
@@ -144,7 +144,7 @@ const CodeFontSection = ({
       )}
 
       <small className={styles.formHint}>
-        <InfoIcon size={16} trigger="parent" />
+        <InfoIcon size={16} trigger="none" />
         <span>{codeFontHint}</span>
       </small>
     </div>

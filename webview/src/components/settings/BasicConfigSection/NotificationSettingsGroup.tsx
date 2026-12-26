@@ -97,10 +97,10 @@ export function NotificationSettingsGroup({
               {pair.map(id => {
                 const [checked, onChange] = channels[id];
                 return <td key={id} data-setting={id}>
-                  <label data-kubai-trigger>
+                  <label>
                     <input type="checkbox" checked={checked} aria-label={t('preview.' + id + '.name')}
                       onChange={e => onChange(e.target.checked)} />
-                    <span><Check size={13} strokeWidth={2.7} trigger="parent" /></span>
+                    <span><Check size={13} strokeWidth={2.7} trigger="none" /></span>
                   </label>
                 </td>;
               })}
@@ -111,7 +111,7 @@ export function NotificationSettingsGroup({
       {(soundNotificationEnabled || askUserQuestionSoundNotificationEnabled) && (
         <div className={styles.customSoundSection}>
           <div className={styles.fieldHeader}>
-            <Volume2Icon size={16} trigger="parent" />
+            <Volume2Icon size={16} trigger="none" />
             <span className={styles.fieldLabel}>{t('settings.basic.soundNotification.selectSound')}</span>
           </div>
           <SoundSelectUpward
@@ -126,7 +126,7 @@ export function NotificationSettingsGroup({
           {selectedSound === 'custom' && (
             <div className={styles.customSoundFileSection}>
               <div className={styles.fieldHeader}>
-                <FileIcon size={16} trigger="parent" />
+                <FileIcon size={16} trigger="none" />
                 <span className={styles.fieldLabel}>{t('settings.basic.soundNotification.customSound')}</span>
               </div>
               <div className={styles.nodePathInputWrapper}>
@@ -142,7 +142,7 @@ export function NotificationSettingsGroup({
                   onClick={onBrowseSound}
                   title={t('settings.basic.soundNotification.browse')}
                 >
-                  <FolderOpenIcon size={16} trigger="parent" />
+                  <FolderOpenIcon size={16} trigger="none" />
                 </button>
                 <button
                   className={styles.saveBtn}
@@ -152,7 +152,7 @@ export function NotificationSettingsGroup({
                 </button>
               </div>
               <small className={styles.formHint}>
-                <InfoIcon size={16} trigger="parent" />
+                <InfoIcon size={16} trigger="none" />
                 <span>{t('settings.basic.soundNotification.customSoundHint')}</span>
               </small>
             </div>

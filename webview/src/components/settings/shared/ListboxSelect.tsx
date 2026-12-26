@@ -226,7 +226,7 @@ const ListboxSelect = ({
         aria-label={ariaLabel}
       >
         <span className={styles.value}>{selectedLabel}</span>
-        <ChevronDown className={styles.arrow} size={14} trigger="parent" aria-hidden />
+        <ChevronDown className={styles.arrow} size={14} trigger="none" aria-hidden />
       </button>
 
       {open && (
@@ -253,7 +253,7 @@ const ListboxSelect = ({
                 }}
               >
                 <span className={styles.optionLabel}>{option.label}</span>
-                {selected && <Check size={14} trigger="parent" aria-hidden />}
+                {selected && <Check size={14} trigger="none" aria-hidden />}
               </button>
             );
           })}

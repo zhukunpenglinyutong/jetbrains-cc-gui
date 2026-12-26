@@ -52,6 +52,7 @@
 }
 
 .historyListContainer {
+  container: history / inline-size;
   margin-top: 12px;
   border: 1px solid var(--border-secondary);
   border-radius: 6px;
@@ -64,15 +65,43 @@
 
 .historyActions {
   display: flex;
+  flex: none;
   align-items: center;
   gap: 8px;
   padding: 8px 12px;
   border-bottom: 1px solid var(--border-secondary);
   background: var(--bg-tertiary);
+
+  button { white-space: nowrap; }
+  svg { flex: none; }
+  .addButton { margin-inline-end: auto; }
+  .clearLowButton {
+    min-width: 0;
+    span { overflow: hidden; text-overflow: ellipsis; }
+  }
 }
 
-.actionsSpacer {
-  flex: 1;
+@container history (max-width: 450px) {
+  .historyActions {
+    gap: 4px;
+    padding-inline: 6px;
+    button { padding-inline: 4px; }
+  }
+}
+
+@container history (290px < width <= 355px) {
+  .historyActions:not(:lang(zh)) svg { display: none; }
+}
+
+@container history (230px < width <= 290px) {
+  .historyActions svg { display: none; }
+}
+
+@container history (max-width: 230px) {
+  .historyActions button {
+    padding-inline: 6px;
+    span { display: none; }
+  }
 }
 
 .addButton {

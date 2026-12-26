@@ -69,7 +69,7 @@ const EnvironmentTab = ({
       {/* Node.js path configuration */}
       <div className={styles.nodePathSection}>
         <div className={styles.fieldHeader}>
-          <SquareTerminalIcon size={16} trigger="parent" />
+          <SquareTerminalIcon size={16} trigger="none" />
           <span className={styles.fieldLabel}>{t('settings.basic.nodePath.label')}</span>
           {nodeVersion && (
             <span className={`${styles.versionBadge} ${isVersionTooLow ? styles.versionBadgeError : styles.versionBadgeOk}`}>
@@ -79,7 +79,7 @@ const EnvironmentTab = ({
         </div>
         {isVersionTooLow && (
           <div className={styles.versionWarning}>
-            <TriangleAlertIcon size={16} trigger="parent" />
+            <TriangleAlertIcon size={16} trigger="none" />
             {t('settings.basic.nodePath.versionTooLow', { minVersion: minNodeVersion })}
           </div>
         )}
@@ -97,13 +97,13 @@ const EnvironmentTab = ({
             disabled={savingNodePath}
           >
             {savingNodePath && (
-              <LoaderCircle size={14} trigger="parent" className="codicon-modifier-spin" />
+              <LoaderCircle size={14} trigger="none" className="codicon-modifier-spin" />
             )}
             {t('common.save')}
           </button>
         </div>
         <small className={styles.formHint}>
-          <InfoIcon size={16} trigger="parent" />
+          <InfoIcon size={16} trigger="none" />
           <span>
             {t('settings.basic.nodePath.hint')} <code>{t('settings.basic.nodePath.hintCommand')}</code> {t('settings.basic.nodePath.hintText')}
           </span>
@@ -113,7 +113,7 @@ const EnvironmentTab = ({
       {/* Custom Claude CLI path */}
       <div className={styles.nodePathSection}>
         <div className={styles.fieldHeader}>
-          <RocketIcon size={16} trigger="parent" />
+          <RocketIcon size={16} trigger="none" />
           <span className={styles.fieldLabel}>{t('settings.basic.claudeCliPath.label')}</span>
         </div>
         <div className={styles.nodePathInputWrapper}>
@@ -130,13 +130,13 @@ const EnvironmentTab = ({
             disabled={savingClaudeCliPath}
           >
             {savingClaudeCliPath && (
-              <LoaderCircle size={14} trigger="parent" className="codicon-modifier-spin" />
+              <LoaderCircle size={14} trigger="none" className="codicon-modifier-spin" />
             )}
             {t('common.save')}
           </button>
         </div>
         <small className={styles.formHint}>
-          <InfoIcon size={16} trigger="parent" />
+          <InfoIcon size={16} trigger="none" />
           <span>{t('settings.basic.claudeCliPath.hint')}</span>
         </small>
       </div>
@@ -144,7 +144,7 @@ const EnvironmentTab = ({
       {/* Claude config directory */}
       <div className={styles.nodePathSection}>
         <div className={styles.fieldHeader}>
-          <FolderIcon size={16} trigger="parent" />
+          <FolderIcon size={16} trigger="none" />
           <span className={styles.fieldLabel}>{t('settings.basic.claudeConfigDir.label')}</span>
         </div>
         <div className={styles.nodePathInputWrapper}>
@@ -161,13 +161,13 @@ const EnvironmentTab = ({
             disabled={savingClaudeConfigDir}
           >
             {savingClaudeConfigDir && (
-              <LoaderCircle size={14} trigger="parent" className="codicon-modifier-spin" />
+              <LoaderCircle size={14} trigger="none" className="codicon-modifier-spin" />
             )}
             {t('common.save')}
           </button>
         </div>
         <small className={styles.formHint}>
-          <InfoIcon size={16} trigger="parent" />
+          <InfoIcon size={16} trigger="none" />
           <span>{t('settings.basic.claudeConfigDir.hint')}</span>
         </small>
       </div>
@@ -175,7 +175,7 @@ const EnvironmentTab = ({
       {/* Working directory configuration */}
       <div className={styles.workingDirSection}>
         <div className={styles.fieldHeader}>
-          <FolderIcon size={16} trigger="parent" />
+          <FolderIcon size={16} trigger="none" />
           <span className={styles.fieldLabel}>{t('settings.basic.workingDirectory.label')}</span>
         </div>
         <div className={styles.nodePathInputWrapper}>
@@ -192,13 +192,13 @@ const EnvironmentTab = ({
             disabled={savingWorkingDirectory}
           >
             {savingWorkingDirectory && (
-              <LoaderCircle size={14} trigger="parent" className="codicon-modifier-spin" />
+              <LoaderCircle size={14} trigger="none" className="codicon-modifier-spin" />
             )}
             {t('common.save')}
           </button>
         </div>
         <small className={styles.formHint}>
-          <InfoIcon size={16} trigger="parent" />
+          <InfoIcon size={16} trigger="none" />
           <span>
             {t('settings.basic.workingDirectory.hint')}
           </span>
