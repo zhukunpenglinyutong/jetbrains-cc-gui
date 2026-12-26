@@ -24,6 +24,7 @@ test('real CLI keeps manual compaction and review on the confirmed session route
   const calls = [];
   const mismatches = [];
   let expected = 'a';
+  let expectNativeCompaction = false;
   const usage = 12;
   let shutdown;
   const server = createServer(async (request, response) => {
@@ -35,10 +36,12 @@ test('real CLI keeps manual compaction and review on the confirmed session route
     }
     const model = JSON.parse(Buffer.concat(chunks).toString('utf8')).model;
     const path = request.url.split('?')[0];
-    const key = expected === 'default' ? 'fixture-global-key' : 'synthetic-' + expected;
-    const route = expected === 'c' ? 'b' : expected;
-    if (!path.startsWith('/' + route + '/') || request.headers['x-fixture-route'] !== route
-        || request.headers.authorization !== 'Bearer ' + key) {
+    const route = expected === 'c' ? 'b' : expected === 'native-marker' ? 'default' : expected;
+    const key = ['default', 'openai'].includes(route) ? 'fixture-global-key' : 'synthetic-' + expected;
+    const marker = request.headers['x-fixture-a-only'];
+    const expectedMarker = route === 'a' || expected === 'native-marker' ? 'supplier-a' : undefined;
+    if (!path.startsWith('/' + route + '/') || request.headers['x-fixture-route'] !== (route === 'openai' ? undefined : route)
+        || request.headers.authorization !== 'Bearer ' + key || marker !== expectedMarker) {
       mismatches.push(calls.length);
     }
     calls.push({ path, model });
@@ -46,7 +49,8 @@ test('real CLI keeps manual compaction and review on the confirmed session route
       response.writeHead(400, { 'content-type': 'application/json' });
       return response.end('{"error":{"message":"Fixture rejected the model on this route","type":"invalid_request_error"}}');
     }
-    const message = { type: 'message', id: 'msg_' + randomUUID(), role: 'assistant', status: 'completed',
+    const message = expectNativeCompaction ? { type: 'compaction', encrypted_content: 'fixture-summary' }
+      : { type: 'message', id: 'msg_' + randomUUID(), role: 'assistant', status: 'completed',
       content: [{ type: 'output_text', text: 'Local fixture answer.', annotations: [] }] };
     const id = 'resp_' + randomUUID();
     response.writeHead(200, { 'content-type': 'text/event-stream' });
@@ -77,7 +81,7 @@ test('real CLI keeps manual compaction and review on the confirmed session route
   for (const key of Object.keys(baseEnv)) if (/API_KEY|TOKEN|SECRET|AUTHORIZATION|NODE_OPTIONS/i.test(key)) delete baseEnv[key];
   const {
     codexListModelsPersistent, codexCompactPersistent, codexReviewPersistent, codexSendPersistent,
-    codexShutdownPersistentRuntimes, setCodexPristineBaseEnv,
+    codexPreconnectPersistent, codexShutdownPersistentRuntimes, setCodexPristineBaseEnv,
   } = await import('./persistent-codex-service.js');
   const { CodexAppServerClient } = await import('./codex-appserver-client.js');
   shutdown = codexShutdownPersistentRuntimes;
@@ -88,7 +92,7 @@ test('real CLI keeps manual compaction and review on the confirmed session route
   const config = (name, model) => 'model="' + model + '"\nmodel_provider="fixture"\n'
     + '[model_providers.fixture]\nname="Local Fixture"\nbase_url="' + endpoint + '/' + name + '/v1"\n'
     + 'wire_api="responses"\nenv_key="LOCAL_ROUTE_FIXTURE"\nrequires_openai_auth=false\n'
-    + 'http_headers={ "X-Fixture-Route"="' + name + '"}\n'
+    + 'http_headers={ "X-Fixture-Route"="' + name + '"' + (name === 'a' ? ', "X-Fixture-A-Only"="supplier-a"' : '') + '}\n'
     + 'request_max_retries=0\nstream_max_retries=0\n';
   const nativePath = join(home, 'config.toml');
   const nativeConfig = 'review_model="' + gpt + '"\n' + config('default', gpt);
@@ -108,7 +112,8 @@ test('real CLI keeps manual compaction and review on the confirmed session route
       const effective = await request.call(this, 'config/read', { includeLayers: true, cwd });
       const userLayer = effective.layers?.find(layer => layer.name?.type === 'user');
       assert.equal(await realpath(userLayer?.name?.file), await realpath(nativePath), 'Uses only the fixture home');
-      assert.ok(Object.values(effective.config.model_providers).some(provider => provider.base_url.startsWith(endpoint + '/')));
+      assert.ok(effective.config.openai_base_url?.startsWith(endpoint + '/')
+        || Object.values(effective.config.model_providers ?? {}).some(provider => provider.base_url?.startsWith(endpoint + '/')));
     }
     if (method === 'thread/resume' && pauseResume) {
       const pause = pauseResume;
@@ -191,6 +196,51 @@ test('real CLI keeps manual compaction and review on the confirmed session route
 
   await assert.rejects(codexCompactPersistent(native), { code: 'CODEX_COMPACT_MODEL_REQUIRED' });
   assert.equal(calls.length, before + 1);
+
+  // A named native thread can be resumed with another supplier only if its
+  // effective provider table cannot carry over an exclusive native header.
+  await writeFile(nativePath, nativeConfig.replace('"X-Fixture-Route"="default"', '"X-Fixture-Route"="default", "X-Fixture-A-Only"="supplier-a"'));
+  const named = { ...login, channelId: 'named-native', threadId: undefined };
+  expected = 'native-marker';
+  const beforeConflict = calls.length;
+  await completed(send(named, gpt));
+  assert.equal(calls.length, beforeConflict + 1);
+  await assert.rejects(codexPreconnectPersistent({ ...named, threadId: rootThreads.get(gpt), supplierId: 'b' }),
+    { code: 'CODEX_PROVIDER_HEADERS_CONFLICT' });
+  assert.equal(calls.length, beforeConflict + 1);
+
+  await codexShutdownPersistentRuntimes();
+  const builtinConfig = 'model="' + gpt + '"\nmodel_provider="openai"\ncli_auth_credentials_store="file"\n'
+    + 'openai_base_url="' + endpoint + '/openai/v1"\n';
+  await writeFile(nativePath, builtinConfig);
+  await writeFile(join(home, 'auth.json'), '{"OPENAI_API_KEY":"fixture-global-key"}');
+
+  expected = 'openai';
+  const builtin = { ...login, channelId: 'builtin-native', threadId: undefined };
+  await completed(send(builtin, gpt));
+  const builtinThread = { ...builtin, threadId: rootThreads.get(gpt) };
+  const beforeReverse = calls.length;
+  await assert.rejects(codexPreconnectPersistent({ ...builtinThread, supplierId: 'b' }),
+    { code: 'CODEX_PROVIDER_SWITCH_UNSUPPORTED' });
+  assert.equal(calls.length, beforeReverse);
+  await completed(send(builtinThread, gpt));
+  assert.deepEqual(calls.slice(beforeReverse), [{ path: '/openai/v1/responses', model: gpt }]);
+
+  expected = 'b';
+  const managed = { ...small, channelId: 'managed-to-builtin', threadId: undefined };
+  await completed(send(managed, flash));
+  expected = 'openai';
+  const restored = { ...builtin, channelId: managed.channelId, threadId: rootThreads.get(flash) };
+  const beforeRestore = calls.length;
+  expectNativeCompaction = true;
+  try {
+    await completed(codexCompactPersistent(restored));
+  } finally {
+    expectNativeCompaction = false;
+  }
+  await completed(codexReviewPersistent(restored));
+  await completed(send(restored, gpt));
+  assert.deepEqual(calls.slice(beforeRestore), Array(3).fill({ path: '/openai/v1/responses', model: gpt }));
   assert.deepEqual(mismatches, [], 'Every request must use the selected supplier as a unit');
-  assert.equal(await readFile(nativePath, 'utf8'), nativeConfig);
+  assert.equal(await readFile(nativePath, 'utf8'), builtinConfig);
 });

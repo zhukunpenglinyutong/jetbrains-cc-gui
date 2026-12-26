@@ -1,5 +1,5 @@
 import { BRIDGE_READY_EVENT } from '../utils/bridgeStartup';
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { bindSideQuestionSession } from '../utils/sideQuestionStore';
 import { getTranscriptIdentity, subscribeTranscript } from '../utils/sessionTransitionState';
 import { useSession } from '../contexts/SessionContext';
@@ -67,6 +67,9 @@ export function useSessionSuppliers(provider: string, busy: boolean): SessionSup
   const { currentSessionId, currentSessionIdRef } = useSession();
   const { currentView, addToast } = useUIState();
   const { t } = useTranslation();
+  const warnUnsupportedSupplierSwitch = useEffectEvent(() => {
+    addToast(t('toast.codexSupplierSwitchUnsupported'), 'warning');
+  });
   const [snapshot, setSnapshot] = useState<SupplierSnapshot | null>(null);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState(false);
@@ -165,7 +168,7 @@ export function useSessionSuppliers(provider: string, busy: boolean): SessionSup
       setError(Boolean(reply.error));
       if (reply.error) {
         if (reply.errorCode === 'CODEX_PROVIDER_SWITCH_UNSUPPORTED') {
-          addToast(t('toast.codexSupplierSwitchUnsupported'), 'warning');
+          warnUnsupportedSupplierSwitch();
         }
         finishRequest(false);
         return;
@@ -272,7 +275,7 @@ export function useSessionSuppliers(provider: string, busy: boolean): SessionSup
       setSessionClaudeModelMapping(null);
       setSessionClaudeModelCatalog(null);
     };
-  }, [provider, currentSessionId, currentView, transcript, request, supported, finishRequest, addToast, t]);
+  }, [provider, currentSessionId, currentView, transcript, request, supported, finishRequest]);
 
   // A same-provider history switch can render before the effect requests the next binding.
   const current = snapshot?.provider === provider && (snapshot.sessionId ?? null) === currentSessionId ? snapshot : null;
