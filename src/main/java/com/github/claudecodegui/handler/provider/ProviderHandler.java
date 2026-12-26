@@ -2,6 +2,11 @@ package com.github.claudecodegui.handler.provider;
 
 import com.github.claudecodegui.handler.core.BaseMessageHandler;
 import com.github.claudecodegui.handler.core.HandlerContext;
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
+import com.intellij.openapi.application.ApplicationManager;
+
+import java.io.IOException;
 
 /**
  * Provider management message handler.
@@ -16,6 +21,7 @@ public class ProviderHandler extends BaseMessageHandler {
             "provider_backup",
             // Claude provider operations
             "get_providers",
+            "get_claude_model_catalog",
             "get_thinking_enabled",
             "set_thinking_enabled",
             "add_provider",
@@ -73,6 +79,9 @@ public class ProviderHandler extends BaseMessageHandler {
                 backupSupport.handle(content);
                 return true;
             // Claude provider operations
+            case "get_claude_model_catalog":
+                loadModelCatalog(content);
+                return true;
             case "get_providers":
                 claudeOps.handleGetProviders();
                 return true;
@@ -150,5 +159,34 @@ public class ProviderHandler extends BaseMessageHandler {
             default:
                 return false;
         }
+    }
+
+    private void loadModelCatalog(String content) {
+        HandlerContext.JsSender sender = context.captureJavaScriptExecutor();
+        ApplicationManager.getApplication().executeOnPooledThread(() -> {
+            if (context.isDisposed()) return;
+            JsonObject result = new JsonObject();
+            String requestId;
+            try {
+                JsonObject input = JsonParser.parseString(content).getAsJsonObject();
+                requestId = input.get("requestId").getAsString();
+                if (!requestId.matches("[a-zA-Z0-9-]{1,80}")) return;
+                try {
+                    result = ClaudeModelCatalog.fetch(input.get("base").getAsString(), input.get("token").getAsString());
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                    return;
+                } catch (IOException | RuntimeException ignored) {
+                    // Never log or return provider errors, request headers or credentials.
+                }
+            } catch (RuntimeException invalid) {
+                return;
+            }
+            result.addProperty("requestId", requestId);
+            if (!context.isDisposed()) {
+                sender.send("window.dispatchEvent(new CustomEvent('claude-model-catalog', {detail: "
+                        + result + "}));");
+            }
+        });
     }
 }
