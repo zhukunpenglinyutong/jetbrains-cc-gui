@@ -1,4 +1,4 @@
-import { useRequestRecords, RequestRecords } from './RequestJournal';
+import { useRequestRecords, projectRequestRecords, RequestRecords } from './RequestJournal';
 import { Fragment, memo, useState, useEffect, useLayoutEffect, useRef, useMemo, useCallback, forwardRef, useImperativeHandle } from 'react';
 import type { TFunction } from 'i18next';
 import type { ClaudeMessage, ClaudeContentBlock, CodexHistoryPageInfo, ToolResultBlock } from '../types';
@@ -360,7 +360,18 @@ export const MessageList = memo(forwardRef<MessageListRevealHandle, MessageListP
     () => new WeakMap<ClaudeMessage, { messageIndex: number; signature: string }>(),
     [getContentBlocks, findToolResult, currentSessionId],
   );
-  const { records, pendingAt } = useRequestRecords(sessionIdentity, messageKeys.at(-1));
+  const { records: rawRecords, pendingAt: rawPendingAt } = useRequestRecords(sessionIdentity, messageKeys.at(-1));
+  const { records, pendingAt } = useMemo(
+    () => projectRequestRecords(
+      visibleMessages,
+      shouldCollapse ? collapsedCount : 0,
+      messageKeys,
+      timeline.layouts,
+      rawRecords,
+      rawPendingAt,
+    ),
+    [visibleMessages, shouldCollapse, collapsedCount, messageKeys, timeline.layouts, rawRecords, rawPendingAt],
+  );
   let turnAnchor = '';
   return (
     // The root carries the conversation zoom so Ctrl+wheel scales messages only, never the input area.

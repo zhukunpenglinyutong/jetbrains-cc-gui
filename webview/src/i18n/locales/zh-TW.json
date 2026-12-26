@@ -1529,6 +1529,7 @@
       "queued": "排隊中：{{count}}"
     },
     "timedOut": "已逾時",
+    "receiptGroup": "{{count}} 筆權限記錄",
     "allowSession": "本次工作階段允許",
     "dialogTitle": "權限請求",
     "allow": "允許一次",
@@ -1542,6 +1543,9 @@
       "Read": "讀取檔案",
       "ReadBatch": "批量讀取檔案",
       "Bash": "執行命令",
+      "codexCommandExecution": "執行命令",
+      "codexFileChange": "修改檔案",
+      "codexPermissions": "額外權限",
       "TodoWrite": "寫入待辦",
       "TodoRead": "讀取待辦",
       "WebSearch": "網頁搜尋",

@@ -1943,6 +1943,7 @@
       "queued": "Queued: {{count}}"
     },
     "timedOut": "Timed out",
+    "receiptGroup": "{{count}} permission decisions",
     "allowSession": "Allow for this session",
     "dialogTitle": "Permission Request",
     "allow": "Allow Once",
@@ -1956,6 +1957,9 @@
       "Read": "Read File",
       "ReadBatch": "Batch Read Files",
       "Bash": "Execute Command",
+      "codexCommandExecution": "Run command",
+      "codexFileChange": "Edit files",
+      "codexPermissions": "Additional permissions",
       "TodoWrite": "Write Todo",
       "TodoRead": "Read Todo",
       "WebSearch": "Web Search",

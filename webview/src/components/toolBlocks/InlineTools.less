@@ -187,6 +187,32 @@
   &[open] > summary .codicon-chevron-right { transform: rotate(90deg); }
   > .activity-list { overflow-wrap: anywhere; font-size: .95em; }
 }
+.request-record-group-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 240px;
+  overflow-y: auto;
+}
+.request-record-item {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 8px;
+  line-height: 1.4;
+}
+.request-record-item-label {
+  flex-shrink: 0;
+}
+.request-record-item-target {
+  color: var(--text-secondary);
+  font-family: var(--idea-editor-font-family, monospace);
+  font-size: .92em;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 100%;
+}
 @media (prefers-reduced-motion:reduce) {
   .inline-edits .edit-actions, .inline-tool .task-details-accordion { transition: none; }
 }

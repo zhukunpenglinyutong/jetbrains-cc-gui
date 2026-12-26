@@ -1487,6 +1487,7 @@
       "queued": "待機中: {{count}}"
     },
     "timedOut": "タイムアウト",
+    "receiptGroup": "{{count}} 件の権限記録",
     "allowSession": "このセッションで許可",
     "dialogTitle": "権限リクエスト",
     "allow": "1回のみ許可",
@@ -1500,6 +1501,9 @@
       "Read": "ファイルを読み取る",
       "ReadBatch": "ファイルを一括読み取り",
       "Bash": "コマンドを実行",
+      "codexCommandExecution": "コマンドを実行",
+      "codexFileChange": "ファイルを編集",
+      "codexPermissions": "追加の権限",
       "TodoWrite": "TODOを書き込む",
       "TodoRead": "TODOを読み取る",
       "WebSearch": "ウェブ検索",

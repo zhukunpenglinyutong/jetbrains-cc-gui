@@ -1,9 +1,30 @@
 import { createContext, useContext, useLayoutEffect, useMemo, useState, type ReactNode, type Dispatch, type SetStateAction } from 'react';
 import { useTranslation } from 'react-i18next';
 import { DialogContext } from '../contexts/DialogContext';
+import type { ClaudeMessage } from '../types';
+import type { AssistantLayout } from './MessageItem/activityTimeline';
+import { buildPermissionGroupBreakdown } from './permissionReceipt';
 
-type Kind = 'permission' | 'question' | 'plan';
-interface Receipt { id: string; kind: Kind; label: string; detail?: string }
+export type Kind = 'permission' | 'question' | 'plan';
+export interface ReceiptMeta {
+  tool?: string;
+  target?: string;
+}
+export interface Receipt extends ReceiptMeta {
+  id: string;
+  kind: Kind;
+  label: string;
+  detail?: string;
+}
+
+/**
+ * Consecutive permission receipts at or above this threshold collapse into a
+ * single expandable summary row so long approval chains do not flood the chat.
+ * Runs of 1–2 receipts stay ungrouped so distinct outcomes (e.g. a timeout
+ * followed by a retry) remain directly visible.
+ */
+export const PERMISSION_GROUP_THRESHOLD = 3;
+
 interface SheetControl {
   collapsed: boolean;
   setCollapsed: Dispatch<SetStateAction<boolean>>;
@@ -15,7 +36,7 @@ interface Journal {
   /** Requests of other kinds waiting behind the active one; their deadlines keep running. */
   queued: number;
   last?: Receipt;
-  record: (label: string, detail?: string) => void;
+  record: (label: string, detail?: string, meta?: ReceiptMeta) => void;
 }
 const JournalContext = createContext<Journal>({ queued: 0, record: () => {} });
 export const useRequestJournal = () => useContext(JournalContext);
@@ -54,8 +75,8 @@ export function RequestJournalProvider({ children }: { children: ReactNode }) {
   const queued = ordered.length - (active ? 1 : 0);
   const journal = useMemo(() => ({
     active, queued, last, control, register,
-    record(label: string, detail?: string) {
-      if (active) setLast({ ...active, label, detail });
+    record(label: string, detail?: string, meta?: ReceiptMeta) {
+      if (active) setLast({ ...active, label, detail, ...meta });
     },
   }), [active, queued, last, control]);
   return <JournalContext.Provider value={journal}>{children}</JournalContext.Provider>;
@@ -85,19 +106,148 @@ export function useRequestRecords(session: string, anchor?: string) {
   return { records: state.records, pendingAt: active && !state.detached ? state.anchor : undefined };
 }
 
+/**
+ * Render-time projection: when `activityTimeline` merges tool-only assistant
+ * messages into an earlier group so intermediate `MessageItem` rows render
+ * nothing, receipts anchored to those elided rows would otherwise stack as
+ * separate `<RequestRecords>` blocks with nothing between them. Project them
+ * onto the preceding visible message slot (never mutating `records` and never
+ * crossing user messages or visible assistant replies) so consecutive
+ * permission receipts collapse together into one summary row.
+ */
+export function projectRequestRecords(
+  visibleMessages: readonly ClaudeMessage[],
+  offset: number,
+  messageKeys: readonly string[],
+  layouts: Map<number, AssistantLayout>,
+  records: Map<string, Receipt[]>,
+  pendingAt?: string,
+): { records: Map<string, Receipt[]>; pendingAt?: string } {
+  if (records.size === 0 && !pendingAt) {
+    return { records, pendingAt };
+  }
+  const projected = new Map<string, Receipt[]>();
+  let projectedPendingAt = pendingAt;
+  let lastVisibleKey: string | undefined;
+
+  for (let visibleIndex = 0; visibleIndex < visibleMessages.length; visibleIndex++) {
+    const messageIndex = offset + visibleIndex;
+    const message = visibleMessages[visibleIndex];
+    const messageKey = messageKeys[messageIndex];
+    const layout = layouts.get(messageIndex);
+    // Must mirror the exact elision guard in MessageItem.tsx.
+    const isElidedAssistant =
+      message.type === 'assistant'
+      && Boolean(layout)
+      && layout!.blocks.length > 0
+      && layout!.groups.length === 0
+      && typeof message.durationMs !== 'number';
+
+    if (!isElidedAssistant) {
+      lastVisibleKey = messageKey;
+    }
+
+    const targetKey = isElidedAssistant && lastVisibleKey ? lastVisibleKey : messageKey;
+    const entries = records.get(messageKey);
+    if (entries && entries.length > 0) {
+      const existing = projected.get(targetKey);
+      if (existing) {
+        existing.push(...entries);
+      } else {
+        projected.set(targetKey, [...entries]);
+      }
+    }
+    if (pendingAt === messageKey) {
+      projectedPendingAt = targetKey;
+    }
+  }
+
+  return { records: projected, pendingAt: projectedPendingAt };
+}
+
+type RenderSegment =
+  | { type: 'single'; receipt: Receipt }
+  | { type: 'permission_group'; key: string; receipts: Receipt[] };
+
+function segmentReceipts(records?: Receipt[]): RenderSegment[] {
+  if (!records || records.length === 0) return [];
+  const segments: RenderSegment[] = [];
+  let permissionRun: Receipt[] = [];
+
+  const flushPermissions = () => {
+    if (permissionRun.length === 0) return;
+    if (permissionRun.length >= PERMISSION_GROUP_THRESHOLD) {
+      segments.push({
+        type: 'permission_group',
+        key: `group:${permissionRun[0].id}`,
+        receipts: permissionRun,
+      });
+    } else {
+      for (const receipt of permissionRun) {
+        segments.push({ type: 'single', receipt });
+      }
+    }
+    permissionRun = [];
+  };
+
+  for (const receipt of records) {
+    if (receipt.kind === 'permission') {
+      permissionRun.push(receipt);
+    } else {
+      flushPermissions();
+      segments.push({ type: 'single', receipt });
+    }
+  }
+  flushPermissions();
+  return segments;
+}
+
 const symbols = { permission: 'shield', plan: 'checklist', question: 'comment' };
 export function RequestRecords({ records, pending }: { records?: Receipt[]; pending: boolean }) {
   const { t } = useTranslation();
   const { active, queued, control } = useRequestJournal();
+  const segments = useMemo(() => segmentReceipts(records), [records]);
+
   return <div className="request-records inline-activity">
-    {records?.map(({ id, kind, label, detail }) => <details key={id} className="request-record">
-      <summary className="activity-summary">
-        <span className={`codicon codicon-${symbols[kind]}`} />
-        <span className="activity-label">{label}</span>
-        <span className="codicon codicon-chevron-right" />
-      </summary>
-      <div className="activity-list">{detail || label}</div>
-    </details>)}
+    {segments.map((segment) => {
+      if (segment.type === 'single') {
+        const { id, kind, label, detail } = segment.receipt;
+        return <details key={id} className="request-record">
+          <summary className="activity-summary">
+            <span className={`codicon codicon-${symbols[kind]}`} />
+            <span className="activity-label">{label}</span>
+            <span className="codicon codicon-chevron-right" />
+          </summary>
+          <div className="activity-list">{detail || label}</div>
+        </details>;
+      }
+      const breakdown = buildPermissionGroupBreakdown(segment.receipts);
+      const groupTitle = t('permission.receiptGroup', {
+        count: segment.receipts.length,
+        defaultValue: '{{count}} permission decisions',
+      });
+      const summaryLabel = breakdown ? `${groupTitle} · ${breakdown}` : groupTitle;
+      return <details key={segment.key} className="request-record request-record-group">
+        <summary className="activity-summary">
+          <span className="codicon codicon-shield" />
+          <span className="activity-label">{summaryLabel}</span>
+          <span className="codicon codicon-chevron-right" />
+        </summary>
+        <div className="activity-list request-record-group-list">
+          {segment.receipts.map((item) => {
+            const secondary = item.target || (item.detail && item.detail !== item.label ? item.detail : '');
+            return <div key={item.id} className="request-record-item">
+              <span className="request-record-item-label">{item.label}</span>
+              {secondary && (
+                <span className="request-record-item-target" title={item.detail || secondary}>
+                  {secondary}
+                </span>
+              )}
+            </div>;
+          })}
+        </div>
+      </details>;
+    })}
     {pending && active && control && <button className="activity-summary request-pending" type="button"
       aria-expanded={!control.collapsed} onClick={() => control.setCollapsed(value => !value)}>
       <span className={`codicon codicon-${symbols[active.kind]}`} />
