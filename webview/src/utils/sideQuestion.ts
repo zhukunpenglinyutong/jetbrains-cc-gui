@@ -5,6 +5,7 @@ import {
   createSideQuestionRequestId,
   getSideQuestionBinding,
   getSideQuestionHistory,
+  openSideQuestion,
   resolveSideQuestion,
   startSideQuestionTurn,
 } from './sideQuestionStore';
@@ -26,6 +27,14 @@ export function parseSideQuestionCommand(text: string): { question: string } | n
 /** Whether the submission is the plugin-handled `/btw` command. */
 export function isLocalSideQuestionCommand(text: string): boolean {
   return parseSideQuestionCommand(text) !== null;
+}
+
+/**
+ * Open the side-question panel for the active session without asking a new
+ * question. Bare `/btw` uses this to bring back the previous side thread.
+ */
+export function openSideQuestionPanel(): boolean {
+  return openSideQuestion();
 }
 
 /**

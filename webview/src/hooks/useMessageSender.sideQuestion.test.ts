@@ -2,7 +2,13 @@ import { resetSlashCommandsState, setupSlashCommandsCallback } from '../componen
 import { act, renderHook } from '@testing-library/react';
 import { useMessageSender } from './useMessageSender';
 import type { UseMessageSenderOptions } from './useMessageSender';
-import { bindSideQuestionSession, getSideQuestionState, resetSideQuestionState } from '../utils/sideQuestionStore';
+import {
+  bindSideQuestionSession,
+  closeSideQuestion,
+  getSideQuestionState,
+  resetSideQuestionState,
+  resolveSideQuestion,
+} from '../utils/sideQuestionStore';
 import { makeQuoteToken, registerQuote } from '../components/ChatInputBox/utils/quoteRegistry';
 
 describe('useMessageSender - /btw side question', () => {
@@ -72,7 +78,29 @@ describe('useMessageSender - /btw side question', () => {
     expect(getSideQuestionState().turns[0]).toMatchObject({ question: 'what is foo?', status: 'pending' });
   });
 
-  it('shows usage instead of sending when /btw has no question', () => {
+  it('reopens the side panel with the previous thread when /btw has no question', () => {
+    const options = createOptions();
+    const { result } = renderHook(() => useMessageSender(options));
+
+    act(() => { result.current.handleSubmit('/btw first question'); });
+    const first = JSON.parse(((window.sendToJava as any).mock.calls[0][0] as string).substring('ask_side_question:'.length));
+    act(() => resolveSideQuestion(first.requestId, { success: true, response: 'first answer' }));
+    act(() => closeSideQuestion());
+    expect(getSideQuestionState().open).toBe(false);
+
+    act(() => expect(result.current.handleSubmit('/btw')).toBe('handled'));
+
+    expect(window.sendToJava).toHaveBeenCalledTimes(1);
+    expect(options.addToast).not.toHaveBeenCalled();
+    expect(getSideQuestionState()).toMatchObject({
+      open: true,
+      focusRequested: true,
+      turns: [{ question: 'first question', status: 'done', answer: 'first answer' }],
+    });
+  });
+
+  it('asks to wait when bare /btw runs before the session is bound', () => {
+    bindSideQuestionSession(null);
     const options = createOptions();
     const { result } = renderHook(() => useMessageSender(options));
 
@@ -80,7 +108,25 @@ describe('useMessageSender - /btw side question', () => {
 
     expect(window.sendToJava).not.toHaveBeenCalled();
     expect(getSideQuestionState().open).toBe(false);
-    expect(options.addToast).toHaveBeenCalledWith('Usage: /btw <your question>', 'info');
+    expect(options.addToast).toHaveBeenCalledWith('Please wait for the current session to load, then try again.', 'info');
+  });
+
+  it('asks to wait when a /btw question runs before the session is bound', () => {
+    bindSideQuestionSession(null);
+    const options = createOptions();
+    const refresh = vi.fn();
+    window.addEventListener('session-suppliers-refresh', refresh);
+    try {
+      const { result } = renderHook(() => useMessageSender(options));
+      act(() => expect(result.current.handleSubmit('/btw what is foo?')).toBe('handled'));
+
+      expect(window.sendToJava).not.toHaveBeenCalled();
+      expect(getSideQuestionState().open).toBe(false);
+      expect(options.addToast).toHaveBeenCalledWith('Please wait for the current session to load, then try again.', 'info');
+      expect(refresh).toHaveBeenCalled();
+    } finally {
+      window.removeEventListener('session-suppliers-refresh', refresh);
+    }
   });
 
   it('keeps an unadvertised /btw out of a non-Claude transcript', () => {
@@ -113,6 +159,33 @@ describe('useMessageSender - /btw side question', () => {
     const payload = JSON.parse(event.substring('ask_side_question:'.length));
     expect(payload.question).toBe('explain this > Quoted paragraph');
     expect(payload.question).not.toContain(quoteId);
+  });
+
+  it('carries the previous /btw exchange after the panel closes and /btw is used again', () => {
+    const options = createOptions();
+    const { result } = renderHook(() => useMessageSender(options));
+
+    act(() => { result.current.handleSubmit('/btw first question'); });
+    const firstEvent = (window.sendToJava as any).mock.calls[0][0] as string;
+    const first = JSON.parse(firstEvent.substring('ask_side_question:'.length));
+    act(() => resolveSideQuestion(first.requestId, { success: true, response: 'first answer' }));
+    act(() => closeSideQuestion());
+    expect(getSideQuestionState().open).toBe(false);
+
+    act(() => { result.current.handleSubmit('/btw second question'); });
+    const events = (window.sendToJava as any).mock.calls.map(([event]: [string]) => event);
+    const second = JSON.parse(events[events.length - 1].substring('ask_side_question:'.length));
+    expect(second).toMatchObject({
+      question: 'second question',
+      history: [{ question: 'first question', response: 'first answer' }],
+    });
+    expect(getSideQuestionState()).toMatchObject({
+      open: true,
+      turns: [
+        { question: 'first question', status: 'done', answer: 'first answer' },
+        { question: 'second question', status: 'pending' },
+      ],
+    });
   });
 
   it('warns and keeps the side-question draft when attachments are present', () => {

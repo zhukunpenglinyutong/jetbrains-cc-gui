@@ -1,6 +1,15 @@
 import { act, renderHook } from '@testing-library/react';
 import { useSessionManagement } from './useSessionManagement.js';
 import { commitPendingSessionTransition, finishSessionTransition } from '../utils/sessionTransitionState';
+import {
+  bindSideQuestionSession,
+  getSideQuestionHistory,
+  getSideQuestionState,
+  resetSideQuestionState,
+  resolveSideQuestion,
+  startSideQuestionTurn,
+} from '../utils/sideQuestionStore';
+import { submitSideQuestion } from '../utils/sideQuestion';
 import type { HistoryData } from '../types/index.js';
 
 describe('useSessionManagement', () => {
@@ -569,6 +578,121 @@ describe('useSessionManagement', () => {
       expect(window.onHistoryDeleteResult).toBeTypeOf('function');
       unmount();
       expect(window.onHistoryDeleteResult).toBeUndefined();
+    });
+  });
+
+  describe('Claude deletion removes the deleted chats side-question threads', () => {
+    const renderClaude = (currentSessionId: string | null) => {
+      const mocks = createMocks();
+      const hook = renderHook(() => useSessionManagement({
+        messages: [], loading: false, historyData: null, currentSessionId,
+        currentProvider: 'claude', ...mocks, t,
+      }));
+      return { ...hook, mocks };
+    };
+    const seedThread = (sessionId: string, question: string, answer: string) => {
+      bindSideQuestionSession({ sessionId, runtimeSessionEpoch: 'epoch-1', supplierId: 'p1' });
+      startSideQuestionTurn(question, `${sessionId}-req`);
+      resolveSideQuestion(`${sessionId}-req`, { success: true, response: answer });
+    };
+
+    beforeEach(() => {
+      localStorage.clear();
+      resetSideQuestionState();
+      window.sendToJava = vi.fn();
+    });
+
+    it('removes confirmed ids from a partial batch and keeps chats that failed to delete', () => {
+      seedThread('chat-a', 'A question', 'A secret answer');
+      seedThread('chat-c', 'C question', 'C secret answer');
+      seedThread('chat-b', 'B question', 'B answer');
+
+      const { result } = renderClaude('chat-b');
+      act(() => { result.current.deleteHistorySessions(['chat-a', 'chat-c']); });
+      const request = sentRequest('delete_sessions');
+      act(() => {
+        window.onHistoryDeleteResult?.(JSON.stringify({
+          requestId: request.requestId, provider: 'claude',
+          sessionIds: ['chat-a', 'chat-c'], deletedSessionIds: ['chat-a'],
+          success: false, errorCode: 'DELETE_FAILED',
+        }));
+      });
+
+      // The active chat keeps its live thread.
+      expect(getSideQuestionHistory()).toEqual([{ question: 'B question', response: 'B answer' }]);
+      expect(localStorage.getItem('ccgui:side-question:v1:chat-a')).toBeNull();
+      expect(localStorage.getItem('ccgui:side-question:v1:chat-c')).not.toBeNull();
+      expect(JSON.parse(localStorage.getItem('ccgui:side-question:v1:index') ?? '[]')).toEqual(['chat-c', 'chat-b']);
+
+      resetSideQuestionState({ keepStorage: true });
+      bindSideQuestionSession({ sessionId: 'chat-a', runtimeSessionEpoch: 'epoch-1', supplierId: 'p1' });
+      expect(getSideQuestionState().turns).toEqual([]);
+      bindSideQuestionSession({ sessionId: 'chat-c', runtimeSessionEpoch: 'epoch-1', supplierId: 'p1' });
+      expect(getSideQuestionHistory()).toEqual([{ question: 'C question', response: 'C secret answer' }]);
+    });
+
+    it('removes a confirmed single deletion from memory and storage', () => {
+      seedThread('chat-a', 'A question', 'A secret answer');
+      bindSideQuestionSession({ sessionId: 'chat-b', runtimeSessionEpoch: 'epoch-1', supplierId: 'p1' });
+
+      const { result } = renderClaude('chat-b');
+      act(() => { result.current.deleteHistorySession('chat-a'); });
+      const request = sentRequest('delete_session');
+      act(() => {
+        window.onHistoryDeleteResult?.(JSON.stringify({
+          requestId: request.requestId, provider: 'claude',
+          sessionIds: ['chat-a'], deletedSessionIds: ['chat-a'], success: true,
+        }));
+      });
+
+      expect(localStorage.getItem('ccgui:side-question:v1:chat-a')).toBeNull();
+      expect(JSON.parse(localStorage.getItem('ccgui:side-question:v1:index') ?? '[]')).not.toContain('chat-a');
+      resetSideQuestionState({ keepStorage: true });
+      bindSideQuestionSession({ sessionId: 'chat-a', runtimeSessionEpoch: 'epoch-1', supplierId: 'p1' });
+      expect(getSideQuestionState().turns).toEqual([]);
+    });
+
+    it('purges confirmed ids even when the deletion result omits the provider', () => {
+      seedThread('chat-a', 'A question', 'A secret answer');
+      seedThread('chat-b', 'B question', 'B answer');
+      const mocks = createMocks();
+      const { result } = renderHook(() => useSessionManagement({
+        messages: [], loading: false, historyData: null, currentSessionId: 'chat-b',
+        ...mocks, t,
+      }));
+      act(() => { result.current.deleteHistorySession('chat-a'); });
+      const request = sentRequest('delete_session');
+      act(() => {
+        window.onHistoryDeleteResult?.(JSON.stringify({
+          requestId: request.requestId, sessionIds: ['chat-a'],
+          deletedSessionIds: ['chat-a'], success: true,
+        }));
+      });
+
+      expect(localStorage.getItem('ccgui:side-question:v1:chat-a')).toBeNull();
+      expect(JSON.parse(localStorage.getItem('ccgui:side-question:v1:index') ?? '[]')).not.toContain('chat-a');
+      expect(getSideQuestionState().turns).toMatchObject([{ question: 'B question', answer: 'B answer' }]);
+    });
+
+    it('closes the panel and cancels pending work when the active chat is deleted', () => {
+      bindSideQuestionSession({ sessionId: 'chat-a', runtimeSessionEpoch: 'epoch-1', supplierId: 'p1' });
+      window.sendToJava = vi.fn();
+      startSideQuestionTurn('Pending?', 'req-active');
+
+      const { result } = renderClaude('chat-a');
+      act(() => { result.current.deleteHistorySession('chat-a'); });
+      const request = sentRequest('delete_session');
+      act(() => {
+        window.onHistoryDeleteResult?.(JSON.stringify({
+          requestId: request.requestId, provider: 'claude',
+          sessionIds: ['chat-a'], deletedSessionIds: ['chat-a'], success: true,
+        }));
+      });
+
+      expect(getSideQuestionState()).toEqual({ open: false, turns: [], focusRequested: false });
+      expect(window.sendToJava).toHaveBeenCalledWith('cancel_side_question:{"requestId":"req-active"}');
+      expect(localStorage.getItem('ccgui:side-question:v1:chat-a')).toBeNull();
+      expect(submitSideQuestion('after delete')).toBe(false);
     });
   });
 

@@ -1,10 +1,18 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Check, Copy, Send, X } from 'lucide-react';
+import { Check, Copy, Send, Trash2, X } from 'lucide-react';
 import MarkdownBlock from './MarkdownBlock';
 import { apply1MContextSuffix } from './ChatInputBox/types';
 import { copyToClipboard } from '../utils/copyUtils';
-import { closeSideQuestion, getSideQuestionState, subscribeSideQuestion } from '../utils/sideQuestionStore';
+import {
+  SIDE_QUESTION_CANCELLED_CODE,
+  SIDE_QUESTION_SUPERSEDED_CODE,
+  clearSideQuestionHistory,
+  closeSideQuestion,
+  consumeSideQuestionFocus,
+  getSideQuestionState,
+  subscribeSideQuestion,
+} from '../utils/sideQuestionStore';
 import { getSessionTransitionPending, subscribeSessionTransition } from '../utils/sessionTransitionState';
 import { submitSideQuestion } from '../utils/sideQuestion';
 import './SideQuestionPanel.css';
@@ -18,6 +26,8 @@ const errorKeys = new Map([
   ['side_question_unsupported', 'sideQuestion.unsupported'],
   ['daemon_unavailable', 'chat.bridgeUnavailable'],
   ['side_question_no_answer', 'sideQuestion.noAnswer'],
+  [SIDE_QUESTION_CANCELLED_CODE, 'sideQuestion.cancelled'],
+  [SIDE_QUESTION_SUPERSEDED_CODE, 'sideQuestion.superseded'],
 ]);
 
 interface SideQuestionPanelProps {
@@ -38,85 +48,86 @@ const SideQuestionPanel = ({ selectedModel, longContextEnabled = false }: SideQu
   const inputRef = useRef<HTMLInputElement>(null);
   const panelRef = useRef<HTMLElement>(null);
   const wasOpenRef = useRef(false);
-  const focusPendingRef = useRef(false);
+  const copyTimerRef = useRef<number | null>(null);
 
   const switching = useSyncExternalStore(subscribeSessionTransition, getSessionTransitionPending);
-  const pending = switching || state.turns.some((turn) => turn.status === 'pending');
 
   useEffect(() => {
     if (state.open && !wasOpenRef.current) {
       setDraft('');
       setCopiedTurnId(null);
-      // The input is disabled while the first answer is pending, so focus is
-      // deferred until it becomes enabled (see the effect below).
-      focusPendingRef.current = true;
-    }
-    if (!state.open) {
-      focusPendingRef.current = false;
     }
     wasOpenRef.current = state.open;
   }, [state.open]);
 
   useEffect(() => {
-    if (!state.open || !focusPendingRef.current) return;
-    // Any interaction outside the panel means the user moved focus elsewhere;
-    // do not steal it back when the pending answer arrives.
-    const cancelAutoFocus = (event: Event) => {
-      const target = event.target as Node | null;
-      if (target && panelRef.current?.contains(target)) return;
-      focusPendingRef.current = false;
-    };
-    document.addEventListener('pointerdown', cancelAutoFocus, true);
-    document.addEventListener('keydown', cancelAutoFocus, true);
-    document.addEventListener('focusin', cancelAutoFocus, true);
-    return () => {
-      document.removeEventListener('pointerdown', cancelAutoFocus, true);
-      document.removeEventListener('keydown', cancelAutoFocus, true);
-      document.removeEventListener('focusin', cancelAutoFocus, true);
-    };
-  }, [state.open, pending]);
-
-  useEffect(() => {
-    if (!state.open || pending || !focusPendingRef.current) return;
+    if (!state.open || !state.focusRequested) return;
     const input = inputRef.current;
+    if (switching) {
+      // The input is disabled during a session switch; wait for the switch to
+      // settle unless the user moves focus elsewhere first.
+      const cancelAutoFocus = (event: Event) => {
+        const target = event.target as Node | null;
+        if (target && panelRef.current?.contains(target)) return;
+        consumeSideQuestionFocus();
+      };
+      document.addEventListener('pointerdown', cancelAutoFocus, true);
+      document.addEventListener('keydown', cancelAutoFocus, true);
+      document.addEventListener('focusin', cancelAutoFocus, true);
+      return () => {
+        document.removeEventListener('pointerdown', cancelAutoFocus, true);
+        document.removeEventListener('keydown', cancelAutoFocus, true);
+        document.removeEventListener('focusin', cancelAutoFocus, true);
+      };
+    }
     if (!input || input.disabled) return;
-    focusPendingRef.current = false;
     input.focus();
-  }, [state.open, pending]);
+    consumeSideQuestionFocus();
+  }, [state.open, state.focusRequested, switching]);
+
+  const dismissPanel = useCallback(() => {
+    closeSideQuestion();
+    window.focusChatInput?.();
+  }, []);
 
   useEffect(() => {
     if (!state.open) return;
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        event.stopPropagation();
-        closeSideQuestion();
-      }
+      // Escape during IME composition cancels the composition, not the panel.
+      if (event.key !== 'Escape' || event.isComposing) return;
+      event.stopPropagation();
+      dismissPanel();
     };
     window.addEventListener('keydown', handleKeyDown, true);
     return () => window.removeEventListener('keydown', handleKeyDown, true);
-  }, [state.open]);
+  }, [state.open, dismissPanel]);
+
+  useEffect(() => () => {
+    if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+  }, []);
 
   useEffect(() => {
     const body = bodyRef.current;
     if (body) {
       body.scrollTop = body.scrollHeight;
     }
-  }, [state.turns]);
+  }, [state.turns, state.open]);
 
   const handleSubmit = useCallback((event: React.FormEvent) => {
     event.preventDefault();
     const question = draft.trim();
-    if (!question || pending || getSessionTransitionPending()) return;
+    if (!question || switching || getSessionTransitionPending()) return;
     const model = apply1MContextSuffix(selectedModel, longContextEnabled);
-    focusPendingRef.current = true;
     if (submitSideQuestion(question, model)) setDraft('');
-  }, [draft, pending, selectedModel, longContextEnabled]);
+  }, [draft, switching, selectedModel, longContextEnabled]);
 
   const handleCopy = useCallback(async (turnId: string, answer: string) => {
     const ok = await copyToClipboard(answer);
     if (!ok) return;
     setCopiedTurnId(turnId);
-    window.setTimeout(() => {
+    if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+    copyTimerRef.current = window.setTimeout(() => {
+      copyTimerRef.current = null;
       setCopiedTurnId((current) => (current === turnId ? null : current));
     }, 1500);
   }, []);
@@ -137,15 +148,27 @@ const SideQuestionPanel = ({ selectedModel, longContextEnabled = false }: SideQu
             {t('sideQuestion.subtitle', { defaultValue: 'Side question · not added to conversation' })}
           </span>
         </div>
-        <button
-          type="button"
-          className="side-question-close"
-          onClick={() => closeSideQuestion()}
-          aria-label={t('common.close', { defaultValue: 'Close' })}
-          title={t('common.close', { defaultValue: 'Close' })}
-        >
-          <X size={16} />
-        </button>
+        <div className="side-question-header-actions">
+          <button
+            type="button"
+            className="side-question-clear"
+            onClick={() => clearSideQuestionHistory()}
+            disabled={state.turns.length === 0}
+            aria-label={t('sideQuestion.clearHistory', { defaultValue: 'Clear side questions' })}
+            title={t('sideQuestion.clearHistory', { defaultValue: 'Clear side questions' })}
+          >
+            <Trash2 size={15} />
+          </button>
+          <button
+            type="button"
+            className="side-question-close"
+            onClick={dismissPanel}
+            aria-label={t('common.close', { defaultValue: 'Close' })}
+            title={t('common.close', { defaultValue: 'Close' })}
+          >
+            <X size={16} />
+          </button>
+        </div>
       </header>
 
       <div className="side-question-body" ref={bodyRef}>
@@ -191,12 +214,12 @@ const SideQuestionPanel = ({ selectedModel, longContextEnabled = false }: SideQu
           onChange={(event) => setDraft(event.target.value)}
           placeholder={t('sideQuestion.followUpPlaceholder', { defaultValue: 'Ask a follow-up…' })}
           aria-label={t('sideQuestion.followUpPlaceholder', { defaultValue: 'Ask a follow-up…' })}
-          disabled={pending}
+          disabled={switching}
         />
         <button
           type="submit"
           className="side-question-send"
-          disabled={pending || !draft.trim()}
+          disabled={switching || !draft.trim()}
           aria-label={t('sideQuestion.send', { defaultValue: 'Send' })}
           title={t('sideQuestion.send', { defaultValue: 'Send' })}
         >
