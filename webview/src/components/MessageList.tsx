@@ -3,6 +3,7 @@ import { Fragment, memo, useState, useEffect, useLayoutEffect, useRef, useMemo, 
 import type { TFunction } from 'i18next';
 import type { ClaudeMessage, ClaudeContentBlock, CodexHistoryPageInfo, ToolResultBlock } from '../types';
 import { sendBridgeEvent } from '../utils/bridge';
+import { linkAddressForCopy } from '../utils/linkify';
 import { hasSameMessagePrefix } from '../utils/messageTail';
 import { MessageItem } from './MessageItem';
 import type { DirectoryPage } from '../hooks/useHistoryDirectory';
@@ -394,7 +395,7 @@ export const MessageList = memo(forwardRef<MessageListRevealHandle, MessageListP
             // text selection so right-clicking a link alone still offers it.
             ...(ctxMenu.linkHref ? [{
               label: t('contextMenu.copyLink', 'Copy Link Address'),
-              action: () => copySelection(null, ctxMenu.linkHref ?? ''),
+              action: () => copySelection(null, linkAddressForCopy(ctxMenu.linkHref ?? '')),
             }] : []),
             ...(ctxMenu.selectedText ? [
               { label: t('contextMenu.quote', 'Quote'), action: () => quoteToChatInput(ctxMenu.selectedText) },

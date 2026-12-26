@@ -2659,6 +2659,20 @@ test('Codex web search finishes live and in reloaded mixed history without an ex
   await page.screenshot({ path: `../.workflow/codex-web-search-${fixturePath ? 'real' : 'portable'}-${testInfo.project.name}.png`, animations: 'disabled' });
 });
 
+test('Copy Link Address restores spaces and Chinese characters in a local report path', async ({ page }) => {
+  await page.evaluate(() => {
+    window.updateMessages?.(JSON.stringify([{
+      type: 'assistant', content: '[查看交互式实测曲线](</Users/demo/CCGUI 项目/build/reports/index.html>)',
+    }]));
+  });
+  const link = page.getByRole('link', { name: '查看交互式实测曲线' });
+  await link.click({ button: 'right' });
+  await page.getByRole('menuitem', { name: 'Copy Link Address' }).click();
+  const writes = await page.evaluate(() => (window as InputTestWindow).__bridgeMessages
+    .filter(message => message.startsWith('write_clipboard:')));
+  expect(writes).toEqual(['write_clipboard:/Users/demo/CCGUI 项目/build/reports/index.html']);
+});
+
 test('Codex startup errors end waiting and descriptive package links reach file navigation', async ({ page }, testInfo) => {
   await switchToCodex(page);
   // Provider switching awaits Java's fresh-session bootstrap before accepting its callbacks.

@@ -3,6 +3,7 @@ import {
   decorateExistingAnchors,
   isJavaFqcnCandidate,
   isMarkdownFileNavigationHref,
+  linkAddressForCopy,
   linkifyHtml,
   linkifyPlainTextSegment,
   normalizeFileLinkHref,
@@ -36,6 +37,26 @@ describe('linkify', () => {
     expect(isMarkdownFileNavigationHref('/Users/demo/my%20file.ts')).toBe(true);
     expect(isMarkdownFileNavigationHref('file:///tmp/demo.txt')).toBe(true);
     expect(isMarkdownFileNavigationHref('https://example.com/docs')).toBe(false);
+  });
+
+  it.each([
+    ['/Users/demo/CCGUI%20%E9%A1%B9%E7%9B%AE/index.html', '/Users/demo/CCGUI 项目/index.html'],
+    ['C:/My%20Project/main.cpp#L7', 'C:/My Project/main.cpp#L7'],
+    ['./C%2B%2B/100%2520.txt', './C++/100%20.txt'],
+    ['/tmp/my%20file.html?x=a%26b#part%201', '/tmp/my file.html?x=a%26b#part%201'],
+  ])('decodes only the filesystem path once when copying %s', (href, expected) => {
+    expect(linkAddressForCopy(href)).toBe(expected);
+  });
+
+  it.each([
+    'https://example.com/a%2Fb?q=a%26b',
+    'mailto:user@example.com?subject=Hello%20World',
+    '//example.com/a%20b.html',
+    'file:///tmp/my%20report.html#part%201',
+    '/tmp/100%.html',
+    '/tmp/unexpected%0Aline.html',
+  ])('keeps URLs and invalid or unsafe paths intact when copying %s', href => {
+    expect(linkAddressForCopy(href)).toBe(href);
   });
 
   it('preserves literal and percent-encoded plus signs in file navigation paths', () => {
