@@ -31,8 +31,16 @@ public class CodexInteractionRoutingTest {
     public void keepsPlanRequestIdentityWhenCompletionsArriveOutOfOrder() throws Exception {
         PlanBridge bridge = new PlanBridge(this.temporary.getRoot().toPath());
         Responses responses = new Responses();
-        CodexInteractionHandler handler = new CodexInteractionHandler(new HandlerContext(null, null, bridge, null, responses));
+        HandlerContext context = new HandlerContext(null, null, bridge, null, responses);
+        var session = new com.github.claudecodegui.session.ClaudeSession(null, null, bridge, null);
+        session.setProvider("codex");
+        session.getState().setSupplierId("codex", null);
+        session.setSessionInfo("first-root", temporary.getRoot().getAbsolutePath());
+        context.setSession(session);
+        CodexInteractionHandler handler = new CodexInteractionHandler(context);
         handler.handle("execute_codex_plan", request("first-root", "first-request").toString());
+        assertTrue(bridge.started.await(5, TimeUnit.SECONDS));
+        session.setSessionInfo("second-root", temporary.getRoot().getAbsolutePath());
         handler.handle("execute_codex_plan", request("second-root", "second-request").toString());
         Map<String, PlanRequest> requests = new HashMap<>();
         for (int index = 0; index < 2; index++) {
@@ -82,6 +90,7 @@ public class CodexInteractionRoutingTest {
     private record PlanRequest(String threadId, CompletableFuture<JsonObject> result) { }
 
     private static final class PlanBridge extends CodexSDKBridge {
+        private final java.util.concurrent.CountDownLatch started = new java.util.concurrent.CountDownLatch(1);
         private final BlockingQueue<PlanRequest> requests = new LinkedBlockingQueue<>();
 
         private PlanBridge(Path sessions) { super(sessions); }
@@ -89,9 +98,11 @@ public class CodexInteractionRoutingTest {
         /** Holds the native operation until the test supplies its actual outcome. */
         @Override
         public CompletableFuture<JsonObject> executeCodexPlan(String channelId, String cwd, String threadId,
-                                                             String planItemId, String planText) {
+                                                             String planItemId, String planText, String mode, String model,
+                                                             String supplier, java.util.function.BooleanSupplier valid) {
             CompletableFuture<JsonObject> result = new CompletableFuture<>();
             this.requests.add(new PlanRequest(threadId, result));
+            started.countDown();
             return result;
         }
     }

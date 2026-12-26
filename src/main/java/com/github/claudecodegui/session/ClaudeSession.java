@@ -52,6 +52,12 @@ public class ClaudeSession {
      * Ending the wait may only clear the waiting state while
      * no send has claimed it in the meantime; guarded by messageStateLock.
      */
+    private volatile long codexStopRevision;
+
+    public long getCodexStopRevision() {
+        return codexStopRevision;
+    }
+
     private Object codexControlWaitingTurnOwner;
     private String codexControlWaitingSessionEpoch;
 
@@ -1190,6 +1196,7 @@ public class ClaudeSession {
         SessionExecutionState.Turn executionTurn;
         synchronized (state.getMessageStateLock()) {
             manuallyInterrupted = true;
+            codexStopRevision++;
             provider = state.getProvider();
             channelId = state.getChannelId();
             turnOwner = state.getTurnOwner();

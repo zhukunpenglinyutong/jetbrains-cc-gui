@@ -29,7 +29,8 @@ public class CodexInteractionHandlerTest {
         CodexSDKBridge bridge = new CodexSDKBridge() {
             @Override
             public CompletableFuture<JsonObject> executeCodexPlan(String channelId, String cwd, String threadId,
-                    String planItemId, String planText, String mode, String model) {
+                    String planItemId, String planText, String mode, String model, String supplier,
+                    java.util.function.BooleanSupplier valid) {
                 starts.incrementAndGet();
                 return terminal;
             }
@@ -212,8 +213,9 @@ public class CodexInteractionHandlerTest {
                     String planItemId,
                     String planText,
                     String permissionMode,
-                    String model
-            ) {
+                    String model,
+                    String supplier,
+                    java.util.function.BooleanSupplier valid) {
                 planModels.add(model);
                 planModes.add(permissionMode == null ? "" : permissionMode);
                 JsonObject result = new JsonObject();
@@ -269,7 +271,8 @@ public class CodexInteractionHandlerTest {
         CodexSDKBridge bridge = new CodexSDKBridge() {
             @Override
             public CompletableFuture<JsonObject> executeCodexPlan(String channel, String cwd, String thread,
-                    String item, String text, String mode, String model, String supplier) {
+                    String item, String text, String mode, String model, String supplier,
+                    java.util.function.BooleanSupplier valid) {
                 starts.add(supplier + "/" + model);
                 return CompletableFuture.completedFuture(new JsonObject());
             }
@@ -315,7 +318,8 @@ public class CodexInteractionHandlerTest {
         /** Completes a fixture operation without starting a daemon. */
         @Override
         public CompletableFuture<JsonObject> compactCodex(String channelId, String cwd, String threadId,
-                                                          MessageCallback callback) {
+                                                          MessageCallback callback,
+                    java.util.function.BooleanSupplier valid) {
             this.operations.incrementAndGet();
             this.callback = callback;
             this.started.countDown();
@@ -328,8 +332,9 @@ public class CodexInteractionHandlerTest {
         /** Uses the same terminal for either long control. */
         @Override
         public CompletableFuture<JsonObject> reviewCodex(String channelId, String cwd, String threadId,
-                                                         MessageCallback callback) {
-            return this.compactCodex(channelId, cwd, threadId, callback);
+                                                         MessageCallback callback,
+                    java.util.function.BooleanSupplier valid) {
+            return this.compactCodex(channelId, cwd, threadId, callback, valid);
         }
 
         private void finish() {
