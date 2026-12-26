@@ -2256,6 +2256,15 @@
     "firstHint": "首次同步需要读取历史用量。离开页面后会保留进度。"
   },
   "mcp": {
+    "syncPending": "配置已保存。请检查 settings.json 的格式及冲突的 MCP 条目，再重试同步。",
+    "retrySync": "重试同步",
+    "checkResult": "未收到回执，请先核对刷新后的列表。",
+    "source": "编辑范围",
+    "projectSource": "当前项目",
+    "globalSource": "全局",
+    "globalEnableRequired": "此服务器已在全局禁用，请先在 Claude 全局配置中启用。",
+    "globalDisabled": "全局已禁用",
+    "projectDisabled": "项目已禁用",
     "nativeToolCount": "{{count}} 个工具",
     "nativeRuntime": {
       "notStarted": "尚未启动",
