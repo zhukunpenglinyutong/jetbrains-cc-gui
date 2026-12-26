@@ -567,6 +567,16 @@
     }
   },
   "settings": {
+    "lists": {
+      "tip": "行を開いてプレビュー",
+      "total": "全 {{count}} 件",
+      "import": "インポート",
+      "preview": "プレビュー",
+      "allStates": "すべての状態",
+      "serverSearch": "サーバーまたはツールを検索",
+      "empty": "該当する項目がありません",
+      "clear": "絞り込みを解除"
+    },
     "title": "設定",
     "basic": {
       "bashGroupCollapsed": {

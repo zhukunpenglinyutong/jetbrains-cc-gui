@@ -922,6 +922,16 @@
     }
   },
   "settings": {
+    "lists": {
+      "tip": "展开条目后可预览",
+      "total": "共 {{count}} 项",
+      "import": "导入",
+      "preview": "预览",
+      "allStates": "全部状态",
+      "serverSearch": "搜索服务器或工具",
+      "empty": "没有匹配的条目",
+      "clear": "清除筛选"
+    },
     "title": "设置",
     "pet": {
       "title": "Codex 宠物",

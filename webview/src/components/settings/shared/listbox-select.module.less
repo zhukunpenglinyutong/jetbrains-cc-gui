@@ -142,3 +142,33 @@
     font-size: 12px;
   }
 }
+
+.wrap.compact {
+  width: auto;
+  flex: none;
+  max-width: 44%;
+  .trigger {
+    min-height: 29px;
+    height: 29px;
+    padding: 0 8px;
+    background: var(--sp-bar);
+    font-size: 12px;
+    border-radius: 5px;
+    gap: 6px;
+  }
+  .menu {
+    inset-inline: auto 0;
+    width: max-content;
+    max-width: min(230px, 85cqi);
+    max-height: min(280px, var(--listbox-room, 48vh));
+  }
+  .option { font-size: 12px; padding: 4px 8px; }
+  .optionLabel { flex: 1; }
+}
+
+@container list (max-width: 230px) {
+  .wrap.compact {
+    max-width: 49%;
+    .trigger { font-size: 11px; padding: 0 4px; gap: 2px; }
+  }
+}

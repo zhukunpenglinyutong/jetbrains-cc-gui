@@ -231,7 +231,9 @@ test('a confirmed disable after the Skills panel remounts drops the chosen path'
   const skills = page.getByRole('button', { name: 'Skills', exact: true });
   await skills.click();
   await page.mouse.move(0, 0);
-  const row = page.locator('.skill-card').filter({ hasText: '/user/review/SKILL.md' });
+  const row = page.locator('.skill-card').filter({ has: page.getByTitle('/user/review/SKILL.md', { exact: true }) });
+  await row.getByTitle('/user/review/SKILL.md', { exact: true }).click();
+  await expect(row.getByText('/user/review/SKILL.md', { exact: true })).toBeVisible();
   await row.locator('[data-preview=skill]').click();
   await expect(page.locator('dialog[data-sample=skill]')).toBeVisible();
   await page.keyboard.press('Escape');

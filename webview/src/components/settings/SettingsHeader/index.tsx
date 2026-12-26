@@ -8,12 +8,13 @@ import styles from './style.module.less';
 
 interface SettingsHeaderProps {
   usage?: boolean;
+  groupedList?: boolean;
   onClose: () => void;
   query: string | null;
   onQuery: (query: string | null) => void;
 }
 
-export default function SettingsHeader({ onClose, usage, query, onQuery }: SettingsHeaderProps) {
+export default function SettingsHeader({ onClose, usage, groupedList, query, onQuery }: SettingsHeaderProps) {
   const { t } = useTranslation();
   const input = useRef<HTMLInputElement>(null);
   const search = useRef<HTMLButtonElement>(null);
@@ -55,7 +56,7 @@ export default function SettingsHeader({ onClose, usage, query, onQuery }: Setti
       </div> : <>
         <h2 className={styles.title}>{t(usage ? 'settings.usage' : 'settings.title')}</h2>
         {usage ? <div id="usage-actions" /> : <>
-          <span className={styles.tip}><PlayCircle size={14} trigger="none" />{t('preview.tip')}</span>
+          <span className={styles.tip}><PlayCircle size={14} trigger="none" />{t(groupedList ? 'settings.lists.tip' : 'preview.tip')}</span>
           <button ref={search} title={t('preview.search') + ' (Ctrl / ⌘ K)'}
             aria-label={t('preview.search')} onClick={() => onQuery('')}>
             <Search size={18} trigger="none" />

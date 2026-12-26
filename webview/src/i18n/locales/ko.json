@@ -567,6 +567,16 @@
     }
   },
   "settings": {
+    "lists": {
+      "tip": "항목을 펼쳐 미리 보기",
+      "total": "총 {{count}}개",
+      "import": "가져오기",
+      "preview": "미리 보기",
+      "allStates": "모든 상태",
+      "serverSearch": "서버 또는 도구 검색",
+      "empty": "일치하는 항목 없음",
+      "clear": "필터 지우기"
+    },
     "title": "설정",
     "basic": {
       "bashGroupCollapsed": {

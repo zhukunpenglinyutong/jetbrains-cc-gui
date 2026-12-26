@@ -573,6 +573,16 @@
     }
   },
   "settings": {
+    "lists": {
+      "tip": "Раскройте для просмотра",
+      "total": "Всего {{count}}",
+      "import": "Импорт",
+      "preview": "Просмотр",
+      "allStates": "Все состояния",
+      "serverSearch": "Поиск серверов или инструментов",
+      "empty": "Совпадений нет",
+      "clear": "Сбросить фильтры"
+    },
     "title": "Настройки",
     "basic": {
       "bashGroupCollapsed": {

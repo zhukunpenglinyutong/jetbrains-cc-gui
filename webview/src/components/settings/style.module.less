@@ -30,7 +30,7 @@
   min-width: 0;
   scrollbar-width: thin;
   overflow-wrap: anywhere;
-  &[data-panel=basic] { padding: 0; overflow: hidden; }
+  &:is([data-panel=basic], [data-panel=skills], [data-panel=mcp], [data-panel=hooks]) { padding: 0; overflow: hidden; }
 }
 
 .providerSettingsContent {

@@ -5,6 +5,7 @@ import { sendBridgeEvent, sendToJava } from '../../utils/bridge';
 import { SkillHelpDialog } from './SkillHelpDialog';
 import { SkillConfirmDialog } from './SkillConfirmDialog';
 import { SkillToolbar } from './SkillToolbar';
+import styles from '../settings/shared/grouped-list.module.less';
 import { SkillList } from './SkillList';
 import { useFilteredSkills } from './useFilteredSkills';
 import { ToastContainer, type ToastMessage } from '../Toast';
@@ -29,11 +30,9 @@ export function SkillsSettingsSection({ currentProvider = 'claude' }: SkillsSett
   const [expandedSkills, setExpandedSkills] = useState<Set<string>>(new Set());
 
   // UI state
-  const [showDropdown, setShowDropdown] = useState(false);
   const [currentFilter, setCurrentFilter] = useState<SkillFilter>('all');
   const [enabledFilter, setEnabledFilter] = useState<SkillEnabledFilter>('all');
   const [searchQuery, setSearchQuery] = useState('');
-  const dropdownRef = useRef<HTMLDivElement>(null);
 
   // Dialog state
   const [showHelpDialog, setShowHelpDialog] = useState(false);
@@ -111,6 +110,7 @@ export function SkillsSettingsSection({ currentProvider = 'claude' }: SkillsSett
 
   useEffect(() => {
     setCurrentFilter('all');
+    setExpandedSkills(new Set());
     setToasts([]);
     if (!isCodex) setSkills({ global: {}, local: {}, user: {}, repo: {} });
   }, [currentProvider, isCodex]);
@@ -181,14 +181,6 @@ export function SkillsSettingsSection({ currentProvider = 'claude' }: SkillsSett
     // Load Skills
     if (!isCodex || (nativeCatalog.skillRequestId && !nativeCatalog.hasPendingRequests())) loadSkills();
 
-    // Close dropdown when clicking outside
-    const handleClickOutside = (event: MouseEvent) => {
-      if (dropdownRef.current && !dropdownRef.current.contains(event.target as Node)) {
-        setShowDropdown(false);
-      }
-    };
-    document.addEventListener('click', handleClickOutside);
-
     return () => {
       window.clearTimeout(timeout.current);
       pending.current = null;
@@ -198,7 +190,6 @@ export function SkillsSettingsSection({ currentProvider = 'claude' }: SkillsSett
       callbacks.skillDeleteResult = undefined;
       callbacks.loadSkills = undefined;
       callbacks.addToast = undefined;
-      document.removeEventListener('click', handleClickOutside);
     };
   }, [isCodex, loadSkills, addToast, nativeCatalog.applySkillChange, nativeCatalog.settingsCallbacks]);
 
@@ -218,13 +209,8 @@ export function SkillsSettingsSection({ currentProvider = 'claude' }: SkillsSett
 
   // Import Skill
   const handleImport = (scope: SkillScope) => {
-    setShowDropdown(false);
     sendToJava('import_skill', { scope });
   };
-
-  // Get the primary/secondary scope values based on provider
-  const primaryScope: SkillScope = isCodex ? 'user' : 'global';
-  const secondaryScope: SkillScope = isCodex ? 'repo' : 'local';
 
   // Open in editor
   const handleOpen = (skill: Skill) => {
@@ -263,12 +249,7 @@ export function SkillsSettingsSection({ currentProvider = 'claude' }: SkillsSett
   };
 
   return (
-    <div className="skills-settings-section">
-      <div className="skills-page-header">
-        <h3>{t('settings.skills')}</h3>
-        <p>{t('settings.skillsDesc')}</p>
-      </div>
-      {/* Toolbar */}
+    <div className={`skills-settings-section ${styles.panel}`}>
       <SkillToolbar
         isCodex={isCodex}
         currentFilter={currentFilter}
@@ -280,21 +261,19 @@ export function SkillsSettingsSection({ currentProvider = 'claude' }: SkillsSett
         disabledCount={disabledCount}
         searchQuery={searchQuery}
         loading={loading}
-        showDropdown={showDropdown}
-        dropdownRef={dropdownRef}
-        primaryScope={primaryScope}
-        secondaryScope={secondaryScope}
         onFilterChange={setCurrentFilter}
         onEnabledFilterChange={setEnabledFilter}
         onSearchChange={setSearchQuery}
         onShowHelp={() => setShowHelpDialog(true)}
-        onToggleDropdown={() => setShowDropdown(!showDropdown)}
         onImport={handleImport}
         onRefresh={handleRefresh}
       />
 
       {/* Skills list */}
       <SkillList
+        key={JSON.stringify([currentProvider, currentFilter, enabledFilter, searchQuery])}
+        filtered={Boolean(searchQuery || currentFilter !== 'all' || enabledFilter !== 'all')}
+        onReset={() => { setSearchQuery(''); setCurrentFilter('all'); setEnabledFilter('all'); }}
         skills={filteredSkills}
         loading={loading}
         expandedSkills={expandedSkills}

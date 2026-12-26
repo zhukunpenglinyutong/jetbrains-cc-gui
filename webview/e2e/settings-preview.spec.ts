@@ -331,6 +331,7 @@ test('direct panel entries open local simulations and search navigates to fields
   await expect(page.locator('[data-preview=dsh]')).toBeFocused();
   await page.keyboard.press('Escape');
   await panel('hooks');
+  await page.locator('[data-panel=hooks]').getByText('check', { exact: true }).click();
   await open('hook');
   await close();
   await expect(page.locator('[data-preview=hook]')).toBeFocused();

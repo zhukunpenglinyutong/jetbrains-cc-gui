@@ -878,6 +878,16 @@
     }
   },
   "settings": {
+    "lists": {
+      "tip": "展開項目後可預覽",
+      "total": "共 {{count}} 項",
+      "import": "匯入",
+      "preview": "預覽",
+      "allStates": "全部狀態",
+      "serverSearch": "搜尋伺服器或工具",
+      "empty": "沒有符合的項目",
+      "clear": "清除篩選"
+    },
     "title": "設定",
     "basic": {
       "title": "基礎配置",

@@ -569,6 +569,16 @@
     }
   },
   "settings": {
+    "lists": {
+      "tip": "Expanda para visualizar",
+      "total": "Total {{count}}",
+      "import": "Importar",
+      "preview": "Prévia",
+      "allStates": "Todos os estados",
+      "serverSearch": "Buscar servidores ou ferramentas",
+      "empty": "Nenhum resultado",
+      "clear": "Limpar filtros"
+    },
     "title": "Configurações",
     "basic": {
       "bashGroupCollapsed": {

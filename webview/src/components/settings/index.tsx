@@ -179,6 +179,7 @@ const SettingsView = ({
       {/* Top header bar */}
       <SettingsHeader
         usage={isUsage}
+        groupedList={['skills', 'hooks', 'mcp'].includes(pageState.currentTab)}
         query={query}
         onQuery={setQuery}
         onClose={isUsage ? () => pageState.handleTabChange(pageState.usageReturnTab) : onClose}

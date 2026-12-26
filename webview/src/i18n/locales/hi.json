@@ -569,6 +569,16 @@
     }
   },
   "settings": {
+    "lists": {
+      "tip": "पूर्वावलोकन के लिए पंक्ति खोलें",
+      "total": "कुल {{count}}",
+      "import": "आयात",
+      "preview": "पूर्वावलोकन",
+      "allStates": "सभी स्थितियाँ",
+      "serverSearch": "सर्वर या टूल खोजें",
+      "empty": "कोई मेल नहीं मिला",
+      "clear": "फ़िल्टर हटाएँ"
+    },
     "title": "सेटिंग्स",
     "basic": {
       "bashGroupCollapsed": {

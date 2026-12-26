@@ -926,6 +926,16 @@
     }
   },
   "settings": {
+    "lists": {
+      "tip": "Expand a row to preview",
+      "total": "Total {{count}}",
+      "import": "Import",
+      "preview": "Preview",
+      "allStates": "All states",
+      "serverSearch": "Search servers or tools",
+      "empty": "No matching items",
+      "clear": "Clear filters"
+    },
     "title": "Settings",
     "pet": {
       "title": "Codex Pet",

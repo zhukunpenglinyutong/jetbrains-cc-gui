@@ -70,8 +70,31 @@ function createManagement(overrides: Partial<UseHookManagementReturn> = {}): Use
   };
 }
 
+function openSource() {
+  fireEvent.click(screen.getByText(claudeItem.command));
+  fireEvent.click(screen.getByRole('button', { name: 'settings.hooks.editSource: PreToolUse' }));
+}
+
 describe('HooksSettingsSection', () => {
-  it('renders compact provider groups and filters by provider and search query', async () => {
+  it('groups identical events across providers without merging actions or losing the full command', () => {
+    const command = 'node hooks/check-input.mjs';
+    const second = { ...claudeItem, sourceId: 'two', provider: 'codex' as const, command, toggleSupported: true };
+    const management = createManagement({ catalog: { ...catalog, items: [claudeItem, second] } });
+    render(<HooksSettingsSection management={management} />);
+
+    const fold = screen.getByRole('button', { name: 'PreToolUse 2' });
+    fireEvent.click(fold);
+    expect(screen.queryByText('check-input.mjs')).toBeNull();
+    expect(screen.queryByText(claudeItem.command)).toBeNull();
+    fireEvent.click(fold);
+    fireEvent.click(screen.getByText('check-input.mjs'));
+    expect(screen.getByText(command)).toBeTruthy();
+    expect(management.loadHookSource).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('switch'));
+    expect(management.toggleHook).toHaveBeenCalledWith(second, false);
+  });
+
+  it('renders event groups and filters by provider and search query', async () => {
     const codexItem: HookItem = {
       ...claudeItem,
       sourceId: 'codex-global',
@@ -86,14 +109,14 @@ describe('HooksSettingsSection', () => {
 
     render(<HooksSettingsSection management={management} />);
 
-    expect(screen.getByRole('heading', { name: 'Claude Code' })).toBeTruthy();
-    expect(screen.getByRole('heading', { name: 'Codex' })).toBeTruthy();
+    expect(screen.getByRole('heading', { name: 'PreToolUse 1' })).toBeTruthy();
+    expect(screen.getByRole('heading', { name: 'pre_tool_use 1' })).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: /^Codex 1$/ }));
     expect(screen.getByText('pre_tool_use')).toBeTruthy();
     expect(screen.queryByText('PreToolUse')).toBeNull();
 
     fireEvent.change(screen.getByLabelText('settings.hooks.search'), { target: { value: 'missing hook' } });
-    expect(await screen.findByText('settings.hooks.noMatches')).toBeTruthy();
+    expect(await screen.findByText('settings.lists.empty')).toBeTruthy();
   });
 
   it('does not render a provider-wide Claude switch', () => {
@@ -108,7 +131,7 @@ describe('HooksSettingsSection', () => {
     render(<HooksSettingsSection management={management} />);
 
     expect(screen.getByText('PreToolUse')).toBeTruthy();
-    fireEvent.click(screen.getByRole('button', { name: 'settings.hooks.editSource: PreToolUse' }));
+    openSource();
     expect(management.loadHookSource).toHaveBeenCalledWith(claudeItem);
     expect(screen.getByRole('dialog')).toBeTruthy();
 
@@ -147,10 +170,9 @@ describe('HooksSettingsSection', () => {
     });
 
     render(<HooksSettingsSection management={management} />);
-    const toggleButton = screen.getByRole('button', { name: 'settings.hooks.disable' });
-    expect(toggleButton.getAttribute('aria-pressed')).toBe('true');
-    expect(toggleButton.querySelector('svg')).toBeTruthy();
-    fireEvent.click(screen.getByText(nativeItem.event));
+    const toggleButton = screen.getByRole('switch');
+    expect(toggleButton.getAttribute('aria-checked')).toBe('true');
+    fireEvent.click(screen.getByText(nativeItem.command));
     expect(toggleHook).not.toHaveBeenCalled();
     expect(management.loadHookSource).not.toHaveBeenCalled();
     fireEvent.click(toggleButton);
@@ -166,7 +188,7 @@ describe('HooksSettingsSection', () => {
       backupDirectory: null, lastModified: null,
     } });
     render(<HooksSettingsSection management={management} />);
-    fireEvent.click(screen.getByTitle('settings.hooks.editSource'));
+    openSource();
     fireEvent.click(screen.getByRole('button', { name: 'settings.hooks.revealSource' }));
     fireEvent.change(screen.getByLabelText('settings.hooks.sourceEditor'), { target: { value: 'first\nchanged\n' } });
     fireEvent.click(screen.getByText('settings.hooks.reviewChanges'));
@@ -179,7 +201,7 @@ describe('HooksSettingsSection', () => {
       item: claudeItem, content: 'original', revision: '1', backupDirectory: null, lastModified: null,
     } });
     const { rerender } = render(<HooksSettingsSection management={management} />);
-    fireEvent.click(screen.getByTitle('settings.hooks.editSource'));
+    openSource();
     fireEvent.click(screen.getByRole('button', { name: 'settings.hooks.revealSource' }));
     fireEvent.change(screen.getByLabelText('settings.hooks.sourceEditor'), { target: { value: 'submitted draft' } });
     rerender(<HooksSettingsSection management={{ ...management, mutationLoading: true }} />);
@@ -195,7 +217,7 @@ describe('HooksSettingsSection', () => {
     render(<HooksSettingsSection management={management} />);
     expect(screen.getByText('settings.hooks.sharedProjectWarning')).toBeTruthy();
     expect(screen.queryByRole('button', { name: /^Codemoss/ })).toBeNull();
-    fireEvent.click(screen.getByRole('button', { name: 'settings.hooks.disable' }));
+    fireEvent.click(screen.getByRole('switch'));
     expect(management.toggleHook).not.toHaveBeenCalled();
     expect(screen.getByText('settings.hooks.sharedToggleMessage')).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'settings.hooks.confirmSharedToggle' }));
@@ -208,7 +230,7 @@ describe('HooksSettingsSection', () => {
       backupDirectory: null, lastModified: null,
     } });
     render(<HooksSettingsSection management={management} />);
-    fireEvent.click(screen.getByRole('button', { name: 'settings.hooks.editSource: PreToolUse' }));
+    openSource();
     expect(screen.getByText('settings.hooks.sensitiveSourceWarning')).toBeTruthy();
     expect(screen.queryByLabelText('settings.hooks.sourceEditor')).toBeNull();
     expect(document.body.textContent).not.toContain('fixture-secret');
@@ -229,7 +251,7 @@ describe('HooksSettingsSection', () => {
     });
 
     render(<HooksSettingsSection management={management} />);
-    fireEvent.click(screen.getByTitle('settings.hooks.editSource'));
+    openSource();
     fireEvent.click(screen.getByRole('button', { name: 'settings.hooks.revealSource' }));
     fireEvent.click(screen.getByText('settings.hooks.reviewChanges'));
 
@@ -251,7 +273,7 @@ describe('HooksSettingsSection', () => {
     });
     const { rerender } = render(<HooksSettingsSection management={baseManagement} />);
 
-    fireEvent.click(screen.getByTitle('settings.hooks.editSource'));
+    openSource();
     fireEvent.click(screen.getByRole('button', { name: 'settings.hooks.revealSource' }));
     fireEvent.change(screen.getByLabelText('settings.hooks.sourceEditor'), { target: { value: 'echo local draft' } });
     fireEvent.click(screen.getByRole('button', { name: 'settings.hooks.keepDraft' }));
@@ -281,7 +303,7 @@ describe('HooksSettingsSection', () => {
     });
     const { rerender } = render(<HooksSettingsSection management={baseManagement} />);
 
-    fireEvent.click(screen.getByTitle('settings.hooks.editSource'));
+    openSource();
     fireEvent.click(screen.getByRole('button', { name: 'settings.hooks.revealSource' }));
     fireEvent.change(screen.getByLabelText('settings.hooks.sourceEditor'), { target: { value: 'echo local draft' } });
     fireEvent.click(screen.getByRole('button', { name: 'settings.hooks.reloadExternal' }));
@@ -311,7 +333,7 @@ describe('HooksSettingsSection', () => {
     });
     const { rerender } = render(<HooksSettingsSection management={management} />);
 
-    fireEvent.click(screen.getByTitle('settings.hooks.editSource'));
+    openSource();
     fireEvent.click(screen.getByRole('button', { name: 'settings.hooks.revealSource' }));
     const technicalDetails = screen.getByText('settings.hooks.technicalInfo').closest('details')!;
     expect(technicalDetails.open).toBe(false);
@@ -345,7 +367,7 @@ describe('HooksSettingsSection', () => {
     });
     render(<HooksSettingsSection management={management} />);
 
-    fireEvent.click(screen.getByTitle('settings.hooks.editSource'));
+    openSource();
     fireEvent.click(screen.getByRole('button', { name: 'settings.hooks.revealSource' }));
     fireEvent.change(screen.getByLabelText('settings.hooks.sourceEditor'), { target: { value: 'echo changed' } });
     fireEvent.click(screen.getByTitle('common.close'));

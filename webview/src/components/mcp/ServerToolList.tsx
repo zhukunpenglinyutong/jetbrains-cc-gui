@@ -1,32 +1,18 @@
-/**
- * Server Tool List Component
- * Renders the tools section header and the list of tool rows
- */
-
 import type { McpTool } from './types';
 import { getToolIcon } from './utils';
 
 export interface ServerToolListProps {
   tools: McpTool[];
-  t: (key: string, options?: Record<string, unknown>) => string;
   onToolHover: (tool: McpTool | null, position?: { x: number; y: number }) => void;
 }
 
-/**
- * Tools section header + list of tool rows
- */
-export function ServerToolList({ tools, t, onToolHover }: ServerToolListProps) {
+export function ServerToolList({ tools, onToolHover }: ServerToolListProps) {
   return (
-    <>
-      <div className="sidebar-section-header">
-        {t('mcp.tools')} ({tools.length})
-      </div>
-      <div className="sidebar-tool-list">
-        {tools.map((tool, index) => (
-          <ServerToolItem key={index} tool={tool} onToolHover={onToolHover} />
-        ))}
-      </div>
-    </>
+    <div className="sidebar-tool-list">
+      {tools.map((tool, index) => (
+        <ServerToolItem key={index} tool={tool} onToolHover={onToolHover} />
+      ))}
+    </div>
   );
 }
 
