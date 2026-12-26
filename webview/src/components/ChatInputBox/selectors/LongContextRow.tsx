@@ -1,9 +1,9 @@
+import { PreviewTrigger } from '../../settings/preview/SettingRow';
 import { useTranslation } from 'react-i18next';
 import Switch from 'antd/es/switch';
 import { modelSupports1MContext } from '../types';
 
 const LONG_CONTEXT_OPTION_STYLE: React.CSSProperties = { justifyContent: 'space-between', cursor: 'default' };
-const LONG_CONTEXT_LABEL_STYLE: React.CSSProperties = { fontSize: '12px' };
 
 interface LongContextRowProps {
   hideLongContextToggle: boolean;
@@ -38,8 +38,8 @@ export const LongContextRow = ({
         style={LONG_CONTEXT_OPTION_STYLE}
         onClick={(e) => e.stopPropagation()}
       >
-        <span style={LONG_CONTEXT_LABEL_STYLE}>{t('models.longContext.shortLabel')}</span>
-        <Switch
+        <PreviewTrigger id="context" label={t('models.longContext.shortLabel')} />
+        <Switch aria-label={t('models.longContext.label')}
           size="small"
           checked={modelSupports1MContext(value) ? longContextEnabled : false}
           disabled={!modelSupports1MContext(value)}

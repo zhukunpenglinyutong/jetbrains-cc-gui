@@ -1377,3 +1377,21 @@
     width: 108px;
   }
 }
+
+@container settings (max-width: 550px) {
+  .sectionTabs { flex-wrap: wrap; gap: 4px; }
+  .sectionTab, .sectionTabActive {
+    flex: 1 1 auto;
+    min-height: 34px;
+    padding: 0 3px;
+    font-size: 12px;
+    color: var(--sp-body);
+    white-space: normal;
+    :global(.codicon) { display: none; }
+  }
+  .sectionTabActive { color: var(--sp-blue); }
+  .title { font-size: 16px; }
+  .previewStage { min-height: 135px; }
+  .description, .sectionHeader p { color: var(--sp-sub); font-size: 12px; }
+  .tabbedGroup { margin-top: 10px; }
+}

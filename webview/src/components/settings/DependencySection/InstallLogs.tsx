@@ -1,36 +1,32 @@
 import { useEffect, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
+import Copy from 'kubai-icons-react/line/icons/copy';
 import styles from './style.module.less';
 
 interface InstallLogsProps {
   logs: string;
-  onClose: () => void;
+  busy: boolean;
+  onCopy: () => void;
 }
 
-const InstallLogs = ({ logs, onClose }: InstallLogsProps) => {
+export default function InstallLogs({ logs, busy, onCopy }: InstallLogsProps) {
   const { t } = useTranslation();
-  const logContainerRef = useRef<HTMLDivElement>(null);
+  const output = useRef<HTMLPreElement>(null);
 
-  // Auto-scroll logs to bottom
   useEffect(() => {
-    if (logContainerRef.current) {
-      logContainerRef.current.scrollTop = logContainerRef.current.scrollHeight;
-    }
+    if (output.current) output.current.scrollTop = output.current.scrollHeight;
   }, [logs]);
 
   return (
-    <div className={styles.logsSection}>
-      <div className={styles.logsHeader}>
-        <span>{t('settings.dependency.installLogs')}</span>
-        <button className={styles.closeLogsBtn} onClick={onClose}>
-          <span className="codicon codicon-close" />
-        </button>
-      </div>
-      <div className={styles.logsContainer} ref={logContainerRef}>
-        <pre>{logs || t('settings.dependency.waitingForLogs')}</pre>
-      </div>
-    </div>
+    <>
+      <header className={styles.heading}>
+        <h3>{t('settings.dependency.installLogs')}</h3>
+        {logs && <button type="button" className={styles.quiet} onClick={onCopy} aria-label={t('settings.dependency.copyLogs')}>
+          <Copy size={15} trigger="none" aria-hidden /><span>{t('settings.dependency.copyLogs')}</span>
+        </button>}
+      </header>
+      {logs ? <pre className={styles.logs} ref={output} tabIndex={0}>{logs}</pre>
+        : <p>{t(busy ? 'settings.dependency.waitingForLogs' : 'settings.dependency.noLogs')}</p>}
+    </>
   );
-};
-
-export default InstallLogs;
+}

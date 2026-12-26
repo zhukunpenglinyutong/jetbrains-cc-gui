@@ -56,6 +56,8 @@ function ledgerFilePath(sessionId) {
 }
 
 async function readRecords(sessionId) {
+  // A fold may notify readers while its append is still queued.
+  await appendChains.get(sessionId);
   let text;
   try {
     text = await readFile(ledgerFilePath(sessionId), 'utf8');
@@ -123,6 +125,23 @@ export async function hasSteer(sessionId, sourceUuid) {
   if (typeof sourceUuid !== 'string' || !sourceUuid) return false;
   const records = await readRecords(sessionId);
   return records.some((item) => item.steerUuid === sourceUuid);
+}
+
+/**
+ * Every recorded steer uuid of a session, oldest first.
+ *
+ * A reader that recognises several ids in one pass reads the ledger once
+ * instead of calling `hasSteer` per candidate, which would re-read the file
+ * for every row it checks.
+ *
+ * @param {string} sessionId - Owning session.
+ * @returns {Promise<string[]>}
+ */
+export async function listSteerUuids(sessionId) {
+  const records = await readRecords(sessionId);
+  return records
+    .map((record) => record.steerUuid)
+    .filter((steerUuid) => typeof steerUuid === 'string' && steerUuid);
 }
 
 /** Remove a session's ledger file when the session history is deleted. */

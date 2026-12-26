@@ -38,7 +38,8 @@ public class QueueRecoveryHandlerTest {
         write.addProperty("revision", 4);
         write.add("items", items());
         assertTrue(fixture.send(write).get("ok").getAsBoolean());
-        fixture.session.setSessionInfo("native-thread", "/fixture");
+        // The SDK's first ID preserves the runtime epoch. A history switch rotates it.
+        fixture.session.getState().setSessionId("native-thread");
         JsonObject migrated = fixture.bind(owner);
         assertEquals(owner, migrated.get("owner").getAsString());
         assertEquals(4, migrated.get("revision").getAsInt());
@@ -74,6 +75,88 @@ public class QueueRecoveryHandlerTest {
         assertNotEquals(old, rebound.get("owner").getAsString());
         assertEquals(1, rebound.getAsJsonArray("candidates").size());
         assertEquals("STALE_BINDING", fixture.send(write).get("error").getAsString());
+    }
+
+    @Test
+    public void newPageKeepsProvisionalTasksWhenTheFirstIdArrivesBeforeRebinding() {
+        verifyProvisionalRecovery(true);
+    }
+
+    @Test
+    public void newPageKeepsProvisionalTasksWhenTheFirstIdArrivesAfterRebinding() {
+        verifyProvisionalRecovery(false);
+    }
+
+    private void verifyProvisionalRecovery(boolean idBeforeBind) {
+        Fixture fixture = fixture(null);
+        String old = fixture.bind(null).get("owner").getAsString();
+        JsonObject write = fixture.request("write", old);
+        JsonArray saved = items();
+        JsonObject task = saved.get(0).getAsJsonObject();
+        task.addProperty("verifyPending", true);
+        task.addProperty("dispatching", true);
+        task.add("attachments", JsonParser.parseString(
+                "[{\"id\":\"image\",\"fileName\":\"p.png\",\"mediaType\":\"image/png\",\"data\":\"AQI=\"}]"));
+        write.addProperty("revision", 4);
+        write.add("items", saved);
+        assertTrue(fixture.send(write).get("ok").getAsBoolean());
+
+        fixture.page.incrementAndGet();
+        String current = null;
+        if (!idBeforeBind) {
+            JsonObject provisional = fixture.bind(null);
+            current = provisional.get("owner").getAsString();
+            assertNotEquals(old, current);
+            assertEquals(1, provisional.getAsJsonArray("candidates").size());
+            assertEquals("STALE_BINDING", fixture.send(write).get("error").getAsString());
+        }
+        fixture.session.getState().setSessionId("native-thread");
+        JsonObject rebound = fixture.bind(current);
+        String owner = rebound.get("owner").getAsString();
+        assertNotEquals(old, owner);
+        if (current != null) {
+            assertEquals(current, owner);
+        }
+        assertEquals("STALE_BINDING", fixture.send(fixture.request("list", old)).get("error").getAsString());
+        assertEquals(1, rebound.getAsJsonArray("candidates").size());
+        JsonObject candidate = rebound.getAsJsonArray("candidates").get(0).getAsJsonObject();
+        assertEquals(old, candidate.get("owner").getAsString());
+        assertEquals(4, candidate.get("revision").getAsInt());
+        JsonObject pending = candidate.getAsJsonArray("items").get(0).getAsJsonObject();
+        assertTrue(pending.get("verifyPending").getAsBoolean());
+        assertTrue(pending.get("dispatching").getAsBoolean());
+
+        // A fresh handler can only find the saved record under the permanent session key.
+        fixture.handler.dispose();
+        fixture.executor.drain();
+        Fixture reopened = fixture("native-thread");
+        String newOwner = reopened.bind(null).get("owner").getAsString();
+        verifyRetryWithAttachment(reopened, newOwner, old, saved);
+    }
+
+    private static void verifyRetryWithAttachment(Fixture fixture, String owner, String old, JsonArray saved) {
+        JsonObject retry = fixture.request("retryItem", owner);
+        JsonArray sources = new JsonArray();
+        sources.add(old);
+        retry.add("sourceOwners", sources);
+        retry.add("items", new JsonArray());
+        retry.addProperty("revision", 1);
+        retry.addProperty("itemId", "task");
+        saved.get(0).getAsJsonObject().remove("dispatching");
+        assertEquals(saved, fixture.send(retry).getAsJsonArray("items"));
+    }
+
+    @Test
+    public void aNewRuntimeCannotClaimThePreviousProvisionalQueue() {
+        Fixture fixture = fixture(null);
+        String old = fixture.bind(null).get("owner").getAsString();
+        JsonObject write = fixture.request("write", old);
+        write.addProperty("revision", 1);
+        write.add("items", items());
+        assertTrue(fixture.send(write).get("ok").getAsBoolean());
+        fixture.page.incrementAndGet();
+        fixture.session.setSessionInfo("another-thread", "/fixture");
+        assertTrue(fixture.bind(old).getAsJsonArray("candidates").isEmpty());
     }
 
     @Test

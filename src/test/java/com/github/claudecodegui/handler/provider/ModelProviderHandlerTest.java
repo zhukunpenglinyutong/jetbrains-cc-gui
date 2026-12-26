@@ -382,7 +382,7 @@ public class ModelProviderHandlerTest {
                 }
                 """);
 
-        withSettings("{}", () -> {
+        withSettings("{\"env\":{\"CLAUDE_CODE_MAX_CONTEXT_TOKENS\":\"\"}}", () -> {
             assertEquals(384_000, ModelProviderHandler.getClaudeContextLimit("kimi-k3", project.toString()));
             assertEquals(200_000, ModelProviderHandler.getClaudeContextLimit("kimi-k3", null));
         });
@@ -718,9 +718,11 @@ public class ModelProviderHandlerTest {
     }
 
     @Test
-    public void geminiPrefixContextLimitAppliesOnlyToGeminiProvider() {
-        assertEquals(1_000_000, ModelProviderHandler.resolveContextLimit("gemini", "gemini-2.5-pro", null));
-        assertEquals(200_000, ModelProviderHandler.resolveContextLimit("claude", "gemini-2.5-pro", null));
-        assertEquals(200_000, ModelProviderHandler.getModelContextLimit("gemini-2.5-pro"));
+    public void geminiPrefixContextLimitAppliesOnlyToGeminiProvider() throws Exception {
+        withSettings("{\"env\":{\"CLAUDE_CODE_MAX_CONTEXT_TOKENS\":\"\"}}", () -> {
+            assertEquals(1_000_000, ModelProviderHandler.resolveContextLimit("gemini", "gemini-2.5-pro", null));
+            assertEquals(200_000, ModelProviderHandler.resolveContextLimit("claude", "gemini-2.5-pro", null));
+            assertEquals(200_000, ModelProviderHandler.getModelContextLimit("gemini-2.5-pro"));
+        });
     }
 }

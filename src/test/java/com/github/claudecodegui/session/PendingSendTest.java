@@ -7,7 +7,9 @@ import com.github.claudecodegui.provider.claude.ClaudeSDKBridge;
 import com.github.claudecodegui.provider.common.MessageCallback;
 import com.github.claudecodegui.provider.common.SDKResult;
 import com.github.claudecodegui.util.IgnoreRuleMatcher;
+import com.github.claudecodegui.util.MessageJsonConverter;
 import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
 import com.intellij.openapi.editor.Document;
 import com.intellij.openapi.editor.Editor;
 import com.intellij.openapi.editor.RangeMarker;
@@ -86,6 +88,18 @@ public class PendingSendTest {
         ApplicationManager.setApplication(previous);
         session.getState().setBusy(false);
         session.getState().getExecutionState().rebind();
+    }
+
+    /** The first Claude snapshot must identify the send even when the displayed text changes. */
+    @Test
+    public void claudeEchoesClientMessageIdBeforeContextCollectionFinishes() throws Exception {
+        var send = this.session.send("  continue  ", "", null, null, null, null, null, "client-2");
+        String snapshot = MessageJsonConverter.convertMessagesToJson(this.session.getState().getMessages());
+        JsonObject prompt = JsonParser.parseString(snapshot).getAsJsonArray().get(0).getAsJsonObject();
+        assertEquals("continue", prompt.get("content").getAsString());
+        assertEquals("client-2", prompt.getAsJsonObject("raw").get("clientMessageId").getAsString());
+        this.context.complete(new JsonObject());
+        send.get(2, TimeUnit.SECONDS);
     }
 
     /** A provider-assigned ID preserves the pending prompt, but a history switch retires both title sources. */

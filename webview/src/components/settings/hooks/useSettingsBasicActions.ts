@@ -30,6 +30,7 @@ import {
 } from '../../../utils/detailedOutputPreference';
 import { bashGroupCollapsePreference } from '../../../utils/bashGroupCollapsePreference';
 import { editGroupCollapsePreference } from '../../../utils/editGroupCollapsePreference';
+import { toolActivityExpandPreference } from '../../../utils/toolActivityExpandPreference';
 import { codexRequiresManualFileReview } from '../../../hooks/modelProviderStateHelpers';
 
 const sendToJava = (message: string) => {
@@ -124,6 +125,8 @@ export interface UseSettingsBasicActionsReturn {
   handleBashGroupCollapsedByDefaultChange: (collapsed: boolean) => void;
   editGroupCollapsedByDefault: boolean;
   handleEditGroupCollapsedByDefaultChange: (collapsed: boolean) => void;
+  toolActivityExpandedByDefault: boolean;
+  handleToolActivityExpandedByDefaultChange: (expanded: boolean) => void;
   historyCompletionEnabled: boolean;
   /** Whether to skip the "create new session with existing messages" confirm dialog. */
   skipNewSessionConfirm: boolean;
@@ -348,6 +351,10 @@ export function useSettingsBasicActions({
   const editGroupCollapsedByDefault = useSyncExternalStore(
     editGroupCollapsePreference.subscribe,
     editGroupCollapsePreference.get,
+  );
+  const toolActivityExpandedByDefault = useSyncExternalStore(
+    toolActivityExpandPreference.subscribe,
+    toolActivityExpandPreference.get,
   );
 
   // History completion toggle configuration
@@ -925,6 +932,8 @@ export function useSettingsBasicActions({
     handleBashGroupCollapsedByDefaultChange: bashGroupCollapsePreference.set,
     editGroupCollapsedByDefault,
     handleEditGroupCollapsedByDefaultChange: editGroupCollapsePreference.set,
+    toolActivityExpandedByDefault,
+    handleToolActivityExpandedByDefaultChange: toolActivityExpandPreference.set,
     historyCompletionEnabled,
     setHistoryCompletionEnabled,
     skipNewSessionConfirm,

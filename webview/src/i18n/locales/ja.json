@@ -1,4 +1,214 @@
 {
+  "preview": {
+    "skill": {
+      "name": "スキルを有効化"
+    },
+    "hook": {
+      "name": "フックを有効化"
+    },
+    "stream": {
+      "name": "応答を順次表示"
+    },
+    "files": {
+      "name": "エディター情報を添付",
+      "hint": "パスや選択したコードを送る場合があります"
+    },
+    "usage": {
+      "name": "料金とキャッシュヒットを表示"
+    },
+    "title": {
+      "name": "AI でセッションに名前を付ける",
+      "hint": "初回応答後のモデル呼び出しで料金が発生する場合があります"
+    },
+    "confirm": {
+      "name": "新規セッションの開始を確認"
+    },
+    "restore": {
+      "name": "起動時に会話を復元"
+    },
+    "repo": {
+      "name": "フォルダー間でセッションを検索",
+      "hint": "同じ Git リモートのみ"
+    },
+    "suggest": {
+      "name": "履歴から入力を補完"
+    },
+    "status": {
+      "name": "ステータスバーにモデルを表示"
+    },
+    "wall": {
+      "name": "IDE の背景を使用"
+    },
+    "ask": {
+      "name": "質問時に通知",
+      "event": "Claude の質問"
+    },
+    "askSound": {
+      "name": "質問時に音を鳴らす"
+    },
+    "done": {
+      "name": "完了時に通知",
+      "event": "タスク完了"
+    },
+    "doneSound": {
+      "name": "完了時に音を鳴らす"
+    },
+    "focus": {
+      "name": "IDE 外でのみ通知",
+      "event": "IDE が非アクティブ"
+    },
+    "quiet": {
+      "name": "IDE 外でのみ音を鳴らす"
+    },
+    "diff": {
+      "name": "差分を展開"
+    },
+    "expand": {
+      "name": "ツールグループを展開",
+      "hint": "下の折りたたみ設定が優先"
+    },
+    "tools": {
+      "name": "ツール概要を折りたたむ"
+    },
+    "batch": {
+      "name": "一括編集を折りたたむ"
+    },
+    "commit": {
+      "name": "AI でコミットメッセージを生成",
+      "hint": "コミット画面に生成ボタンを表示"
+    },
+    "review": {
+      "name": "プレビューでコメント",
+      "hint": "有効にしたらプレビューを開き直してください"
+    },
+    "draft": {
+      "name": "下書きにコメントを追加"
+    },
+    "orphan": {
+      "name": "参照先を失ったコメントを削除",
+      "hint": "参照箇所がすべて消えた場合のみ"
+    },
+    "keep": {
+      "name": "再起動後もコメントを保持",
+      "hint": "未送信の下書きも含みます"
+    },
+    "context": {
+      "name": "1M コンテキスト",
+      "hint": "対応モデルのみ"
+    },
+    "thinking": {
+      "name": "思考モード"
+    },
+    "ultra": {
+      "name": "サブタスクの自動委任",
+      "hint": "Claude が分割方法を選びます"
+    },
+    "sandbox": {
+      "name": "Gemini サンドボックス",
+      "hint": "次のターンから有効"
+    },
+    "updates": {
+      "name": "CLI 更新通知",
+      "hint": "6 時間ごとに確認、自動インストールなし"
+    },
+    "visible": {
+      "name": "メニューに CLI を表示"
+    },
+    "dsh": {
+      "name": "必要時に DSH を起動"
+    },
+    "mcp": {
+      "name": "MCP サーバーを有効化",
+      "hint": "接続したサーバーのツールを使用可能"
+    },
+    "pet": {
+      "name": "ペットを表示"
+    },
+    "dot": {
+      "name": "状態を表示"
+    },
+    "bubble": {
+      "name": "吹き出しを表示"
+    },
+    "background": {
+      "name": "バックグラウンドでも表示"
+    },
+    "remove": {
+      "name": "ペットの削除前に確認",
+      "hint": "削除は取り消せません"
+    },
+    "idle": {
+      "name": "Gemini 無操作タイムアウト"
+    },
+    "fast": {
+      "name": "Codex 高速モード"
+    },
+    "enhance": {
+      "name": "プロンプトの改善"
+    },
+    "plaintext": {
+      "name": "平文でのエクスポートを許可"
+    },
+    "scope": {
+      "name": "Codex のアクセス範囲"
+    },
+    "permission": {
+      "name": "質問と許可",
+      "hint": "時間切れで質問を取り消し、許可はスキップ"
+    },
+    "history": {
+      "name": "履歴の読み込み",
+      "hint": "時間切れ後に再試行できます"
+    },
+    "shortcut": {
+      "name": "送信キー"
+    },
+    "reviewKey": {
+      "name": "コメント保存"
+    },
+    "groups": {
+      "skills": "Skills",
+      "hooks": "Hooks",
+      "replies": "送信と応答",
+      "sessions": "セッションと履歴",
+      "alerts": "通知とサウンド",
+      "time": "タイムアウト",
+      "tools": "コードとツール",
+      "markdown": "Markdown コメント",
+      "appearance": "外観",
+      "model": "モデル設定",
+      "cli": "CLI 設定",
+      "mcp": "MCP サーバー",
+      "other": "その他の設定",
+      "pets": "ペット",
+      "permissions": "権限",
+      "promptEnhancer": "プロンプトの改善",
+      "providers": "プロバイダー"
+    },
+    "show": "{{name}}のプレビュー",
+    "tip": "名前でプレビュー",
+    "search": "設定を検索",
+    "clear": "検索をクリア",
+    "results": "検索結果 · {{count}}",
+    "empty": "設定が見つかりません",
+    "when": "タイミング",
+    "notification": "通知",
+    "audio": "サウンド",
+    "close": "プレビューを閉じる",
+    "ok": "閉じる",
+    "safe": "プレビューのみ。設定は変わりません。",
+    "off": "オフ",
+    "on": "オン",
+    "state": "プレビュー状態",
+    "replay": "再生",
+    "reset": "リセット",
+    "listen": "試聴",
+    "soundError": "音声を再生できません",
+    "shiftBreak": "Shift + Enter で改行",
+    "enterBreak": "Enter で改行",
+    "timeout": "タイムアウトを試す",
+    "retry": "再試行"
+  },
   "startupHistory": {
     "unloaded": "復元したセッションの履歴はまだ読み込まれていません。",
     "loading": "セッション履歴を読み込み中…",
@@ -87,6 +297,9 @@
     "optional": "Optional"
   },
   "chat": {
+    "mergeRecoveredDraft": "復元した下書きを現在の入力に追加",
+    "discardRecoveredDraft": "復元した下書きを破棄",
+    "codexImageRequired": "Codex は {{file}} を送信できません。空でない画像を添付するか、ファイルを削除してください。",
     "queueRecovery": {
       "label": "キューの復元",
       "retrying": "バックアップを再試行中…",
@@ -134,11 +347,15 @@
       "reorderHint": "ドラッグで並べ替え、フォーカス後に矢印キーで調整",
       "mergedIntoDraft": "キューのメッセージを現在の下書きに統合しました",
       "attachmentsNotRestored": "キューに入れたメッセージの添付ファイルを復元できませんでした",
+      "skillEditBlocked": "スキルが利用できないか下書きと競合しています。メッセージはキューに残ります。",
       "editBlockedAttachments": "このメッセージの添付ファイルは復元できないため、キューに残したままにします",
       "steerNow": "実行中のターンに挿入",
       "steerLabel": "メッセージ {{position}} をターンに挿入",
       "steering": "このターンに挿入中…",
       "steered": "このターンに挿入済み",
+      "steeredFailed": "未到達",
+      "steeredUnconfirmed": "送信済み・未確認",
+      "steerRejected": "挿入は拒否されました",
       "requeueNow": "キューに戻す",
       "requeueConfirm": "このメッセージは既に実行された可能性があります。キューに戻すと二重に実行されるおそれがあります。続行しますか？",
       "steer": "実行中のターンに挿入",
@@ -151,6 +368,11 @@
       "badgeSteered": "このターンに挿入済み",
       "badgePending": "このターンに挿入中…",
       "undelivered": "挿入したメッセージは届きませんでした。再送できるようキューに残ります。",
+      "undeliveredReason": {
+        "turn_failed": "ターンが失敗しました",
+        "cancelled": "ターンがキャンセルされました",
+        "deferred_to_next_turn": "別のターンとして開始されました"
+      },
       "rejected": {
         "no_active_turn": "このメッセージを挿入できる実行中のターンがありません。",
         "session_mismatch": "挿入する前にセッションが切り替わりました。",
@@ -161,7 +383,10 @@
         "attachment_limit": "実行中のターンに挿入できる添付ファイルの上限（10 件）を超えました。",
         "message_too_large": "このメッセージは大きすぎて実行中のターンに挿入できません。",
         "unsupported_provider": "このプロバイダーは実行中のターンにメッセージを挿入できません。",
-        "duplicate_steer_id": "このメッセージはすでに実行中のターンに挿入されています、重複しないでください。"
+        "duplicate_steer_id": "このメッセージはすでに実行中のターンに挿入されています、重複しないでください。",
+        "attachment_failed": "添付ファイルの準備に失敗したため、このメッセージは実行中のターンに挿入されませんでした。",
+        "skill_requires_turn": "スキルは次のターンで送信",
+        "codex_runtime_closed": "このメッセージを挿入する前に Codex ランタイムが閉じました。"
       }
     },
     "closePreview": "プレビューを閉じる",
@@ -342,6 +567,16 @@
     }
   },
   "settings": {
+    "lists": {
+      "tip": "行を開いてプレビュー",
+      "total": "全 {{count}} 件",
+      "import": "インポート",
+      "preview": "プレビュー",
+      "allStates": "すべての状態",
+      "serverSearch": "サーバーまたはツールを検索",
+      "empty": "該当する項目がありません",
+      "clear": "絞り込みを解除"
+    },
     "title": "設定",
     "basic": {
       "bashGroupCollapsed": {
@@ -640,7 +875,32 @@
       "installPolicyTip": "インストールに問題がある場合、エラーをターミナルCLI AIにコピーして解決できます",
       "claudeSdkName": "Claude Code SDK",
       "claudeSdkDescription": "Claude AI機能に必要です。Claude Code SDKと関連依存関係が含まれます。",
-      "codexMigratedTitle": "Codex は「プロバイダー管理 → CLI」に移動しました",
+      "codexMigratedTitle": "「プロバイダー管理 → CLI」に移動しました",
+      "manage": "管理画面へ",
+      "version": "バージョン",
+      "upToDate": "最新版です",
+      "latestStable": "最新の安定版",
+      "rollback": "戻す",
+      "more": "その他の操作",
+      "copyPackage": "パッケージ名をコピー",
+      "installHelp": "インストールのヘルプ",
+      "copyLogs": "ログをコピー",
+      "noLogs": "インストールログはまだありません。",
+      "configure": "設定する",
+      "uninstallTitle": "{{name}} をアンインストールしますか？",
+      "uninstallWarning": "再インストールするまで、この SDK を必要とする Claude の機能は使用できません。Codex CLI には影響しません。",
+      "operationFailed": "操作に失敗しました。インストールログを確認して再試行してください。",
+      "installVersion": "{{version}} をインストール",
+      "updateToVersion": "{{version}} に更新",
+      "rollbackToVersion": "{{version}} に戻す",
+      "currentVersionAction": "現在のバージョン",
+      "targetVersion": "対象バージョン",
+      "loadingVersions": "バージョンを取得中",
+      "installedVersion": "現在のバージョン {{version}}",
+      "latestStableVersion": "最新の安定版 {{version}}",
+      "targetVersionValue": "対象バージョン {{version}}",
+      "versionSourceFallback": "バージョン一覧を取得できないため、組み込みの推奨バージョンを表示しています。",
+      "rollbackWarning": "以前のバージョンに戻します。変更後に Claude の動作を確認してください。",
       "codexMigratedDesc": "Codex はここで SDK をインストールする必要がなくなり、お使いのマシンにインストール済みの Codex CLI（@openai/codex）を直接使います。チャットは公式の app-server 経由で実行されます。「プロバイダー管理 → CLI」で検出状態を確認してください。未インストールの場合はターミナルで npm install -g @openai/codex を実行し、そのページで Re-check を押してください。",
       "loading": "依存関係の状態を読み込み中...",
       "install": "インストール",
@@ -1529,6 +1789,12 @@
     }
   },
   "askUserQuestion": {
+    "codexTitle": "Codex からいくつか質問があります",
+    "dshTitle": "DeepSeek Harness からいくつか質問があります",
+    "grokTitle": "Grok からいくつか質問があります",
+    "planDetail": "プランの内容",
+    "loading": "質問を読み込んでいます...",
+    "invalidFormat": "サポートされていない質問形式です。キャンセルして再試行してください。",
     "ompTitle": "OMP からいくつか質問があります",
     "title": "Claudeからの質問があります",
     "progress": "質問 {{current}} / {{total}}",
@@ -1604,8 +1870,10 @@
       "cliMissing": "利用枠を確認するには Antigravity CLI（agy）をインストールしてください。",
       "cliOutdated": "Antigravity CLI {{version}} 以降が必要です。agy update を実行してください。",
       "noQuota": "利用枠が取得できませんでした。agy にログイン中のアカウントを確認してください。",
-      "timeout": "利用枠の取得がタイムアウトしました。このパネルを開き直してください。",
-      "queryFailed": "利用枠の取得に失敗しました。このパネルを開き直してください。",
+      "authRequired": "利用枠の自動確認を停止しました。agy にログインしてから再試行してください。",
+      "timeout": "利用枠の取得がタイムアウトしました。",
+      "queryFailed": "利用枠を取得できません。ネットワーク接続を確認してください。",
+      "retry": "再試行",
       "buckets": {
         "gemini-5h": "Gemini · 5 時間",
         "gemini-weekly": "Gemini · 週間",

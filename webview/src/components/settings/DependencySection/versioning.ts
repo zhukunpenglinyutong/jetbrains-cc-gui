@@ -89,3 +89,20 @@ export const buildVersionOptions = ({
     return result;
   }, []);
 };
+
+/** Resolve the choice against both callbacks, which may arrive in either order. */
+export function resolveVersionSelection(
+  options: string[],
+  installedVersion?: string,
+  remoteLatest?: string,
+  selected?: string,
+) {
+  const current = normalizeVersion(installedVersion);
+  const latest = normalizeVersion(remoteLatest);
+  const stable = latest && options.includes(latest) ? latest : undefined;
+  const manual = getRequestedVersion(selected);
+  // Only a user selection may downgrade a working installation.
+  const preferred = stable && (!current || compareVersions(stable, current) > 0) ? stable : current;
+  const target = manual && options.includes(manual) ? manual : preferred ?? options[0];
+  return { current, stable, target };
+}

@@ -13,6 +13,10 @@ import {
   BASH_GROUP_COLLAPSED_KEY,
   bashGroupCollapsePreference,
 } from '../../utils/bashGroupCollapsePreference';
+import {
+  TOOL_ACTIVITY_EXPANDED_KEY,
+  toolActivityExpandPreference,
+} from '../../utils/toolActivityExpandPreference';
 
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({
@@ -295,8 +299,28 @@ describe('EditToolGroupBlock collapse preference', () => {
     vi.clearAllMocks();
     localStorage.removeItem(EDIT_GROUP_COLLAPSED_KEY);
     localStorage.removeItem(BASH_GROUP_COLLAPSED_KEY);
+    localStorage.removeItem(TOOL_ACTIVITY_EXPANDED_KEY);
   });
   afterEach(cleanup);
+
+  it('starts older batches expanded when the expand preference is on, while collapse and manual choices win', () => {
+    toolActivityExpandPreference.set(true);
+    const { container } = render(<EditToolGroupBlock items={items} autoOpen={false} />);
+    expect(container.querySelectorAll('.file-list-item')).toHaveLength(2);
+    expect(container.querySelector('.task-header')?.getAttribute('aria-expanded')).toBe('true');
+
+    act(() => editGroupCollapsePreference.set(true));
+    expect(container.querySelector('.file-list-container')).toBeNull();
+    act(() => editGroupCollapsePreference.set(false));
+    expect(container.querySelectorAll('.file-list-item')).toHaveLength(2);
+
+    fireEvent.click(container.querySelector('.task-header') as HTMLElement);
+    expect(container.querySelector('.file-list-container')).toBeNull();
+    expect(container.querySelector('.task-header')?.getAttribute('aria-expanded')).toBe('false');
+
+    act(() => toolActivityExpandPreference.set(false));
+    expect(container.querySelector('.file-list-container')).toBeNull();
+  });
 
   it('keeps native patch previews available after expansion without reporting unknown outcomes as successful', () => {
     editGroupCollapsePreference.set(true);

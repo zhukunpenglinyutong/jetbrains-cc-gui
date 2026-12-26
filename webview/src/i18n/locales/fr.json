@@ -1,4 +1,214 @@
 {
+  "preview": {
+    "skill": {
+      "name": "Activer une compétence"
+    },
+    "hook": {
+      "name": "Activer un hook"
+    },
+    "stream": {
+      "name": "Afficher la réponse en continu"
+    },
+    "files": {
+      "name": "Joindre le contexte de l’éditeur",
+      "hint": "Peut envoyer des chemins et le code sélectionné."
+    },
+    "usage": {
+      "name": "Afficher le coût et le cache utilisé"
+    },
+    "title": {
+      "name": "Nommer les sessions par IA",
+      "hint": "L’appel après la première réponse peut être facturé."
+    },
+    "confirm": {
+      "name": "Confirmer la nouvelle session"
+    },
+    "restore": {
+      "name": "Restaurer les chats au démarrage"
+    },
+    "repo": {
+      "name": "Chercher dans plusieurs dossiers",
+      "hint": "Même dépôt Git distant uniquement."
+    },
+    "suggest": {
+      "name": "Compléter depuis l’historique"
+    },
+    "status": {
+      "name": "Modèle dans la barre d’état"
+    },
+    "wall": {
+      "name": "Utiliser le fond de l’IDE"
+    },
+    "ask": {
+      "name": "Alerte en cas de question",
+      "event": "Question de Claude"
+    },
+    "askSound": {
+      "name": "Son en cas de question"
+    },
+    "done": {
+      "name": "Alerte de fin de tâche",
+      "event": "Tâche finie"
+    },
+    "doneSound": {
+      "name": "Son de fin de tâche"
+    },
+    "focus": {
+      "name": "Alertes hors IDE seulement",
+      "event": "Hors IDE uniquement"
+    },
+    "quiet": {
+      "name": "Sons hors IDE seulement"
+    },
+    "diff": {
+      "name": "Déplier les différences"
+    },
+    "expand": {
+      "name": "Déplier les groupes d’outils",
+      "hint": "Le repli ci-dessous est prioritaire."
+    },
+    "tools": {
+      "name": "Replier les résumés"
+    },
+    "batch": {
+      "name": "Replier les modifications groupées"
+    },
+    "commit": {
+      "name": "Générer le message de commit par IA",
+      "hint": "Ajoute un bouton dans la fenêtre de commit."
+    },
+    "review": {
+      "name": "Commenter dans l’aperçu",
+      "hint": "Rouvrez l’aperçu après activation."
+    },
+    "draft": {
+      "name": "Ajouter les commentaires au brouillon"
+    },
+    "orphan": {
+      "name": "Supprimer les commentaires orphelins",
+      "hint": "Seulement si toute la référence est perdue."
+    },
+    "keep": {
+      "name": "Garder les commentaires au redémarrage",
+      "hint": "Inclut les brouillons non envoyés."
+    },
+    "context": {
+      "name": "Contexte de 1M",
+      "hint": "Modèles compatibles uniquement."
+    },
+    "thinking": {
+      "name": "Raisonnement"
+    },
+    "ultra": {
+      "name": "Déléguer les sous-tâches",
+      "hint": "Claude choisit comment répartir le travail."
+    },
+    "sandbox": {
+      "name": "Bac à sable Gemini",
+      "hint": "Dès le prochain tour."
+    },
+    "updates": {
+      "name": "Signaler les mises à jour CLI",
+      "hint": "Toutes les 6 h, sans installation automatique."
+    },
+    "visible": {
+      "name": "Afficher le CLI dans le menu"
+    },
+    "dsh": {
+      "name": "Lancer DSH à la demande"
+    },
+    "mcp": {
+      "name": "Activer le serveur MCP",
+      "hint": "Donne accès aux outils du serveur."
+    },
+    "pet": {
+      "name": "Afficher le compagnon"
+    },
+    "dot": {
+      "name": "Indicateur d’état"
+    },
+    "bubble": {
+      "name": "Afficher les bulles"
+    },
+    "background": {
+      "name": "Bulles en arrière-plan"
+    },
+    "remove": {
+      "name": "Confirmer la suppression du compagnon",
+      "hint": "Suppression irréversible."
+    },
+    "idle": {
+      "name": "Inactivité de Gemini"
+    },
+    "fast": {
+      "name": "Mode rapide de Codex"
+    },
+    "enhance": {
+      "name": "Améliorer la requête"
+    },
+    "plaintext": {
+      "name": "Autoriser l’export en clair"
+    },
+    "scope": {
+      "name": "Accès de Codex"
+    },
+    "permission": {
+      "name": "Questions et accès",
+      "hint": "À expiration, la question est annulée ou la demande ignorée."
+    },
+    "history": {
+      "name": "Chargement de l’historique",
+      "hint": "Nouvel essai possible après expiration."
+    },
+    "shortcut": {
+      "name": "Envoi"
+    },
+    "reviewKey": {
+      "name": "Enregistrer le commentaire"
+    },
+    "groups": {
+      "skills": "Skills",
+      "hooks": "Hooks",
+      "replies": "Envoi et réponses",
+      "sessions": "Sessions et historique",
+      "alerts": "Alertes et sons",
+      "time": "Délais",
+      "tools": "Code et outils",
+      "markdown": "Commentaires Markdown",
+      "appearance": "Apparence",
+      "model": "Options du modèle",
+      "cli": "Réglages CLI",
+      "mcp": "Serveurs MCP",
+      "other": "Autres réglages",
+      "pets": "Compagnon",
+      "permissions": "Autorisations",
+      "promptEnhancer": "Amélioration des requêtes",
+      "providers": "Fournisseurs"
+    },
+    "show": "Aperçu de {{name}}",
+    "tip": "Cliquer pour un aperçu",
+    "search": "Rechercher un réglage",
+    "clear": "Effacer la recherche",
+    "results": "Résultats · {{count}}",
+    "empty": "Aucun résultat",
+    "when": "Quand",
+    "notification": "Alerte",
+    "audio": "Son",
+    "close": "Fermer l’aperçu",
+    "ok": "Compris",
+    "safe": "L’aperçu ne change aucun réglage.",
+    "off": "Non",
+    "on": "Oui",
+    "state": "État de l’aperçu",
+    "replay": "Rejouer",
+    "reset": "Réinitialiser",
+    "listen": "Écouter",
+    "soundError": "Lecture audio impossible",
+    "shiftBreak": "Maj + Entrée pour un saut de ligne",
+    "enterBreak": "Entrée pour un saut de ligne",
+    "timeout": "Simuler le délai",
+    "retry": "Réessayer"
+  },
   "startupHistory": {
     "unloaded": "L’historique de cette session restaurée n’a pas encore été chargé.",
     "loading": "Chargement de l’historique…",
@@ -89,6 +299,9 @@
     "optional": "Optional"
   },
   "chat": {
+    "mergeRecoveredDraft": "Ajouter le brouillon récupéré au texte actuel",
+    "discardRecoveredDraft": "Ignorer le brouillon récupéré",
+    "codexImageRequired": "Codex ne peut pas envoyer {{file}}. Joignez une image non vide ou retirez le fichier.",
     "queueRecovery": {
       "label": "Récupération de la file d’attente",
       "retrying": "Nouvelle tentative de sauvegarde…",
@@ -136,11 +349,15 @@
       "reorderHint": "Faire glisser pour réordonner, ou utiliser les flèches après avoir mis le focus",
       "mergedIntoDraft": "Le message en file d'attente a été ajouté au brouillon en cours",
       "attachmentsNotRestored": "Les pièces jointes du message en file n ont pas été restaurées",
+      "skillEditBlocked": "Compétence indisponible ou incompatible avec le brouillon. Le message reste en attente.",
       "editBlockedAttachments": "Ses pièces jointes ne peuvent pas être restaurées ici, le message reste dans la file d'attente",
       "steerNow": "Insérer dans le tour en cours",
       "steerLabel": "Insérer le message {{position}} dans le tour",
       "steering": "Insertion dans ce tour…",
       "steered": "Inséré dans ce tour",
+      "steeredFailed": "Non distribué",
+      "steeredUnconfirmed": "Envoyé, non confirmé",
+      "steerRejected": "Insertion refusée",
       "requeueNow": "Remettre dans la file d'attente",
       "requeueConfirm": "Ce message a peut-être déjà été exécuté. Le remettre dans la file d'attente peut l'exécuter une seconde fois. Continuer ?",
       "steer": "Insérer dans le tour en cours",
@@ -153,6 +370,11 @@
       "badgeSteered": "Inséré dans ce tour",
       "badgePending": "Insertion dans ce tour…",
       "undelivered": "Le message inséré n'a pas été livré. Il reste dans la file d'attente pour être renvoyé.",
+      "undeliveredReason": {
+        "turn_failed": "le tour a échoué",
+        "cancelled": "le tour a été annulé",
+        "deferred_to_next_turn": "il a démarré un tour distinct"
+      },
       "rejected": {
         "no_active_turn": "Aucun tour en cours pour y insérer ce message.",
         "session_mismatch": "La session a changé avant que ce message ne puisse être inséré.",
@@ -163,7 +385,10 @@
         "attachment_limit": "Trop de pièces jointes pour une insertion dans un tour en cours (limite 10).",
         "message_too_large": "Ce message est trop volumineux pour être inséré dans un tour en cours.",
         "unsupported_provider": "Ce fournisseur ne peut pas insérer de messages dans un tour en cours.",
-        "duplicate_steer_id": "Ce message a déjà été inséré dans le tour en cours, ne réessayez pas."
+        "duplicate_steer_id": "Ce message a déjà été inséré dans le tour en cours, ne réessayez pas.",
+        "attachment_failed": "Les pièces jointes n’ont pas pu être préparées, ce message n’a pas été inséré dans le tour en cours.",
+        "skill_requires_turn": "Compétence au prochain tour",
+        "codex_runtime_closed": "L’environnement d’exécution Codex s’est fermé avant que ce message puisse être inséré dans le tour en cours."
       }
     },
     "closePreview": "Fermer l'aperçu",
@@ -344,6 +569,16 @@
     }
   },
   "settings": {
+    "lists": {
+      "tip": "Déplier pour prévisualiser",
+      "total": "Total {{count}}",
+      "import": "Importer",
+      "preview": "Aperçu",
+      "allStates": "Tous les états",
+      "serverSearch": "Rechercher un serveur ou un outil",
+      "empty": "Aucun résultat",
+      "clear": "Effacer les filtres"
+    },
     "title": "Paramètres",
     "basic": {
       "bashGroupCollapsed": {
@@ -355,9 +590,9 @@
       "title": "Configuration de base",
       "description": "Configurer le thème de la page, la langue et l'environnement d'exécution Node.js",
       "tabs": {
-        "appearance": "Apparence",
+        "appearance": "Aspect",
         "behavior": "Comportement",
-        "environment": "Environnement"
+        "environment": "Système"
       },
       "theme": {
         "label": "Thème de l'interface",
@@ -637,12 +872,37 @@
     "dependencies": "Dépendances SDK",
     "dependenciesDesc": "Gérer les installations et mises à jour des dépendances AI SDK",
     "dependency": {
-      "title": "Gestion des dépendances SDK",
+      "title": "Dépendances SDK",
       "description": "Gérer les dépendances AI SDK. Installez le SDK requis avant la première utilisation.",
       "installPolicyTip": "Problème d'installation ? Copiez l'erreur vers un CLI AI terminal pour résoudre",
       "claudeSdkName": "Claude Code SDK",
       "claudeSdkDescription": "Requis pour les fonctionnalités Claude AI. Inclut Claude Code SDK et les dépendances associées.",
-      "codexMigratedTitle": "Codex a été déplacé vers Gestion des fournisseurs → CLI",
+      "codexMigratedTitle": "Déplacé dans Gestion des fournisseurs → CLI",
+      "manage": "Gérer",
+      "version": "Version",
+      "upToDate": "À jour",
+      "latestStable": "Dernière stable",
+      "rollback": "Rétablir",
+      "more": "Plus d’actions",
+      "copyPackage": "Copier le nom du paquet",
+      "installHelp": "Aide à l’installation",
+      "copyLogs": "Copier les journaux",
+      "noLogs": "Aucun journal d’installation pour le moment.",
+      "configure": "Configurer",
+      "uninstallTitle": "Désinstaller {{name}} ?",
+      "uninstallWarning": "Les fonctions de Claude qui nécessitent ce SDK seront indisponibles jusqu’à sa réinstallation. Codex CLI reste disponible.",
+      "operationFailed": "Échec de l’opération. Consultez les journaux d’installation et réessayez.",
+      "installVersion": "Installer {{version}}",
+      "updateToVersion": "Mettre à jour vers {{version}}",
+      "rollbackToVersion": "Revenir à {{version}}",
+      "currentVersionAction": "Version installée",
+      "targetVersion": "Version cible",
+      "loadingVersions": "Chargement des versions",
+      "installedVersion": "Version installée {{version}}",
+      "latestStableVersion": "Dernière version stable {{version}}",
+      "targetVersionValue": "Version cible {{version}}",
+      "versionSourceFallback": "Impossible de charger les versions en ligne. Les versions recommandées intégrées sont affichées.",
+      "rollbackWarning": "Vous allez revenir à une version antérieure. Vérifiez ensuite le fonctionnement de Claude.",
       "codexMigratedDesc": "Codex n'installe plus de SDK ici : il utilise la CLI Codex déjà installée sur votre machine (@openai/codex) et le chat passe par l'app-server officiel. Consultez son état dans Gestion des fournisseurs → CLI ; si elle n'est pas installée, lancez npm install -g @openai/codex dans un terminal, puis cliquez sur Re-check sur cette page.",
       "loading": "Chargement de l'état des dépendances...",
       "install": "Installer",
@@ -1536,6 +1796,12 @@
     }
   },
   "askUserQuestion": {
+    "codexTitle": "Codex a quelques questions à vous poser",
+    "dshTitle": "DeepSeek Harness a quelques questions à vous poser",
+    "grokTitle": "Grok a quelques questions à vous poser",
+    "planDetail": "Détails du plan",
+    "loading": "Chargement des questions...",
+    "invalidFormat": "Format de question non pris en charge. Veuillez annuler et réessayer.",
     "ompTitle": "OMP a quelques questions à vous poser",
     "title": "Claude a quelques questions pour vous",
     "progress": "Question {{current}} / {{total}}",
@@ -1611,8 +1877,10 @@
       "cliMissing": "Installez Antigravity CLI (agy) pour consulter le quota.",
       "cliOutdated": "Antigravity CLI {{version}} ou une version ultérieure est requis. Exécutez agy update.",
       "noQuota": "Aucun quota reçu. Vérifiez le compte connecté à agy.",
-      "timeout": "Délai de consultation du quota dépassé. Rouvrez ce panneau pour réessayer.",
-      "queryFailed": "Impossible de récupérer le quota. Rouvrez ce panneau pour réessayer.",
+      "authRequired": "La vérification automatique du quota est suspendue. Connectez-vous à agy, puis réessayez.",
+      "timeout": "Délai de consultation du quota dépassé.",
+      "queryFailed": "Impossible de récupérer le quota. Vérifiez votre connexion.",
+      "retry": "Réessayer",
       "buckets": {
         "gemini-5h": "Gemini · 5 heures",
         "gemini-weekly": "Gemini · Hebdomadaire",

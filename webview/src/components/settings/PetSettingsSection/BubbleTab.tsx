@@ -1,3 +1,4 @@
+import { ToggleSetting } from '../preview/SettingRow';
 import { useCallback } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
@@ -47,23 +48,10 @@ export default function BubbleTab({ config, updateConfig, updateConfigDraft }: B
         <div className={styles.bubbleHeaderContent}>
           <h4>{t('settings.pet.bubbleTitle')}</h4>
           <p>{t('settings.pet.bubbleDescription')}</p>
-          <div className={styles.bubbleActions} data-testid="pet-bubble-actions">
-            <label className={styles.switchLabel}>
-              <input
-                type="checkbox"
-                checked={config.bubbleEnabled}
-                onChange={(event) => updateConfig({ bubbleEnabled: event.target.checked })}
-              />
-              <span>{config.bubbleEnabled ? t('settings.pet.enabled') : t('settings.pet.disabled')}</span>
-            </label>
-            <label className={styles.switchLabel}>
-              <input
-                type="checkbox"
-                checked={config.bubbleShowForBackgroundTabs}
-                onChange={(event) => updateConfig({ bubbleShowForBackgroundTabs: event.target.checked })}
-              />
-              <span>{t('settings.pet.bubbleShowForBackgroundTabs')}</span>
-            </label>
+          <div data-testid="pet-bubble-actions">
+            <ToggleSetting id="bubble" checked={config.bubbleEnabled} onChange={bubbleEnabled => updateConfig({ bubbleEnabled })} />
+            <ToggleSetting id="background" checked={config.bubbleShowForBackgroundTabs}
+              onChange={bubbleShowForBackgroundTabs => updateConfig({ bubbleShowForBackgroundTabs })} />
           </div>
         </div>
       </div>

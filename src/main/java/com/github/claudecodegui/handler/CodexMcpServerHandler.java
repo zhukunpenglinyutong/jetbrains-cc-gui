@@ -2,14 +2,16 @@ package com.github.claudecodegui.handler;
 
 import com.github.claudecodegui.handler.core.BaseMessageHandler;
 import com.github.claudecodegui.handler.core.HandlerContext;
-
+import com.github.claudecodegui.session.ClaudeSession;
 import com.github.claudecodegui.settings.CodexMcpServerManager;
+import com.github.claudecodegui.util.JsUtils;
 import com.google.gson.Gson;
 import com.google.gson.JsonObject;
 import com.intellij.openapi.application.ApplicationManager;
 import com.intellij.openapi.diagnostic.Logger;
 import com.intellij.util.concurrency.AppExecutorUtil;
 
+import java.io.IOException;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
 
@@ -21,6 +23,7 @@ import java.util.concurrent.CompletableFuture;
 public class CodexMcpServerHandler extends BaseMessageHandler {
 
     private static final Logger LOG = Logger.getInstance(CodexMcpServerHandler.class);
+    private static final String CODEX_MCP_STATUS_CALLBACK = "window.updateCodexMcpServerStatus";
     static final String CODEX_MCP_TOOLS_CALLBACK = "window.updateCodexMcpServerTools";
 
     private static final String[] SUPPORTED_TYPES = {
@@ -96,7 +99,7 @@ public class CodexMcpServerHandler extends BaseMessageHandler {
                 LOG.info("[CodexMcpServerHandler] Loaded " + servers.size() + " Codex MCP servers");
 
                 ApplicationManager.getApplication().invokeLater(() -> {
-                    callJavaScript("window.updateCodexMcpServers", escapeJs(serversJson));
+                    callJavaScript("window.updateCodexMcpServers", escapeJs(serversJson), codexMcpServerManager.sourceToken());
                 });
             } catch (Exception e) {
                 LOG.error("[CodexMcpServerHandler] Failed to get Codex MCP servers: " + e.getMessage(), e);
@@ -110,28 +113,48 @@ public class CodexMcpServerHandler extends BaseMessageHandler {
         });
     }
 
-    /**
-     * Get Codex MCP server connection status.
-     * Validates server configuration and checks availability.
-     * Runs in a background thread because status checks involve network I/O and process spawning
-     * that can block for seconds per server (HTTP timeouts, `which` command execution).
-     */
-    private void handleGetMcpServerStatus() {
-        CompletableFuture.runAsync(() -> {
+    // A transition releases the old client while its session is still installed.
+    // Capture the generation before scheduling work so even those early replies expire.
+    private final class CatalogRead {
+        private final long generation = context.getSessionTransitionGeneration();
+        private final ClaudeSession session = context.getSession();
+        private final HandlerContext.JsSender sender = context.captureJavaScriptExecutor();
+
+        private boolean isCurrent() {
+            return !context.isDisposed() && generation == context.getSessionTransitionGeneration()
+                    && session == context.getSession();
+        }
+
+        private void reply(String callback, String json) {
+            if (isCurrent()) {
+                sender.send(JsUtils.buildJsCall(callback, JsUtils.escapeJs(json)));
+            }
+        }
+    }
+
+    /** Read the effective MCP catalog without blocking the webview thread. */
+    CompletableFuture<Void> handleGetMcpServerStatus() {
+        CatalogRead read = new CatalogRead();
+        return CompletableFuture.runAsync(() -> {
             try {
                 if (!isCodexConfigManagementAllowed()) {
-                    ApplicationManager.getApplication().invokeLater(() -> {
-                        callJavaScript("window.updateCodexMcpServerStatus", escapeJs("[]"));
-                    });
+                    read.reply(CODEX_MCP_STATUS_CALLBACK, "[]");
                     return;
                 }
 
-                var session = this.context.getSession();
+                String cwd = context.resolveEffectiveWorkingDirectory();
+                if (!read.isCurrent()) {
+                    return;
+                }
+                var session = read.session;
                 // The bridge already bounds each page at 35s; bound the whole
                 // paginated read so the status request can never hang forever.
                 JsonObject nativeStatus = this.context.getCodexSDKBridge().readCodexMcpStatus(
-                        session == null ? null : session.getChannelId(), this.context.resolveEffectiveWorkingDirectory(),
+                        session == null ? null : session.getChannelId(), cwd,
                         session == null ? null : session.getSessionId()).get(120, java.util.concurrent.TimeUnit.SECONDS);
+                if (!read.isCurrent()) {
+                    return;
+                }
                 List<JsonObject> statusList = projectNativeStatus(nativeStatus);
                 Gson gson = new Gson();
                 String statusJson = gson.toJson(statusList);
@@ -145,14 +168,13 @@ public class CodexMcpServerHandler extends BaseMessageHandler {
                     }
                 }
 
-                ApplicationManager.getApplication().invokeLater(() -> {
-                    callJavaScript("window.updateCodexMcpServerStatus", escapeJs(statusJson));
-                });
+                read.reply(CODEX_MCP_STATUS_CALLBACK, statusJson);
             } catch (Exception e) {
+                if (!read.isCurrent()) {
+                    return;
+                }
                 LOG.error("[CodexMcpServerHandler] Failed to get Codex MCP server status: " + e.getMessage(), e);
-                ApplicationManager.getApplication().invokeLater(() -> {
-                    callJavaScript("window.updateCodexMcpServerStatus", escapeJs("[]"));
-                });
+                read.reply(CODEX_MCP_STATUS_CALLBACK, "[]");
             }
         }, AppExecutorUtil.getAppExecutorService()).exceptionally(ex -> {
             LOG.error("[CodexMcpServerHandler] Unexpected error in handleGetMcpServerStatus: " + ex.getMessage(), ex);
@@ -163,43 +185,46 @@ public class CodexMcpServerHandler extends BaseMessageHandler {
     /**
      * Gets the tool list for the specified Codex MCP server.
      */
-    private void handleGetMcpServerTools(String content) {
+    CompletableFuture<Void> handleGetMcpServerTools(String content) {
+        CatalogRead read = new CatalogRead();
+        Gson gson = new Gson();
         try {
             if (!isCodexConfigManagementAllowed()) {
-                Gson gson = new Gson();
-                sendToolsError("", com.github.claudecodegui.i18n.ClaudeCodeGuiBundle.message("error.codexLocalAccessNotAuthorized"), gson);
-                return;
+                sendToolsError(read, "", com.github.claudecodegui.i18n.ClaudeCodeGuiBundle.message("error.codexLocalAccessNotAuthorized"), gson);
+                return CompletableFuture.completedFuture(null);
             }
 
-            Gson gson = new Gson();
             JsonObject json = gson.fromJson(content, JsonObject.class);
             if (json == null || !json.has("serverId")) {
-                sendToolsError("", "Missing required field: serverId", gson);
-                return;
+                sendToolsError(read, "", "Missing required field: serverId", gson);
+                return CompletableFuture.completedFuture(null);
             }
             String serverId = json.get("serverId").getAsString();
 
-            var session = this.context.getSession();
+            var session = read.session;
             LOG.info("[CodexMcpServerHandler] Getting tools for Codex MCP server: " + serverId);
 
-            CompletableFuture.supplyAsync(() -> this.context.getCodexSDKBridge().getMcpServerTools(serverId,
-                    session == null ? null : session.getChannelId(), this.context.resolveEffectiveWorkingDirectory(),
-                    session == null ? null : session.getSessionId())).thenCompose(request -> request)
-                .thenAccept(result -> {
-                    String resultJson = gson.toJson(result);
-                    ApplicationManager.getApplication().invokeLater(() ->
-                        callJavaScript(CODEX_MCP_TOOLS_CALLBACK, escapeJs(resultJson))
-                    );
+            return CompletableFuture.supplyAsync(context::resolveEffectiveWorkingDirectory)
+                .thenCompose(cwd -> {
+                    if (!read.isCurrent()) {
+                        return CompletableFuture.completedFuture(null);
+                    }
+                    return context.getCodexSDKBridge().getMcpServerTools(serverId,
+                            session == null ? null : session.getChannelId(), cwd, session == null ? null : session.getSessionId())
+                        .thenAccept(result -> read.reply(CODEX_MCP_TOOLS_CALLBACK, gson.toJson(result)));
                 })
                 .exceptionally(e -> {
+                    if (!read.isCurrent()) {
+                        return null;
+                    }
                     LOG.error("[CodexMcpServerHandler] Failed to get MCP server tools: " + e.getMessage(), e);
-                    sendToolsError(serverId, e.getMessage(), gson);
+                    sendToolsError(read, serverId, e.getMessage(), gson);
                     return null;
                 });
         } catch (Exception e) {
             LOG.error("[CodexMcpServerHandler] Failed to get MCP server tools: " + e.getMessage(), e);
-            Gson gson = new Gson();
-            sendToolsError("", e.getMessage(), gson);
+            sendToolsError(read, "", e.getMessage(), gson);
+            return CompletableFuture.completedFuture(null);
         }
     }
 
@@ -233,15 +258,12 @@ public class CodexMcpServerHandler extends BaseMessageHandler {
         return statuses;
     }
 
-    private void sendToolsError(String serverId, String errorMessage, Gson gson) {
+    private void sendToolsError(CatalogRead read, String serverId, String errorMessage, Gson gson) {
         JsonObject errorResult = new JsonObject();
         errorResult.addProperty("serverId", serverId != null ? serverId : "");
         errorResult.addProperty("error", errorMessage != null ? errorMessage : "Unknown error");
         errorResult.add("tools", new com.google.gson.JsonArray());
-        String json = gson.toJson(errorResult);
-        ApplicationManager.getApplication().invokeLater(() ->
-            callJavaScript(CODEX_MCP_TOOLS_CALLBACK, escapeJs(json))
-        );
+        read.reply(CODEX_MCP_TOOLS_CALLBACK, gson.toJson(errorResult));
     }
 
     static JsonObject prepareServerConfig(
@@ -277,19 +299,55 @@ public class CodexMcpServerHandler extends BaseMessageHandler {
         return false;
     }
 
+    private void notifyMutation(String content, boolean ok) {
+        notifyMutation(content, ok, null);
+    }
+
+    private void notifyMutation(String content, boolean ok, String revision) {
+        JsonObject request;
+        try {
+            request = new Gson().fromJson(content, JsonObject.class);
+        } catch (RuntimeException ignored) {
+            return;
+        }
+        if (request == null || !request.has("requestId")) {
+            return;
+        }
+        JsonObject result = new JsonObject();
+        result.add("requestId", request.get("requestId"));
+        result.addProperty("ok", ok);
+        if (revision != null) {
+            result.addProperty("entryRevision", revision);
+        }
+        ApplicationManager.getApplication().invokeLater(() -> {
+            if (!context.isDisposed()) {
+                callJavaScript("window.onMcpMutationResult", escapeJs(result.toString()));
+            }
+        });
+    }
+
     /**
      * Add a new Codex MCP server
      */
     private void handleAddMcpServer(String content) {
         try {
             if (!requireCodexConfigManagement()) {
+                notifyMutation(content, false);
                 return;
             }
             Gson gson = new Gson();
             JsonObject server = gson.fromJson(content, JsonObject.class);
 
+            requireOriginalSource(server);
+            server.addProperty("createOnly", true);
+            boolean deferRefresh = server.has("requestId") && server.has("deferRefresh")
+                    && server.remove("deferRefresh").getAsBoolean();
             codexMcpServerManager.upsertMcpServer(server);
 
+            notifyMutation(content, true);
+            if (deferRefresh) {
+                return;
+            }
             String serverId = server.has("id") ? server.get("id").getAsString() : "unknown";
             LOG.info("[CodexMcpServerHandler] Added Codex MCP server: " + serverId);
 
@@ -297,6 +355,7 @@ public class CodexMcpServerHandler extends BaseMessageHandler {
                 callJavaScript("window.codexMcpServerAdded", escapeJs(content));
             });
         } catch (Exception e) {
+            notifyMutation(content, false);
             LOG.error("[CodexMcpServerHandler] Failed to add Codex MCP server: " + e.getMessage(), e);
             ApplicationManager.getApplication().invokeLater(() -> {
                 String errorMsg = escapeJs("Failed to add Codex MCP server: " + e.getMessage());
@@ -311,20 +370,24 @@ public class CodexMcpServerHandler extends BaseMessageHandler {
     private void handleUpdateMcpServer(String content) {
         try {
             if (!requireCodexConfigManagement()) {
+                notifyMutation(content, false);
                 return;
             }
             Gson gson = new Gson();
             JsonObject server = gson.fromJson(content, JsonObject.class);
 
+            requireOriginalSource(server.getAsJsonObject("originalConfig"));
             String oldServerId = server.has("oldId") && server.get("oldId").isJsonPrimitive()
                     ? server.get("oldId").getAsString()
                     : null;
+            String revision = null;
             if (oldServerId != null && !oldServerId.equals(server.get("id").getAsString())) {
                 codexMcpServerManager.renameMcpServer(oldServerId, server);
             } else {
-                codexMcpServerManager.upsertMcpServer(server);
+                revision = codexMcpServerManager.upsertMcpServer(server);
             }
 
+            notifyMutation(content, true, revision);
             String serverId = server.has("id") ? server.get("id").getAsString() : "unknown";
             LOG.info("[CodexMcpServerHandler] Updated Codex MCP server: " + serverId);
 
@@ -332,6 +395,7 @@ public class CodexMcpServerHandler extends BaseMessageHandler {
                 callJavaScript("window.codexMcpServerUpdated", escapeJs(content));
             });
         } catch (Exception e) {
+            notifyMutation(content, false);
             LOG.error("[CodexMcpServerHandler] Failed to update Codex MCP server: " + e.getMessage(), e);
             ApplicationManager.getApplication().invokeLater(() -> {
                 String errorMsg = escapeJs("Failed to update Codex MCP server: " + e.getMessage());
@@ -346,14 +410,17 @@ public class CodexMcpServerHandler extends BaseMessageHandler {
     private void handleDeleteMcpServer(String content) {
         try {
             if (!requireCodexConfigManagement()) {
+                notifyMutation(content, false);
                 return;
             }
             Gson gson = new Gson();
             JsonObject json = gson.fromJson(content, JsonObject.class);
             String serverId = json.get("id").getAsString();
 
-            boolean success = codexMcpServerManager.deleteMcpServer(serverId);
+            requireOriginalSource(json.getAsJsonObject("originalConfig"));
+            boolean success = codexMcpServerManager.deleteMcpServer(serverId, json.getAsJsonObject("originalConfig"));
 
+            notifyMutation(content, success);
             if (success) {
                 LOG.info("[CodexMcpServerHandler] Deleted Codex MCP server: " + serverId);
                 ApplicationManager.getApplication().invokeLater(() -> {
@@ -367,6 +434,7 @@ public class CodexMcpServerHandler extends BaseMessageHandler {
                 });
             }
         } catch (Exception e) {
+            notifyMutation(content, false);
             LOG.error("[CodexMcpServerHandler] Failed to delete Codex MCP server: " + e.getMessage(), e);
             ApplicationManager.getApplication().invokeLater(() -> {
                 String errorMsg = escapeJs("Failed to delete Codex MCP server: " + e.getMessage());
@@ -386,6 +454,10 @@ public class CodexMcpServerHandler extends BaseMessageHandler {
             Gson gson = new Gson();
             JsonObject server = gson.fromJson(content, JsonObject.class);
 
+            requireOriginalSource(server);
+            JsonObject original = server.deepCopy();
+            original.addProperty("enabled", !server.get("enabled").getAsBoolean());
+            server.add("originalConfig", original);
             codexMcpServerManager.upsertMcpServer(server);
 
             boolean isEnabled = !server.has("enabled") || server.get("enabled").getAsBoolean();
@@ -403,6 +475,12 @@ public class CodexMcpServerHandler extends BaseMessageHandler {
                 String errorMsg = escapeJs("Failed to toggle Codex MCP server: " + e.getMessage());
                 callJavaScript("window.showError", errorMsg);
             });
+        }
+    }
+
+    private static void requireOriginalSource(JsonObject original) throws IOException {
+        if (original == null || !original.has("sourceToken")) {
+            throw new IOException("Reload MCP servers before changing them");
         }
     }
 }

@@ -1,4 +1,6 @@
 import { useCallback, useLayoutEffect, useRef } from 'react';
+import { unsupportedCodexAttachment } from '../utils/codexAttachments';
+import { selectedCodexSkillInputs } from '../providers/dollarCommandProvider';
 import { expandQuoteTokens, restoreQuotes, snapshotQuotes } from '../utils/quoteRegistry';
 import type { Attachment, ChatInputBoxProps, ReasoningEffort, QueueMessageMetadata, FileTagInfo, FileTagSpan } from '../types.js';
 import type { Dispatch, SetStateAction } from 'react';
@@ -10,6 +12,7 @@ import { REVIEW_MESSAGE_MAX_CHARS } from '../../../utils/markdownReviewLimits';
 import { hasNativeSideQuestionCommand } from '../providers/slashCommandProvider';
 import { getSideQuestionBinding } from '../../../utils/sideQuestionStore';
 import { isLocalSideQuestionCommand } from '../../../utils/sideQuestion';
+import { FLUSH_RECOVERY_DRAFT, invalidateRecoveryDraft } from '../../../contexts/draftStorage';
 
 interface CompletionLike {
   close: () => void;
@@ -87,8 +90,7 @@ export function useSubmitHandler({
   addToast,
   t,
 }: UseSubmitHandlerOptions) {
-  // Input clearing is deferred, so a second press inside that window would read
-  // the same still-present text and send it twice; trip this until it fires.
+  // The send is deferred. Block a second press until the first handoff fires.
   const submittingRef = useRef(false);
   // A turn may start between the keypress and the delayed handoff.
   const latestSubmit = useRef(onSubmit);
@@ -190,6 +192,12 @@ export function useSubmitHandler({
       return;
     }
 
+    const unsupported = currentProvider === 'codex' && unsupportedCodexAttachment(attachments);
+    if (unsupported) {
+      addToast?.(t('chat.codexImageRequired', { file: unsupported.fileName }), 'warning');
+      return;
+    }
+
     // Close completions
     fileCompletion.close();
     commandCompletion.close();
@@ -200,16 +208,22 @@ export function useSubmitHandler({
     // Review history outlives the in-memory quote registry.
     if (!isClaudeSideQuestion && (!reviews || input.trim())) recordInputHistory(reviews ? expandQuoteTokens(rawInput) : rawInput);
 
-    const references = Object.fromEntries((extractFileTags?.() ?? []).map(tag => [tag.displayPath, tag.absolutePath]));
+    const tags = extractFileTags?.() ?? [];
+    const references = Object.fromEntries(tags.map(tag => [tag.displayPath, tag.absolutePath]));
     const resolved = currentProvider === 'claude' && taggedInput !== rawInput;
     const quotes = snapshotQuotes(rawInput);
     const prefix = reviews && input.trim() ? reviews + '\n\n' : '';
-    const keepDraft = resolved || (currentProvider === 'claude' && reviews.startsWith(REVIEW_OPEN) && !!quotes);
+    const preserveSpans = currentProvider === 'claude' || currentProvider === 'codex';
+    const keepDraft = resolved || (preserveSpans && reviews.startsWith(REVIEW_OPEN) && !!quotes);
     const metadata: QueueMessageMetadata = {
       quotes: reviews && !keepDraft ? undefined : quotes,
       fileReferences: resolved ? {} : references,
+      ...(currentProvider === 'codex' ? {
+        skills: selectedCodexSkillInputs(content),
+        fileTags: (spans.length ? spans : tags).map(({ displayPath, absolutePath }) => ({ displayPath, absolutePath })),
+      } : {}),
       ...(keepDraft ? { draftContent: prefix + rawInput } : {}),
-      ...(currentProvider === 'claude' && spans.length ? {
+      ...(preserveSpans && spans.length ? {
         draftFileSpans: spans.map(span => ({ ...span, offset: span.offset + prefix.length })),
       } : {}),
     };
@@ -230,9 +244,15 @@ export function useSubmitHandler({
     // pass first, or a session switch would swallow the typed input and draft.
     if (submittingRef.current) return;
     submittingRef.current = true;
+    invalidateRecoveryDraft();
     const transcript = getTranscriptIdentity();
     if (!reviews) clearSubmittedDraft();
+
+    // The delayed send can outlive this editor. Protect it even if the user switches views.
+    const guardRecovery = (event: Event) => event.preventDefault();
+    window.addEventListener(FLUSH_RECOVERY_DRAFT, guardRecovery);
     setTimeout(() => {
+      window.removeEventListener(FLUSH_RECOVERY_DRAFT, guardRecovery);
       submittingRef.current = false;
       // A matching clear retires this send along with the old queue; only its text
       // returns to the input. If cleanup is still pending, keep it with the old queue.
@@ -250,8 +270,12 @@ export function useSubmitHandler({
         if (!reviews) submit(content, attachmentsToSend, metadata, 'outgoing');
         return;
       }
-      if (metadata.draftContent || metadata.quotes || Object.keys(metadata.fileReferences ?? {}).length) submit(content, attachmentsToSend, metadata);
-      else submit(content, attachmentsToSend);
+      if (metadata.draftContent || metadata.quotes || metadata.fileTags?.length
+          || (currentProvider === 'codex' && content.includes('$')) || Object.keys(metadata.fileReferences ?? {}).length) {
+        submit(content, attachmentsToSend, metadata);
+      } else {
+        submit(content, attachmentsToSend);
+      }
       reviewSubmission?.onSubmitted();
       if (reviews) clearSubmittedDraft();
     }, 10);

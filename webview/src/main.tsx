@@ -4,7 +4,7 @@ import ErrorBoundary from './components/ErrorBoundary';
 import { MessagesProvider } from './contexts/MessagesContext';
 import { SessionProvider } from './contexts/SessionContext';
 import { chatMounted, UIStateProvider } from './contexts/UIStateContext';
-import { pruneClosedDrafts } from './contexts/draftStorage';
+import { completeDraftRestore, pruneClosedDrafts } from './contexts/draftStorage';
 import { DialogProvider } from './contexts/DialogContext';
 import { TaskEventProvider } from './contexts/SubagentContext';
 import './codicon.css';
@@ -788,7 +788,7 @@ waitForBridge(() => {
     if (frontendReadySent) return;
     frontendReadySent = true;
     debugLog('[Main] Sending frontend_ready signal');
-    sendBridgeEvent('frontend_ready');
+    if (sendBridgeEvent('frontend_ready')) completeDraftRestore();
   };
   void chatMounted.then(sendFrontendReady);
   window.setTimeout(sendFrontendReady, FRONTEND_READY_FALLBACK_MS);

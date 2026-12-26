@@ -42,8 +42,8 @@
 
 /* Rewind Dialog Styles */
 .rewind-dialog {
-    min-width: 420px;
-    max-width: 520px;
+    min-width: min(420px, 100%);
+    max-width: min(520px, 100%);
 }
 
 .rewind-dialog .confirm-dialog-title {
@@ -73,6 +73,7 @@
 
 .rewind-target-message {
     display: flex;
+    flex-wrap: wrap;
     align-items: flex-start;
     gap: 8px;
     font-size: 13px;
@@ -167,8 +168,8 @@
 
 /* Rewind Select Dialog Styles */
 .rewind-select-dialog {
-    min-width: 400px;
-    max-width: 520px;
+    min-width: min(400px, 100%);
+    max-width: min(520px, 100%);
 }
 
 .rewind-select-body {
@@ -235,6 +236,8 @@
 
 .rewind-select-item-meta {
     display: flex;
+    flex-wrap: wrap;
+    gap: 4px 12px;
     align-items: center;
     padding-left: 0;
 }

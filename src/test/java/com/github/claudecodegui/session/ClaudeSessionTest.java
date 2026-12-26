@@ -4,6 +4,7 @@ import com.github.claudecodegui.provider.codex.CodexSDKBridge;
 import com.github.claudecodegui.provider.common.MessageCallback;
 import com.github.claudecodegui.provider.common.SDKResult;
 import com.github.claudecodegui.permission.PermissionManager;
+import com.google.gson.JsonObject;
 import org.junit.After;
 import org.junit.Test;
 
@@ -15,6 +16,7 @@ import java.util.concurrent.TimeUnit;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
@@ -491,6 +493,144 @@ public class ClaudeSessionTest {
                 .awaitBoundedEditorContext(java.util.concurrent.CompletableFuture.completedFuture(payload), 1000L)
                 .get(5, TimeUnit.SECONDS);
         assertEquals("/workspace/Main.java", resolved.get("active").getAsString());
+    }
+
+    /** A steer carrying file tags injects the referenced file into the message,
+     *  so the daemon sees the same context a normal send would deliver. */
+    @Test
+    public void steerInjectsFileTagContextIntoMessage() throws Exception {
+        SteerRecordingCodexBridge bridge = new SteerRecordingCodexBridge();
+        ClaudeSession session = new ClaudeSession(null, null, bridge, null);
+        sessions.add(session);
+        session.getState().setProvider("codex");
+        session.getState().setSessionId("session-steer");
+        session.getState().setRuntimeSessionEpoch("epoch-steer");
+
+        session.steer("steer-1", "Use this file", null, List.of("C:/repo/Notes.md"),
+                "session-steer", "epoch-steer", "session-steer", "turn-steer")
+                .get(5, TimeUnit.SECONDS);
+
+        assertEquals("steer-1", bridge.lastSteerId);
+        assertTrue("the steered text keeps the user sentence",
+                bridge.lastText.contains("Use this file"));
+        assertTrue("the referenced file is part of the steered message",
+                bridge.lastText.contains("Notes.md"));
+    }
+
+    /**
+     * A steer carrying both file tags and selected skills reaches the bridge with
+     * the file context injected into the text and the skills on the steer (review
+     * item 7).
+     */
+    @Test
+    public void steerCarriesFileTagContextAndSelectedSkills() throws Exception {
+        SteerRecordingCodexBridge bridge = new SteerRecordingCodexBridge();
+        ClaudeSession session = new ClaudeSession(null, null, bridge, null);
+        sessions.add(session);
+        session.getState().setProvider("codex");
+        session.getState().setSessionId("session-steer");
+        session.getState().setRuntimeSessionEpoch("epoch-steer");
+
+        com.google.gson.JsonArray skills = new com.google.gson.JsonArray();
+        com.google.gson.JsonObject skill = new com.google.gson.JsonObject();
+        skill.addProperty("name", "review");
+        skill.addProperty("path", "/repo/SKILL.md");
+        skills.add(skill);
+        session.steer("steer-skills", "Use this file", null, List.of("C:/repo/Notes.md"),
+                "session-steer", "epoch-steer", "session-steer", "turn-steer", skills)
+                .get(5, TimeUnit.SECONDS);
+
+        assertTrue("the steered text keeps the user sentence", bridge.lastText.contains("Use this file"));
+        assertTrue("the referenced file is part of the steered message",
+                bridge.lastText.contains("Notes.md"));
+        assertNotNull("the selected skills reach the bridge", bridge.lastSkills);
+        assertEquals("review", bridge.lastSkills.getAsJsonArray().get(0)
+                .getAsJsonObject().get("name").getAsString());
+    }
+
+    /** The probe answer forwarded to the webview carries the active turn identity. */
+    @Test
+    public void steerCapabilitiesPublishTurnIdentity() throws Exception {
+        CapabilitiesCodexBridge bridge = new CapabilitiesCodexBridge();
+        ClaudeSession session = new ClaudeSession(null, null, bridge, null);
+        sessions.add(session);
+        session.getState().setProvider("codex");
+        session.getState().setSessionId("session-caps");
+        List<JsonObject> published = new ArrayList<>();
+        session.setCallback(new CapabilitiesRecordingCallback(published));
+
+        session.requestSteerCapabilities().get(5, TimeUnit.SECONDS);
+
+        assertEquals(1, published.size());
+        JsonObject caps = published.get(0);
+        assertTrue(caps.get("steer").getAsBoolean());
+        assertEquals("thread-live", caps.get("threadId").getAsString());
+        assertEquals("turn-live", caps.get("turnId").getAsString());
+        assertEquals("session-caps", caps.get("sessionId").getAsString());
+    }
+
+    private static final class SteerRecordingCodexBridge extends CodexSDKBridge {
+        String lastSteerId;
+        String lastText;
+        String lastSessionId;
+        String lastEpoch;
+        String lastThreadId;
+        String lastTurnId;
+        com.google.gson.JsonArray lastSkills;
+
+        @Override
+        public java.util.concurrent.CompletableFuture<JsonObject> steerLive(
+                String steerId,
+                String text,
+                List<ClaudeSession.Attachment> attachments,
+                String sessionEpoch,
+                String sessionId,
+                String threadId,
+                String turnId,
+                com.google.gson.JsonArray skills
+        ) {
+            lastSteerId = steerId;
+            lastText = text;
+            lastSessionId = sessionId;
+            lastEpoch = sessionEpoch;
+            lastThreadId = threadId;
+            lastTurnId = turnId;
+            lastSkills = skills;
+            JsonObject result = new JsonObject();
+            result.addProperty("accepted", true);
+            return java.util.concurrent.CompletableFuture.completedFuture(result);
+        }
+    }
+
+    private static final class CapabilitiesCodexBridge extends CodexSDKBridge {
+        @Override
+        public java.util.concurrent.CompletableFuture<JsonObject> getCapabilities(String sessionId) {
+            JsonObject caps = new JsonObject();
+            caps.addProperty("steer", true);
+            caps.addProperty("threadId", "thread-live");
+            caps.addProperty("turnId", "turn-live");
+            return java.util.concurrent.CompletableFuture.completedFuture(caps);
+        }
+    }
+
+    /** Records the steer capabilities a session publishes. */
+    private static final class CapabilitiesRecordingCallback implements ClaudeSession.SessionCallback {
+        private final List<JsonObject> capabilities;
+
+        CapabilitiesRecordingCallback(List<JsonObject> capabilities) {
+            this.capabilities = capabilities;
+        }
+
+        @Override public void onMessageUpdate(List<ClaudeSession.Message> messages) { }
+        @Override public void onStateChange(boolean busy, boolean loading, String error) { }
+        @Override public void onSessionIdReceived(String sessionId) { }
+        @Override public void onPermissionRequested(
+                com.github.claudecodegui.permission.PermissionRequest request) { }
+        @Override public void onThinkingStatusChanged(boolean isThinking) { }
+        @Override public void onSlashCommandsReceived(List<String> slashCommands) { }
+        @Override public void onNodeLog(String log) { }
+        @Override public void onSummaryReceived(String summary) { }
+        @Override public void onSteerCapabilities(JsonObject caps) { capabilities.add(caps); }
     }
 
     private static class RecordingCallback implements ClaudeSession.SessionCallback {

@@ -5,6 +5,7 @@ import type { QueuedMessage } from '../../hooks/useMessageQueue';
 import { createEdgeInsertResolver, useDragSort } from '../settings/hooks/useDragSort';
 import ConfirmDialog from '../ConfirmDialog';
 import { useDragAutoScroll } from './hooks/useDragAutoScroll.js';
+import { isSteerBlockedCommand } from '../../hooks/windowCallbacks/registerCallbacks/steerCallbacks';
 
 export interface MessageQueueProps {
   /** Queue items */
@@ -39,6 +40,65 @@ export interface MessageQueueProps {
 /** Only a `queued` (or unset) row can be edited, steered or dragged. */
 const isQueuedRow = (item: QueuedMessage): boolean =>
   item.status === undefined || item.status === 'queued';
+
+/**
+ * Whether this row was restored from a cold-restart backup rather than steered
+ * by the live page: saved steer rows always carry the recovery `dispatching`
+ * marker, a live steer never does. Only such an orphan row has no attempt left
+ * behind, so removing or retrying it cannot race a late receipt.
+ */
+const isOrphanSteeringRow = (item: QueuedMessage): boolean =>
+  item.status === 'steering' && item.dispatching === true;
+
+/**
+ * Rows the explicit-retry (requeue) action may settle back into `queued`:
+ * the two unconfirmed outcomes always, and a `steering` row only after a cold
+ * restart (the live page has no attempt to strand). One click is enough.
+ */
+const canRetryRow = (item: QueuedMessage): boolean =>
+  item.status === 'steered-failed'
+  || item.status === 'steered-unconfirmed'
+  || isOrphanSteeringRow(item);
+
+/**
+ * The visible state of a steered row.
+ *
+ * Every steered row carries its own state, so a row steered second never
+ * inherits or loses the state of the row steered first: the label is derived
+ * from that row alone.
+ */
+function steerStateLabel(item: QueuedMessage, t: TFunction): string | null {
+  if (item.status === 'steering') {
+    return t('chat.queue.steering', { defaultValue: 'Inserting into this turn…' });
+  }
+  if (item.status === 'steered') {
+    return t('chat.queue.steered', { defaultValue: 'Inserted into this turn' });
+  }
+  if (item.status === 'steered-unconfirmed') {
+    // The CLI never confirmed this one, so the row must not claim it was
+    // inserted — it was sent, and the outcome is still unknown.
+    return t('chat.queue.steeredUnconfirmed', { defaultValue: 'Sent, not confirmed' });
+  }
+  if (item.status === 'steered-failed') {
+    return t('chat.queue.steeredFailed', { defaultValue: 'Not delivered' });
+  }
+  // A refused steer went back to the queue but keeps its reason, so the row
+  // still says why the insertion never happened.
+  if (item.steerReason && item.status === undefined) {
+    return t('chat.queue.steerRejected', { defaultValue: 'Insertion refused' });
+  }
+  return null;
+}
+
+/** The reason a steer attempt ended, already localized where possible. */
+function steerReasonLabel(item: QueuedMessage, t: TFunction): string | null {
+  if (!item.steerReason) return null;
+  const key = item.status === 'steered-failed'
+    ? `chat.steer.undeliveredReason.${item.steerReason}`
+    : `chat.steer.rejected.${item.steerReason}`;
+  const text = t(key, { defaultValue: '' });
+  return text ? String(text) : null;
+}
 
 /**
  * MessageQueue - Displays queued messages above input box
@@ -155,6 +215,11 @@ export function MessageQueue({
         // (higher index) draws the insert line above the row and 'before' below it.
         const isDragOver = dragOverId === item.id;
         const queuedRow = isQueuedRow(item);
+        // Each row states its own steer outcome; a settled or in-flight row
+        // keeps it visible instead of looking like an untouched message.
+        const skillWaits = canSteer && queuedRow && !!item.skills?.length;
+        const stateLabel = skillWaits ? t('chat.steer.rejected.skill_requires_turn') : steerStateLabel(item, t);
+        const reasonLabel = steerReasonLabel(item, t);
         const itemClassName = [
           'message-queue-item',
           !queuedRow && `message-queue-item-${item.status}`,
@@ -183,6 +248,16 @@ export function MessageQueue({
             <span className="message-queue-content" title={item.content}>
               {item.content || item.attachments?.map(attachment => attachment.fileName).join(', ')}
             </span>
+            {stateLabel && (
+              <span
+                className={`message-queue-state message-queue-state-${skillWaits ? 'queued' : item.status ?? 'rejected'}`}
+                data-queue-state={skillWaits ? 'queued' : item.status ?? 'rejected'}
+                title={reasonLabel ?? stateLabel}
+              >
+                {stateLabel}
+                {reasonLabel ? ` · ${reasonLabel}` : ''}
+              </span>
+            )}
             {onSendNow && queuedRow && !item.dispatching && (
               <button
                 type="button"
@@ -205,7 +280,7 @@ export function MessageQueue({
                 <span className="codicon codicon-edit" aria-hidden="true" />
               </button>
             )}
-            {canSteer && onSteer && queuedRow && !item.dispatching && (
+            {canSteer && !skillWaits && onSteer && queuedRow && !item.dispatching && !isSteerBlockedCommand(item.content) && (
               <button
                 type="button"
                 className="message-queue-steer"
@@ -218,7 +293,7 @@ export function MessageQueue({
                 <span className="codicon codicon-run-above" aria-hidden="true" />
               </button>
             )}
-            {item.status === 'steered-failed' && onRequeue && (
+            {onRequeue && canRetryRow(item) && (
               <button
                 type="button"
                 className="message-queue-requeue"
@@ -231,9 +306,11 @@ export function MessageQueue({
                 <span className="codicon codicon-history" aria-hidden="true" />
               </button>
             )}
-            {/* A steering row is mid-injection: deleting it would let a late
-                rejected receipt re-insert it at the head and auto-send it. */}
-            {item.status !== 'steering' && (
+            {/* A live steering row is mid-injection: deleting it would let a late
+                rejected receipt re-insert it at the head and auto-send it. An
+                orphan row restored from a cold-restart backup has no attempt
+                left, so the user may still discard it (opinion 5). */}
+            {(item.status !== 'steering' || isOrphanSteeringRow(item)) && (
               <button
                 type="button"
                 className="message-queue-remove"

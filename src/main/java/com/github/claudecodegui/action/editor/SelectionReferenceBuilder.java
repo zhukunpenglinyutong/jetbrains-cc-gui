@@ -20,26 +20,32 @@ public class SelectionReferenceBuilder {
         }
 
         SelectionModel selectionModel = editor.getSelectionModel();
-        String selectedText = selectionModel.getSelectedText();
-        if (isBlank(selectedText)) {
+        if (!selectionModel.hasSelection()) {
             return Result.failure("send.selectCodeFirst");
         }
 
         Document document = editor.getDocument();
         int startOffset = selectionModel.getSelectionStart();
         int endOffset = selectionModel.getSelectionEnd();
+        if (!EditorSelectionSnapshot.hasCode(document, startOffset, endOffset)) {
+            return Result.failure("send.selectCodeFirst");
+        }
         int startLine = document.getLineNumber(startOffset) + 1;
         int endLine = document.getLineNumber(endOffset) + 1;
         if (endLine > startLine && editor.offsetToLogicalPosition(endOffset).column == 0) {
             endLine--;
         }
-        return buildFromRawSelection(selectedText, file.getPath(), startLine, endLine);
+        return reference(file.getPath(), startLine, endLine);
     }
 
     @NotNull Result buildFromRawSelection(@Nullable String selectedText, @Nullable String absolutePath, int startLine, int endLine) {
         if (isBlank(selectedText)) {
             return Result.failure("send.selectCodeFirst");
         }
+        return reference(absolutePath, startLine, endLine);
+    }
+
+    private static @NotNull Result reference(@Nullable String absolutePath, int startLine, int endLine) {
         if (isBlank(absolutePath)) {
             return Result.failure("send.cannotGetFilePath");
         }
@@ -50,7 +56,7 @@ public class SelectionReferenceBuilder {
     }
 
     private static boolean isBlank(@Nullable String value) {
-        return value == null || value.trim().isEmpty();
+        return value == null || value.isBlank();
     }
 
     public static final class Result {

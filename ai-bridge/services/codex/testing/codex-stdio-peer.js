@@ -427,6 +427,45 @@ export const SCENARIOS = {
   },
 
   /**
+   * A turn that stays running so a queued message can be steered into it.
+   *
+   * The test controls whether Codex acknowledges, inserts or holds the write.
+   */
+  'steer-turn': {
+    async onTurnStart(_params, ctx) {
+      ctx.steerTurnId = TURN_ID;
+      ctx.reply(ctx.currentId, { turn: { id: TURN_ID, status: 'inProgress' } });
+      ctx.notify({ method: 'turn/started', params: { threadId: THREAD_ID,
+        turn: { id: TURN_ID, status: 'inProgress' } } });
+      ctx.notify({ method: 'item/completed', params: { threadId: THREAD_ID, turnId: TURN_ID,
+        item: { id: 'answer', type: 'agentMessage', text: 'Working on it' } } });
+    },
+    async onTurnSteer(params, ctx) {
+      if (params.expectedTurnId !== ctx.steerTurnId) {
+        ctx.replyError(ctx.currentId, { code: -32602, message: 'Expected the active turn' });
+        return;
+      }
+      const text = params.input?.[0]?.text ?? '';
+      if (text === 'HOLD_REPLY') return;
+      ctx.reply(ctx.currentId, { turnId: ctx.steerTurnId });
+      if (text === 'ACK_ONLY') return;
+      ctx.notify({ method: 'item/completed', params: { threadId: THREAD_ID, turnId: ctx.steerTurnId,
+        item: { id: 'steer-user', type: 'userMessage', clientId: params.clientUserMessageId, content: params.input } } });
+      // The steered message is delivered back as an agent item, so the test can
+      // prove the native turn really read it.
+      const skills = params.input.filter(item => item.type === 'skill').map(item => item.path);
+      ctx.notify({ method: 'item/completed', params: { threadId: THREAD_ID, turnId: ctx.steerTurnId,
+        item: { id: 'steer-answer', type: 'agentMessage', text: ['Steered: ' + text, ...skills].join('\n') } } });
+      ctx.steerText = text;
+      ctx.notify(turnCompleted(ctx.steerTurnId,
+        text.includes('FAIL_TURN') ? 'failed' : 'completed'));
+    },
+    async onTurnInterrupt(_params, ctx) {
+      ctx.notify(turnCompleted(ctx.steerTurnId ?? TURN_ID, 'interrupted'));
+    },
+  },
+
+  /**
    * A command-approval reverse request (numeric id) during the turn; the turn
    * terminal follows the client's decision reply.
    */

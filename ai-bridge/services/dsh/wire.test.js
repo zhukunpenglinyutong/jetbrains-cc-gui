@@ -27,7 +27,7 @@ test('dialect descriptors carry the paths each DSH line serves', () => {
   assert.equal(respondPathFor(LEGACY_DIALECT), '/api/respond');
   assert.equal(respondPathFor(MODERN_DIALECT), '/api/$events/result');
   assert.equal(probeMethodFor(LEGACY_DIALECT), 'host.describe');
-  assert.equal(probeMethodFor(MODERN_DIALECT), 'session.list');
+  assert.equal(probeMethodFor(MODERN_DIALECT), 'llm.models');
   assert.equal(requiresBrowserSession(LEGACY_DIALECT), false);
   assert.equal(requiresBrowserSession(MODERN_DIALECT), true);
 });

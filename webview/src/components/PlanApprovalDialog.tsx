@@ -18,6 +18,8 @@ export interface AllowedPrompt {
 export interface PlanApprovalRequest {
   requestId: string;
   toolName: string;
+  /** Claude's transcript call ID survives regrouping of assistant messages. */
+  toolUseId?: string;
   plan?: string;
   allowedPrompts?: AllowedPrompt[];
   timestamp?: string;

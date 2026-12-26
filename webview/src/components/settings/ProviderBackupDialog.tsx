@@ -1,3 +1,4 @@
+import { PreviewTrigger } from './preview/SettingRow';
 import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import type { TFunction } from 'i18next';
 import { createPortal } from 'react-dom';
@@ -218,11 +219,13 @@ export default function ProviderBackupDialog({ engine, mode, onClose, addToast }
             {t(KEY + 'confirmPassword')}
             <input type="password" autoComplete="off" maxLength={1024} value={confirmation} disabled={busy}
               onChange={event => setConfirmation(event.target.value)} />
-          </label> : <label className={styles.warning}>
+          </label> : <>
+          <PreviewTrigger id="plaintext" />
+          <label className={styles.warning}>
             <input type="checkbox" checked={allowPlaintext} disabled={busy}
               onChange={event => setAllowPlaintext(event.target.checked)} />
             {t(KEY + 'plaintextWarning')}
-          </label>}
+          </label></>}
           <p>{t(KEY + 'passwordHint')}</p>
         </>}
         {error && <p role="alert" className={styles.error}>

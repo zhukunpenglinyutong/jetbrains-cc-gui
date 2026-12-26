@@ -1,4 +1,527 @@
 {
+  "preview": {
+    "skill": {
+      "name": "Enable a skill",
+      "off": "This copy of $review is unavailable in the Codex picker.",
+      "on": "Type $rev to find and select the review skill.",
+      "note": "Codex stores disabled paths in config.toml. Claude moves disabled skills to a managed folder. Re-enable a skill to use it again."
+    },
+    "hook": {
+      "name": "Enable a hook",
+      "off": "The matching event skips this hook.",
+      "on": "The example checks the command before the tool runs.",
+      "note": "Real hooks can run commands. Check the source and trust policy. Changes to a shared Claude configuration can affect teammates.",
+      "warning": "Command execution",
+      "check": "Check command against project rules"
+    },
+    "stream": {
+      "name": "Show replies as they arrive",
+      "off": "The whole reply appears when generation finishes.",
+      "on": "Read the reply as it is generated.",
+      "note": "Frequent updates can use more resources.",
+      "keywords": "Streaming"
+    },
+    "files": {
+      "name": "Attach editor context",
+      "off": "No editor context is attached automatically.",
+      "on": "The AI receives file paths and may receive selected code and other open file paths.",
+      "note": "Check selections and paths for sensitive data. Manual references still work when this is off.",
+      "keywords": "Auto open file selection",
+      "hint": "May send paths and selected code",
+      "warning": "Privacy"
+    },
+    "usage": {
+      "name": "Show cost and cache hits",
+      "off": "Time, input and output tokens are still shown.",
+      "on": "Cache hits and estimated cost appear under the reply.",
+      "note": "Only shown when the provider supplies the data. Display preferences do not change usage.",
+      "keywords": "Detailed output tokens"
+    },
+    "title": {
+      "name": "Name sessions with AI",
+      "off": "The history list shows your first message.",
+      "on": "AI turns the first message into a short title.",
+      "note": "Claude Code sends the first message to the configured Haiku model. CLI-only sign-in skips this step.",
+      "keywords": "Auto-generate AI session titles Haiku",
+      "hint": "An extra model call after the first reply may cost money.",
+      "warning": "Extra call"
+    },
+    "confirm": {
+      "name": "Confirm new sessions",
+      "off": "Start with an empty conversation immediately.",
+      "on": "Cancel to continue the current conversation.",
+      "note": "Only asks if the session already has messages.",
+      "keywords": "New session confirmation"
+    },
+    "restore": {
+      "name": "Restore chats on startup",
+      "off": "Load previous messages manually.",
+      "on": "Previous messages appear when you reopen the chat.",
+      "note": "Turn this off if long sessions load slowly. Saved messages are kept.",
+      "keywords": "Load history"
+    },
+    "repo": {
+      "name": "Find chats across folders",
+      "off": "Only sessions in this directory appear.",
+      "on": "Different folders with the same Git remote can share sessions.",
+      "note": "For Codex and Claude Code, host, owner and repository must match. Falls back to the working directory.",
+      "keywords": "Match sessions by Git remote repository",
+      "hint": "Only for the same Git remote"
+    },
+    "suggest": {
+      "name": "Complete from input history",
+      "off": "Only the text you type appears.",
+      "on": "Press Tab to accept the grey suggestion.",
+      "note": "Accepting a suggestion fills the input. You still send it yourself.",
+      "keywords": "Tab autocomplete"
+    },
+    "status": {
+      "name": "Show model in status bar",
+      "off": "The IDE status bar hides the model.",
+      "on": "The IDE status bar shows the model and mode.",
+      "note": "Hiding the widget does not change either setting.",
+      "keywords": "IDE status"
+    },
+    "wall": {
+      "name": "Use IDE wallpaper",
+      "off": "Chat uses the selected background color.",
+      "on": "Chat shows the IDE background image.",
+      "note": "The chat color is used if no IDE image is set.",
+      "keywords": "Use IDEA background image"
+    },
+    "ask": {
+      "name": "Notify on questions",
+      "off": "The question stays in chat.",
+      "on": "A desktop notification invites you back to answer.",
+      "note": "Desktop notifications also need system permission.",
+      "keywords": "AskUserQuestion",
+      "event": "Claude asks"
+    },
+    "askSound": {
+      "name": "Play sound for questions",
+      "off": "Questions are silent.",
+      "on": "The selected sound plays when Claude asks.",
+      "note": "Questions and completion share a sound. Only Listen plays audio here.",
+      "keywords": "AskUserQuestion audio"
+    },
+    "done": {
+      "name": "Notify on completion",
+      "off": "The result stays in chat.",
+      "on": "A desktop notification appears when the task finishes.",
+      "note": "Question notifications are controlled separately.",
+      "keywords": "Task notifications",
+      "event": "Task ends"
+    },
+    "doneSound": {
+      "name": "Play sound on completion",
+      "off": "Completion is silent.",
+      "on": "The selected sound plays when a task ends.",
+      "note": "Questions and completion share a sound. Only Listen plays audio here.",
+      "keywords": "Task sound"
+    },
+    "focus": {
+      "name": "Notify only outside IDE",
+      "off": "Notifications appear even while using the IDE.",
+      "on": "Notifications appear only when the IDE loses focus.",
+      "note": "Only applies to enabled notifications. This example assumes completion notifications are on.",
+      "keywords": "Unfocused",
+      "event": "Outside IDE only"
+    },
+    "quiet": {
+      "name": "Play sound only outside IDE",
+      "off": "Sounds play even in the IDE.",
+      "on": "Sounds play only when the IDE loses focus.",
+      "note": "Only applies to enabled sounds. This example assumes completion sounds are on.",
+      "keywords": "Unfocused"
+    },
+    "diff": {
+      "name": "Expand code diffs",
+      "off": "Expand the file to see changed lines.",
+      "on": "Removed and added lines appear below the file name.",
+      "note": "Batch file lists have their own setting.",
+      "keywords": "Inline differences"
+    },
+    "expand": {
+      "name": "Expand all tool groups",
+      "off": "Only the latest group expands automatically.",
+      "on": "All groups expand, including in history.",
+      "note": "Manual choices and the two collapse settings override this. Both are off here.",
+      "keywords": "Tool activity",
+      "hint": "Collapse settings below take priority"
+    },
+    "tools": {
+      "name": "Collapse tool summaries",
+      "off": "The latest command group expands.",
+      "on": "Even the latest group shows only a summary.",
+      "note": "Overrides Expand all tool groups for all CLIs. Manually expanded groups stay open.",
+      "keywords": "Bash command search"
+    },
+    "batch": {
+      "name": "Collapse batch edits",
+      "off": "Edits are listed below the summary.",
+      "on": "Only edit count, line totals and status appear.",
+      "note": "Editing one file twice counts twice. This overrides group expansion and leaves inline diffs alone.",
+      "keywords": "Files"
+    },
+    "commit": {
+      "name": "AI commit messages",
+      "off": "Hide the generation button and type a message yourself.",
+      "on": "Generate an editable draft. You still commit manually.",
+      "note": "Real generation sends code changes to the configured model and may cost money. Check for secrets first.",
+      "keywords": "Git commit generation",
+      "hint": "Show the button in the commit window",
+      "warning": "Code and cost"
+    },
+    "review": {
+      "name": "Annotate previews",
+      "off": "No CC GUI action appears for selected text.",
+      "on": "Select text to add a comment.",
+      "note": "Current project only. Requires IDEA 2024.3 or later. Turning off keeps existing comments.",
+      "keywords": "Markdown beta",
+      "hint": "Reopen Markdown previews after enabling"
+    },
+    "draft": {
+      "name": "Add comments to chat draft",
+      "off": "Comments stay in the document preview.",
+      "on": "New or edited comments wait in the chat input for you to send.",
+      "note": "Deleting or resolving a comment removes its automatic draft. Manual references stay.",
+      "keywords": "Markdown beta"
+    },
+    "orphan": {
+      "name": "Clean up lost comments",
+      "off": "Comments remain even if the source cannot be found.",
+      "on": "Both the comment and its automatic draft are removed.",
+      "note": "A matching start or end only marks text as changed. Cleanup does not mark the task complete.",
+      "keywords": "Markdown beta",
+      "hint": "Deletes only when no source fragment matches",
+      "warning": "Deletes comments"
+    },
+    "keep": {
+      "name": "Keep comments on restart",
+      "off": "Comments and unsent snapshots disappear on project close.",
+      "on": "Reopen the project and continue with the same comments.",
+      "note": "Stores in the project workspace. Turning off clears persisted data on the next IDE save and keeps sent messages.",
+      "keywords": "Markdown beta",
+      "hint": "Includes unsent snapshots",
+      "warning": "Local storage"
+    },
+    "context": {
+      "name": "1M context",
+      "off": "Use the default model window.",
+      "on": "The context window can hold about one million tokens.",
+      "note": "Longer inputs may cost more. Enabling this does not fill the window.",
+      "keywords": "Long context",
+      "hint": "Supported models only"
+    },
+    "thinking": {
+      "name": "Thinking mode",
+      "off": "Do not request extra reasoning.",
+      "on": "Ask the model to reason before answering.",
+      "note": "Support depends on the provider and model. Extra reasoning may increase usage and cost.",
+      "keywords": "alwaysThinkingEnabled"
+    },
+    "ultra": {
+      "name": "Delegate subtasks",
+      "off": "Use the regular workflow.",
+      "on": "Claude can delegate parts of a complex task.",
+      "note": "Requires Ultracode support. Keeps your effort setting. Subtasks may increase usage and cost.",
+      "keywords": "Ultracode",
+      "hint": "Claude decides how to split work"
+    },
+    "sandbox": {
+      "name": "Gemini terminal sandbox",
+      "off": "Start without the sandbox flag.",
+      "on": "Start Gemini CLI with --sandbox.",
+      "note": "Actual restrictions depend on the local Gemini CLI environment.",
+      "keywords": "Gemini CLI",
+      "hint": "Applies to the next turn"
+    },
+    "updates": {
+      "name": "CLI update reminders",
+      "off": "Hide proactive update notices in chat.",
+      "on": "Show available updates so you can choose when to install.",
+      "note": "Turning off also cancels queued updates.",
+      "keywords": "Auto checks",
+      "hint": "Checks every 6 hours without installing"
+    },
+    "visible": {
+      "name": "Show CLI in switcher",
+      "off": "Codex is hidden from the menu.",
+      "on": "Codex appears in the switcher.",
+      "note": "Only changes menu visibility. This does not uninstall the CLI.",
+      "keywords": "Hide CLI"
+    },
+    "dsh": {
+      "name": "Start DSH on demand",
+      "off": "Start the local service manually if needed.",
+      "on": "The plugin can start the local service when needed.",
+      "note": "An existing dsh web service is reused.",
+      "keywords": "DeepSeek Harness"
+    },
+    "mcp": {
+      "name": "Enable MCP server",
+      "off": "This server offers no tools.",
+      "on": "Once connected, the assistant can use the server’s tools.",
+      "note": "May start local processes or connect to remote services. Data access depends on configuration.",
+      "keywords": "MCP",
+      "hint": "Connected tools become available",
+      "warning": "Tool access"
+    },
+    "pet": {
+      "name": "Show floating pet",
+      "off": "No floating pet appears.",
+      "on": "The pet appears in the IDE and can show task status.",
+      "note": "Position is saved per IDE window. A cat represents the pet here.",
+      "keywords": "Pet"
+    },
+    "dot": {
+      "name": "Show status dot",
+      "off": "No dot appears next to the pet.",
+      "on": "The dot indicates task status.",
+      "note": "Requires a visible pet. This example shows a completed task.",
+      "keywords": "Pet"
+    },
+    "bubble": {
+      "name": "Show pet bubbles",
+      "off": "The pet stays silent.",
+      "on": "A short bubble appears when a task starts.",
+      "note": "Live Claude Code and Codex tasks use templates, without chat content.",
+      "keywords": "Pet templates"
+    },
+    "background": {
+      "name": "Show background bubbles",
+      "off": "Other tabs do not trigger bubbles.",
+      "on": "Background tasks can also show bubbles here.",
+      "note": "Requires pet bubbles to be enabled.",
+      "keywords": "Pet tabs"
+    },
+    "remove": {
+      "name": "Confirm pet deletion",
+      "off": "Removing a local pet takes effect immediately.",
+      "on": "Cancel to keep the pet.",
+      "note": "Real deletion is permanent. Only the sample icon is affected here.",
+      "keywords": "Delete local pet",
+      "hint": "Cannot be undone",
+      "warning": "Permanent"
+    },
+    "idle": {
+      "name": "Gemini idle timeout",
+      "off": "With 0, silence alone never stops a turn.",
+      "on": "In this example 30 minutes without stdout stops the current turn.",
+      "note": "Set 0–1440 minutes. Healthy tasks can also run silently for a long time."
+    },
+    "fast": {
+      "name": "Codex fast mode",
+      "off": "Use the standard service tier.",
+      "on": "Request fast processing if available for your account and model.",
+      "note": "May use more quota. Actual speed and pricing depend on the provider.",
+      "warning": "Cost"
+    },
+    "enhance": {
+      "name": "Prompt enhancement",
+      "off": "Use the prompt as written.",
+      "on": "Review and edit the suggested prompt.",
+      "note": "Real enhancement sends the prompt to the selected model and may cost money. Check for secrets first.",
+      "warning": "Privacy and cost"
+    },
+    "plaintext": {
+      "name": "Allow plaintext export",
+      "off": "Without a password or confirmation, export is blocked.",
+      "on": "Confirmation allows an unencrypted export if no password is set.",
+      "note": "Anyone with the file can read stored keys. Protect the backup with a password.",
+      "warning": "Key exposure"
+    },
+    "scope": {
+      "name": "Codex access scope",
+      "note": "Full access can modify files outside the workspace and cause data loss. Check the runtime’s effective permissions.",
+      "warning": "File access"
+    },
+    "permission": {
+      "name": "Questions and approvals",
+      "note": "Blocking questions and permission requests share this limit. Expiry cancels the question or skips or cancels approval. Access is never granted automatically. Range {{min}}–{{max}} seconds.",
+      "keywords": "Permission timeout",
+      "hint": "Cancel or skip on timeout"
+    },
+    "history": {
+      "name": "Load chat history",
+      "note": "Applies to automatic and manual loads. Retry after a timeout. Range {{min}}–{{max}} seconds.",
+      "keywords": "History timeout",
+      "hint": "Retry after a timeout"
+    },
+    "shortcut": {
+      "name": "Send shortcut",
+      "note": "Simulated only. No text is sent to AI.",
+      "keywords": "Ctrl Enter ⌘"
+    },
+    "reviewKey": {
+      "name": "Save comment",
+      "note": "Independent of the chat shortcut. This sample will not save a Markdown comment."
+    },
+    "groups": {
+      "skills": "Skills",
+      "hooks": "Hooks",
+      "replies": "Sending and replies",
+      "sessions": "Sessions and history",
+      "alerts": "Notifications and sound",
+      "time": "Timeouts",
+      "tools": "Code and tools",
+      "markdown": "Markdown comments",
+      "appearance": "Appearance",
+      "model": "Model options",
+      "cli": "CLI settings",
+      "mcp": "MCP servers",
+      "other": "Other settings",
+      "pets": "Pet assistant",
+      "permissions": "Permissions",
+      "promptEnhancer": "Prompt enhancement",
+      "providers": "Providers"
+    },
+    "show": "Preview {{name}}",
+    "tip": "Click a name to preview",
+    "search": "Search settings",
+    "clear": "Clear search",
+    "results": "Results · {{count}}",
+    "empty": "No settings found",
+    "when": "When",
+    "notification": "Notification",
+    "audio": "Sound",
+    "close": "Close preview",
+    "ok": "Got it",
+    "safe": "Preview only. Settings stay unchanged.",
+    "off": "Off",
+    "on": "On",
+    "state": "Preview state",
+    "replay": "Replay",
+    "reset": "Reset",
+    "listen": "Listen",
+    "soundError": "Unable to play this sound",
+    "shiftBreak": "Shift + Enter for a new line",
+    "enterBreak": "Enter for a new line",
+    "sample": "Sample input",
+    "sampleText": "Check the sign-in logic",
+    "tryEnter": "Press Enter to send or Shift + Enter for a new line.",
+    "tryMod": "Press Enter for a new line or ⌘ / Ctrl + Enter to send.",
+    "tryReview": "Press Enter to save or Shift + Enter for a new line.",
+    "tryReviewMod": "Press Enter for a new line or ⌘ / Ctrl + Enter to save.",
+    "sent": "Simulated send. Nothing was sent to AI.",
+    "saved": "Simulated save. No comment was changed.",
+    "break": "New line inserted. Your text stays here.",
+    "seconds": "{{count}} s",
+    "timeout": "Simulate timeout",
+    "retry": "Retry",
+    "asking": "Claude is waiting for your answer.",
+    "expired": "Question cancelled. No permission granted.",
+    "loading": "Loading history…",
+    "failed": "History timed out. Try again.",
+    "intro": "Why does sign-in redirect me to the home page?",
+    "shortTitle": "Fix sign-in redirect",
+    "first": "First reply complete",
+    "past": "Session history",
+    "now": "Now",
+    "question": "What changed?",
+    "answer": "Fixed the redirect after sign-in.",
+    "generating": "Generating…",
+    "new": "New session",
+    "newAsk": "Start a new session?",
+    "emptyChat": "How can I help?",
+    "cancel": "Cancel",
+    "create": "Create",
+    "cancelled": "Cancelled. Continue the conversation.",
+    "created": "New session ready for your first message.",
+    "missing": "History not loaded",
+    "reply": "The route guard read stale state.",
+    "remote": "Same remote",
+    "orders": "Refresh orders",
+    "both": "2 folders · 2 sessions",
+    "one": "shop · 1 session",
+    "input": "Type a message…",
+    "prefix": "Please",
+    "suffix": " check my changes",
+    "tokens": "4.2 s · 2,000 in",
+    "cache": " (1,500 cached, 75%)",
+    "output": "380 out",
+    "toAI": "Sent to AI",
+    "explain": "Explain this line",
+    "noFiles": "No editor context attached",
+    "auto": "Auto",
+    "ready": "Is the project ready?",
+    "yes": "Yes, ready to start.",
+    "testAsk": "Update the tests too?",
+    "testDone": "Sign-in fixed. All tests passed.",
+    "asked": "Claude needs your answer",
+    "finished": "Task complete",
+    "noAlerts": "No desktop notification",
+    "play": "Play sound",
+    "silent": "Silent",
+    "popup": "Notify",
+    "inside": "Using IDE",
+    "outside": "In browser",
+    "none": "None",
+    "changed": "Modified file",
+    "records": "Tool activity",
+    "read": "Read file",
+    "run": "Run command",
+    "ran": "Ran 2 commands",
+    "edited": "Edited twice",
+    "changes": "Commit changes",
+    "modified": "Modified",
+    "message": "Sample commit message",
+    "placeholder": "Enter a commit message…",
+    "generated": "Edit the draft here. Nothing was committed.",
+    "deploy": "Deployment",
+    "install": "Install dependencies",
+    "test": ", then run tests.",
+    "add": "Add comment",
+    "comment": "Specify the Node version",
+    "chatDraft": "Chat draft",
+    "reopened": "Project reopened",
+    "lost": "Source paragraph deleted",
+    "snapshot": "1 comment · 1 pending snapshot",
+    "detached": "Source not found",
+    "noComment": "No comments",
+    "available": "Context window",
+    "defaultContext": "Example model defaults to 200K tokens",
+    "thinkQ": "How do I avoid duplicate requests?",
+    "thinkingNow": "Reasoning requested",
+    "thinkA": "Share a cache key across identical requests.",
+    "refactor": "Refactor sign-in",
+    "task1": "Subtask 1 · Split logic",
+    "task2": "Subtask 2 · Add tests",
+    "regular": "Current session · Normal workflow",
+    "version": "Codex update available",
+    "how": "Learn how",
+    "switcher": "Switch CLI",
+    "started": "Local service started",
+    "manual": "Waiting for manual start",
+    "connected": "Connected",
+    "disabled": "Disabled",
+    "usable": "Available",
+    "running": "Task started",
+    "backgroundDone": "Background task finished",
+    "deleteAsk": "Delete local pet?",
+    "deleteExplain": "Ginger will be removed permanently.",
+    "delete": "Delete",
+    "local": "Local pets",
+    "cat": "Ginger",
+    "removed": "Ginger removed",
+    "kept": "Cancelled. Ginger stays.",
+    "deleted": "Confirmed. Sample pet removed.",
+    "stopped": "30 min silent · Stopped",
+    "waiting": "30 min silent · Waiting",
+    "access": "Read only",
+    "workspace": "Workspace",
+    "all": "Full access",
+    "readOnly": "Read workspace files without changing them.",
+    "write": "Write files in the workspace.",
+    "full": "Write outside the workspace too.",
+    "allow": "Writable",
+    "deny": "Restricted",
+    "better": "Review the sign-in redirect. Include reproduction steps and a regression test.",
+    "blocked": "Confirm before exporting",
+    "progress": "Running tests…",
+    "recheck": "Checking version…",
+    "select": "Select preview"
+  },
   "codexHistoryTransfer": {
     "metadata": "Invalid Codex history page metadata",
     "timeout": "Timed out while loading the Codex history page",
@@ -127,6 +650,9 @@
     "optional": "Optional"
   },
   "chat": {
+    "mergeRecoveredDraft": "Add recovered draft to current input",
+    "discardRecoveredDraft": "Discard recovered draft",
+    "codexImageRequired": "Codex cannot send {{file}}. Attach a nonempty image or remove the file.",
     "queueRecovery": {
       "label": "Queue recovery",
       "retrying": "Retrying backup…",
@@ -174,11 +700,15 @@
       "reorderHint": "Drag to reorder, or focus and use arrow keys",
       "mergedIntoDraft": "Queued message added to the current draft",
       "attachmentsNotRestored": "Attachments from the queued message were not restored",
+      "skillEditBlocked": "This skill is unavailable or conflicts with the draft. The message stays queued.",
       "editBlockedAttachments": "Its attachments cannot be restored here, so the message stays in the queue",
       "steerNow": "Insert into the running turn",
       "steerLabel": "Steer message {{position}}",
       "steering": "Inserting into this turn…",
       "steered": "Inserted into this turn",
+      "steeredFailed": "Not delivered",
+      "steeredUnconfirmed": "Sent, not confirmed",
+      "steerRejected": "Insertion refused",
       "requeueNow": "Put back in the queue",
       "requeueConfirm": "This message may already have been executed. Putting it back in the queue can run it a second time. Continue?",
       "steer": "Insert into the running turn",
@@ -190,7 +720,13 @@
       "badgeUnconfirmed": "Sent, not confirmed",
       "badgeSteered": "Inserted into this turn",
       "badgePending": "Inserting into this turn…",
+      "commandBlocked": "This command cannot be inserted into a running turn.",
       "undelivered": "A steered message was not delivered. It stays in the queue so you can send it again.",
+      "undeliveredReason": {
+        "turn_failed": "the turn failed",
+        "cancelled": "the turn was cancelled",
+        "deferred_to_next_turn": "it started a separate turn"
+      },
       "rejected": {
         "no_active_turn": "There is no running turn to insert this message into.",
         "session_mismatch": "The session changed before this message could be inserted.",
@@ -201,7 +737,10 @@
         "attachment_limit": "Too many attachments to insert into a running turn (limit 10).",
         "message_too_large": "This message is too large to insert into a running turn.",
         "unsupported_provider": "This provider cannot insert messages into a running turn.",
-        "duplicate_steer_id": "This message was already steered into the running turn."
+        "duplicate_steer_id": "This message was already steered into the running turn.",
+        "attachment_failed": "The attachments could not be prepared, so this message was not inserted into the running turn.",
+        "skill_requires_turn": "Skill queued for the next turn",
+        "codex_runtime_closed": "The Codex runtime closed before this message could be inserted into the running turn."
       }
     },
     "closePreview": "Close preview",
@@ -387,6 +926,16 @@
     }
   },
   "settings": {
+    "lists": {
+      "tip": "Expand a row to preview",
+      "total": "Total {{count}}",
+      "import": "Import",
+      "preview": "Preview",
+      "allStates": "All states",
+      "serverSearch": "Search servers or tools",
+      "empty": "No matching items",
+      "clear": "Clear filters"
+    },
     "title": "Settings",
     "pet": {
       "title": "Codex Pet",
@@ -748,6 +1297,12 @@
         "autoSummary": "Follows the current chat CLI · currently {{provider}}",
         "autoUnavailable": "No CLI is available right now. Switch to Manual to pick one."
       },
+      "toolActivityExpanded": {
+        "label": "Expand tool groups by default",
+        "enabled": "On",
+        "disabled": "Off",
+        "hint": "Applies to every CLI. When enabled, command, search, file-read, screenshot and batch file-edit groups start expanded in every message, including restored history, instead of only the latest group staying open. The collapse options below still take precedence for their group type. Manual expand or collapse choices also take precedence. Inline diffs stay controlled by 'Expand diffs by default'."
+      },
       "bashGroupCollapsed": {
         "label": "Collapse tool summaries by default",
         "hint": "Applies to every CLI. When off, the latest group stays open until the next one starts. Manual choices take precedence.",
@@ -1031,6 +1586,7 @@
           "checking": "Checking…",
           "notInstalled": "Not installed",
           "notRunning": "Not running",
+          "connectionFailed": "Connection failed",
           "connected": "Connected"
         },
         "adopted": "adopted",
@@ -1078,12 +1634,26 @@
     "dependencies": "SDK Dependencies",
     "dependenciesDesc": "Manage AI SDK dependency installations and updates",
     "dependency": {
-      "title": "SDK Dependency Management",
+      "title": "SDK Dependencies",
       "description": "Manage AI SDK dependencies. Install the required SDK before first use.",
-      "installPolicyTip": "Installation issues? Copy the error to a terminal CLI AI to resolve",
+      "installPolicyTip": "If installation fails, check your network and Node.js configuration. Remove sensitive information from the logs before sharing them with a terminal assistant.",
       "claudeSdkName": "Claude Code SDK",
       "claudeSdkDescription": "Required for Claude AI features. Includes Claude Code SDK and related dependencies.",
-      "codexMigratedTitle": "Codex has moved to Provider Management → CLI",
+      "codexMigratedTitle": "Moved to Provider Management → CLI",
+      "manage": "Manage",
+      "version": "Version",
+      "upToDate": "Up to date",
+      "latestStable": "Latest stable",
+      "rollback": "Roll back",
+      "more": "More actions",
+      "copyPackage": "Copy package name",
+      "installHelp": "Installation help",
+      "copyLogs": "Copy logs",
+      "noLogs": "No installation logs yet.",
+      "configure": "Configure",
+      "uninstallTitle": "Uninstall {{name}}?",
+      "uninstallWarning": "Claude features that require this SDK will be unavailable until you reinstall it. Codex CLI is unaffected.",
+      "operationFailed": "Operation failed. Check the installation logs and retry.",
       "codexMigratedDesc": "Codex no longer installs an SDK here. It uses the Codex CLI already installed on your machine (@openai/codex), and chat runs through the official app-server. Check its status under Provider Management → CLI; if it is not installed yet, run npm install -g @openai/codex in a terminal, then click Re-check there.",
       "loading": "Loading dependency status...",
       "install": "Install",
@@ -1973,6 +2543,12 @@
     "codexDeliveryUnconfirmed": "Codex has not confirmed your choice yet ({{error}}). It may still take effect, so do not answer again; if the conversation does not continue, click Stop and send your message again."
   },
   "askUserQuestion": {
+    "codexTitle": "Codex has some questions for you",
+    "dshTitle": "DeepSeek Harness has some questions for you",
+    "grokTitle": "Grok has some questions for you",
+    "planDetail": "Plan details",
+    "loading": "Loading questions...",
+    "invalidFormat": "Unsupported question format. Please cancel and try again.",
     "ompTitle": "OMP has some questions for you",
     "title": "Claude has some questions for you",
     "progress": "Question {{current}} / {{total}}",
@@ -2049,8 +2625,10 @@
       "cliMissing": "Install Antigravity CLI (agy) to view quota.",
       "cliOutdated": "Antigravity CLI {{version}} or later is required. Run agy update.",
       "noQuota": "No quota returned. Check which account is signed in to agy.",
-      "timeout": "Quota query timed out. Reopen this panel to try again.",
-      "queryFailed": "Could not fetch quota. Reopen this panel to try again.",
+      "authRequired": "Sign in to agy, then retry. Automatic quota checks are paused.",
+      "timeout": "Quota query timed out.",
+      "queryFailed": "Could not fetch quota. Check your connection.",
+      "retry": "Retry",
       "buckets": {
         "gemini-5h": "Gemini · 5 hours",
         "gemini-weekly": "Gemini · Weekly",
@@ -2236,6 +2814,15 @@
     "firstHint": "History is processed locally. Progress is saved when you leave."
   },
   "mcp": {
+    "syncPending": "Configuration saved. Check settings.json for invalid JSON or conflicting MCP entries before retrying sync.",
+    "retrySync": "Retry sync",
+    "checkResult": "No response. Check the refreshed list before retrying.",
+    "source": "Edit scope",
+    "projectSource": "Project",
+    "globalSource": "Global",
+    "globalEnableRequired": "This server is disabled globally. Enable it in the global Claude configuration first.",
+    "globalDisabled": "Disabled globally",
+    "projectDisabled": "Disabled in this project",
     "nativeToolCount": "{{count}} tools",
     "nativeRuntime": {
       "notStarted": "Not started",

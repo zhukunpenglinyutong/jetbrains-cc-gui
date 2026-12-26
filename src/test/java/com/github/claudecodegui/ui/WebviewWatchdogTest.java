@@ -3,6 +3,8 @@ package com.github.claudecodegui.ui;
 import org.junit.Test;
 
 import javax.swing.JPanel;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
@@ -17,6 +19,130 @@ import static org.junit.Assert.assertTrue;
  * Unit tests for startup/runtime watchdog timing, visibility gating, and recovery budgets.
  */
 public class WebviewWatchdogTest {
+
+    @Test
+    public void readyWithoutFramesEscalatesAcrossTabSwitchesAndStopsAfterCompatibilityMode() {
+        AtomicLong now = new AtomicLong(1_000_000L);
+        List<WebviewWatchdog.FrameRecovery> actions = new ArrayList<>();
+        WebviewWatchdog watchdog = frameWatchdog(now, actions, false);
+        for (int page = 0; page < 6; page++) {
+            watchdog.markFrontendReady();
+            watchdog.markTabActivated();
+            frozenHeartbeats(watchdog, now, 10);
+        }
+        assertEquals(List.of(WebviewWatchdog.FrameRecovery.RELOAD, WebviewWatchdog.FrameRecovery.RECREATE,
+                WebviewWatchdog.FrameRecovery.COMPATIBILITY), actions);
+    }
+
+    @Test
+    public void onlyAdvancingVisibleFramesOnTheSamePageRearmTheRecoveryBudget() {
+        AtomicLong now = new AtomicLong(1_000_000L);
+        List<WebviewWatchdog.FrameRecovery> actions = new ArrayList<>();
+        WebviewWatchdog watchdog = frameWatchdog(now, actions, false);
+        frozenHeartbeats(watchdog, now, 10);
+        watchdog.markFrontendReady();
+        for (int i = 0; i < 3; i++) {
+            watchdog.handleHeartbeat(heartbeat(now.addAndGet(5000), now.get(), "hidden"));
+        }
+        watchdog.handleHeartbeat(heartbeat(now.addAndGet(5000), now.get(), "visible"));
+        watchdog.markFrontendReady();
+        frozenHeartbeats(watchdog, now, 10);
+        watchdog.markFrontendReady();
+        for (int i = 0; i < 3; i++) {
+            watchdog.handleHeartbeat(heartbeat(now.addAndGet(5000), now.get(), "visible"));
+        }
+        frozenHeartbeats(watchdog, now, 10);
+        assertEquals(List.of(WebviewWatchdog.FrameRecovery.RELOAD, WebviewWatchdog.FrameRecovery.RECREATE,
+                WebviewWatchdog.FrameRecovery.RELOAD), actions);
+    }
+
+    @Test
+    public void streamingStillGetsTheFullTimeoutAtEveryFrameRecoveryStage() {
+        AtomicLong now = new AtomicLong(1_000_000L);
+        List<WebviewWatchdog.FrameRecovery> actions = new ArrayList<>();
+        WebviewWatchdog watchdog = frameWatchdog(now, actions, true);
+        for (int stage = 0; stage < 3; stage++) {
+            watchdog.markFrontendReady();
+            frozenHeartbeats(watchdog, now, 36);
+            assertEquals(stage, actions.size());
+            watchdog.handleHeartbeat(heartbeat(now.addAndGet(10_000), now.get() - 190_000, "visible"));
+            watchdog.checkHealth();
+            assertEquals(stage + 1, actions.size());
+        }
+    }
+
+    @Test
+    public void heartbeatTimeoutAndRendererExitDoNotSelectCompatibilityMode() {
+        AtomicLong now = new AtomicLong(1_000_000L);
+        List<WebviewWatchdog.FrameRecovery> actions = new ArrayList<>();
+        AtomicInteger reloads = new AtomicInteger();
+        WebviewWatchdog watchdog = windowAwareWatchdog(now, reloads, new AtomicBoolean(true));
+        watchdog.setFrameRecoveryHandler(action -> {
+            assertTrue(watchdog.commitFrameRecovery(action));
+            actions.add(action);
+        });
+        for (int page = 0; page < 4; page++) {
+            watchdog.markFrontendReady();
+            now.addAndGet(60_000);
+            watchdog.checkHealth();
+        }
+        watchdog.markFrontendReady();
+        watchdog.rendererTerminated(() -> true);
+        assertEquals(5, reloads.get());
+        assertTrue(actions.isEmpty());
+        watchdog.markFrontendReady();
+        frozenHeartbeats(watchdog, now, 10);
+        assertEquals(List.of(WebviewWatchdog.FrameRecovery.RELOAD), actions);
+    }
+
+    @Test
+    public void draftHandoffCannotReloadARecoveredHiddenOrNewlyBusyTab() {
+        AtomicLong now = new AtomicLong(1_000_000L);
+        ShowingPanel panel = new ShowingPanel(true);
+        AtomicBoolean streaming = new AtomicBoolean();
+        WebviewWatchdog watchdog = new WebviewWatchdog(panel, () -> true, () -> { }, () -> { },
+                () -> false, streaming::get, () -> true, now::get, Runnable::run);
+        AtomicReference<WebviewWatchdog.FrameRecovery> pending = new AtomicReference<>();
+        watchdog.setFrameRecoveryHandler(pending::set);
+        frozenHeartbeats(watchdog, now, 10);
+        WebviewWatchdog.FrameRecovery action = pending.getAndSet(null);
+        assertEquals(WebviewWatchdog.FrameRecovery.RELOAD, action);
+        streaming.set(true);
+        assertFalse(watchdog.commitFrameRecovery(action));
+        streaming.set(false);
+        panel.setShowing(false);
+        assertFalse(watchdog.commitFrameRecovery(action));
+        panel.setShowing(true);
+        watchdog.handleHeartbeat(heartbeat(now.get(), now.get(), "visible"));
+        assertFalse(watchdog.commitFrameRecovery(action));
+        frozenHeartbeats(watchdog, now, 10);
+        assertEquals(action, pending.get());
+        assertTrue(watchdog.commitFrameRecovery(action));
+        assertFalse(watchdog.commitFrameRecovery(action));
+    }
+
+    private static WebviewWatchdog frameWatchdog(AtomicLong now, List<WebviewWatchdog.FrameRecovery> actions,
+                                                 boolean streaming) {
+        WebviewWatchdog watchdog = new WebviewWatchdog(new ShowingPanel(true), () -> true,
+                () -> { throw new AssertionError("Unexpected generic reload"); },
+                () -> { throw new AssertionError("Unexpected generic recreate"); },
+                () -> false, () -> streaming, () -> true, now::get, Runnable::run);
+        watchdog.setFrameRecoveryHandler(action -> {
+            assertTrue(watchdog.commitFrameRecovery(action));
+            actions.add(action);
+        });
+        return watchdog;
+    }
+
+    private static void frozenHeartbeats(WebviewWatchdog watchdog, AtomicLong now, int beats) {
+        long initial = now.get();
+        for (int beat = 1; beat <= beats; beat++) {
+            watchdog.handleHeartbeat(heartbeat(now.addAndGet(5_000), initial, "visible"));
+            if (beat % 2 == 0) {
+                watchdog.checkHealth();
+            }
+        }
+    }
 
     @Test
     public void confirmedRendererExitRecoversStreamingTabWithoutWaitingForHeartbeatTimeout() {

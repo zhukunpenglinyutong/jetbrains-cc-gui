@@ -348,6 +348,19 @@ describe('stream callback ordering across stops', () => {
     },
   );
 
+  it('uses the remaining render budget when a delta arrives just before the deadline', () => {
+    const { patchAssistantForStreaming } = createHarness([], 0);
+    window.onStreamStart!();
+    window.onContentDelta!('first');
+    vi.advanceTimersByTime(16);
+    vi.advanceTimersByTime(30);
+    window.onContentDelta!('second');
+    vi.advanceTimersByTime(2);
+    expect(patchAssistantForStreaming).toHaveBeenCalledTimes(1);
+    vi.advanceTimersByTime(1);
+    expect(patchAssistantForStreaming).toHaveBeenCalledTimes(2);
+  });
+
   it('recovers from a backwards clock jump instead of retrying until wall time catches up', () => {
     const { refs, patchAssistantForStreaming } = createHarness([], 0);
     window.onStreamStart!();

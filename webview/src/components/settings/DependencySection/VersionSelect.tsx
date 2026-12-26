@@ -1,89 +1,64 @@
-import { useState, useEffect, useRef } from 'react';
+import { Menu } from '@base-ui/react/menu';
+import Check from 'kubai-icons-react/line/icons/check';
+import ChevronDown from 'kubai-icons-react/line/icons/chevron-down';
+import { useTranslation } from 'react-i18next';
 import styles from './style.module.less';
 
 interface VersionSelectProps {
-  value: string;
+  value?: string;
+  current?: string;
+  stable?: string;
   options: string[];
+  split: boolean;
   disabled: boolean;
-  label: string;
-  valueLabel: string;
   onChange: (version: string) => void;
 }
 
-const VersionSelect = ({
-  value,
-  options,
-  disabled,
-  label,
-  valueLabel,
-  onChange,
-}: VersionSelectProps) => {
-  const [open, setOpen] = useState(false);
-  const containerRef = useRef<HTMLDivElement>(null);
-  const displayValue = value ? `v${value}` : '-';
-
-  useEffect(() => {
-    if (!open) {
-      return undefined;
-    }
-
-    const handleDocumentMouseDown = (event: MouseEvent) => {
-      if (containerRef.current && !containerRef.current.contains(event.target as Node)) {
-        setOpen(false);
-      }
-    };
-
-    document.addEventListener('mousedown', handleDocumentMouseDown);
-    return () => document.removeEventListener('mousedown', handleDocumentMouseDown);
-  }, [open]);
-
-  useEffect(() => {
-    if (disabled) {
-      setOpen(false);
-    }
-  }, [disabled]);
+export default function VersionSelect({ value, current, stable, options, split, disabled, onChange }: VersionSelectProps) {
+  const { t } = useTranslation();
+  const label = t('settings.dependency.targetVersion');
+  const triggerLabel = value ? t('settings.dependency.targetVersionValue', { version: 'v' + value }) : label;
 
   return (
-    <div className={styles.versionSelect} ref={containerRef}>
-      <button
-        type="button"
-        className={`${styles.versionSelectTrigger} ${open ? styles.open : ''}`}
-        onClick={() => setOpen((prev) => !prev)}
-        disabled={disabled}
-        aria-haspopup="listbox"
-        aria-expanded={open}
-        aria-label={valueLabel}
-      >
-        <span className={styles.versionSelectValue}>{displayValue}</span>
-        <span className={`codicon codicon-chevron-down ${styles.versionSelectIcon}`} />
-      </button>
-
-      {open && (
-        <div className={styles.versionDropdown} role="listbox" aria-label={label}>
-          {options.map((version) => {
-            const selected = version === value;
-
-            return (
-              <button
-                key={version}
-                type="button"
-                role="option"
-                aria-selected={selected}
-                className={`${styles.versionOption} ${selected ? styles.selected : ''}`}
-                onClick={() => {
-                  onChange(version);
-                  setOpen(false);
-                }}
-              >
-                <span>{`v${version}`}</span>
-                {selected && <span className="codicon codicon-check" />}
-              </button>
-            );
-          })}
-        </div>
-      )}
-    </div>
+    <Menu.Root modal={false}>
+      <Menu.Trigger className={styles.picker} disabled={disabled || !options.length}
+        title={triggerLabel} aria-label={triggerLabel}>
+        {!split && t('settings.dependency.version')}
+        <ChevronDown size={13} trigger="none" aria-hidden />
+      </Menu.Trigger>
+      <Menu.Portal>
+        <Menu.Positioner align="end" sideOffset={4} className={styles.positioner}>
+          <Menu.Popup className={styles.menu} aria-label={label}>
+            <VersionOptions value={value} current={current} stable={stable} options={options} onChange={onChange} />
+          </Menu.Popup>
+        </Menu.Positioner>
+      </Menu.Portal>
+    </Menu.Root>
   );
-};
+}
 
-export default VersionSelect;
+// The registry can return hundreds of releases. Build their elements only while the portal is mounted.
+function VersionOptions({ value, current, stable, options, onChange }: Omit<VersionSelectProps, 'split' | 'disabled'>) {
+  const { t } = useTranslation();
+  return (
+    <Menu.RadioGroup value={value} onValueChange={onChange}>
+      {options.map(option => {
+        const version = 'v' + option;
+        const installed = option === current;
+        const latest = option === stable;
+        const name = installed ? t('settings.dependency.installedVersion', { version })
+          : latest ? t('settings.dependency.latestStableVersion', { version }) : version;
+        return (
+          <Menu.RadioItem key={option} value={option} aria-label={name} closeOnClick>
+            <span className={styles.number}>{version}</span>
+            {installed && <small>{t('settings.dependency.currentVersionAction')}</small>}
+            {!installed && latest && <small>{t('settings.dependency.latestStable')}</small>}
+            <Menu.RadioItemIndicator className={styles.selected}>
+              <Check size={14} trigger="none" aria-hidden />
+            </Menu.RadioItemIndicator>
+          </Menu.RadioItem>
+        );
+      })}
+    </Menu.RadioGroup>
+  );
+}

@@ -856,6 +856,14 @@ test('buildGeminiStdinPayload round-trips any prompt — leading-dash, multi-lin
   assert.deepEqual(JSON.parse(buildGeminiStdinPayload(undefined)).message.content, [{ type: 'text', text: '' }]);
 });
 
+test('normalizeConversationId rejects line breaks before trimming', async () => {
+  const { normalizeConversationId } = await import('./message-service.js');
+  for (const id of ['\rbad', 'bad\n', 'bad\r\n', 'b\nad']) {
+    assert.equal(normalizeConversationId(id), '');
+  }
+  assert.equal(normalizeConversationId(' good '), 'good');
+});
+
 test('normalizeConversationId rejects dash-led ids (P-6: they would parse as CLI flags)', async () => {
   const { normalizeConversationId } = await import('./message-service.js');
   for (const bad of ['--print-timeout', '-conversation', ' -x', '--model=gemini']) {

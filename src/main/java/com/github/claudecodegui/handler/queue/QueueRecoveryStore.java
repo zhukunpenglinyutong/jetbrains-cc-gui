@@ -20,6 +20,7 @@ import java.util.Base64;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.HexFormat;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
@@ -129,15 +130,26 @@ public final class QueueRecoveryStore {
         return hash;
     }
 
+    /** Promote a window's provisional queue together with the candidates left by its previous pages. */
     public synchronized void migrate(String owner, String oldKey, String newKey, BooleanSupplier alive) throws IOException {
         requireLease(owner, oldKey);
         if (oldKey.equals(newKey)) {
             return;
         }
         JsonObject oldDocument = read(oldKey);
-        JsonObject record = record(oldDocument, owner).deepCopy();
-        // Materialize before moving so all attachment bytes remain available in the target directory.
-        record.add("items", externalize(newKey, materialize(oldKey, record.getAsJsonArray("items"))));
+        prune(oldDocument);
+        record(oldDocument, owner);
+        JsonObject target = read(newKey);
+        JsonObject previous = oldDocument.getAsJsonObject("owners");
+        for (String source : List.copyOf(previous.keySet())) {
+            if (!owner.equals(source) && isAlive(source)) {
+                continue;
+            }
+            JsonObject record = previous.remove(source).getAsJsonObject();
+            // Preserve each owner's revision and dispatch markers while copying the attachment bytes.
+            record.add("items", externalize(newKey, materialize(oldKey, record.getAsJsonArray("items"))));
+            target.getAsJsonObject("owners").add(source, record);
+        }
         for (String hash : stagedBlobs.getOrDefault(owner, Set.of())) {
             Path source = blobPath(oldKey, hash);
             Path targetBlob = blobPath(newKey, hash);
@@ -146,14 +158,11 @@ public final class QueueRecoveryStore {
                 atomicWrite(targetBlob, Files.readAllBytes(source));
             }
         }
-        JsonObject target = read(newKey);
-        target.getAsJsonObject("owners").add(owner, record);
         if (!alive.getAsBoolean()) {
             throw failure("STALE_BINDING");
         }
         save(newKey, target);
         leases.put(owner, new Lease(newKey, alive));
-        oldDocument.getAsJsonObject("owners").remove(owner);
         try {
             save(oldKey, oldDocument);
             sweepBlobsQuietly(oldKey, oldDocument);
@@ -309,6 +318,11 @@ public final class QueueRecoveryStore {
                     continue;
                 }
                 item.remove("dispatching");
+                if (itemId != null || (item.has("status") && "steering".equals(string(item, "status")))) {
+                    item.remove("status");
+                    item.remove("steerReason");
+                    item.remove("steerAttemptId");
+                }
                 if (ids.add(id)) {
                     merged.add(item);
                 }

@@ -13,6 +13,7 @@
  */
 
 import { randomUUID } from 'node:crypto';
+import { normalizeSessionId } from '../../utils/marker-protocol.js';
 import { DshRemoteMux } from './stream-client.js';
 import { MODERN_DIALECT } from './wire.js';
 
@@ -24,12 +25,12 @@ function isModern(client) {
 }
 
 export function sessionIdFromThread(threadId) {
-  const trimmed = String(threadId || '').trim();
+  const trimmed = normalizeSessionId(threadId);
   if (trimmed.startsWith(THREAD_PREFIX)) {
-    return trimmed.slice(THREAD_PREFIX.length);
+    return normalizeSessionId(trimmed.slice(THREAD_PREFIX.length));
   }
   if (trimmed.startsWith(PENDING_PREFIX)) {
-    return trimmed.slice(PENDING_PREFIX.length);
+    return normalizeSessionId(trimmed.slice(PENDING_PREFIX.length));
   }
   return trimmed;
 }
@@ -83,12 +84,13 @@ export async function createSession(client, workspaceId, sessionId) {
     throw new Error('dsh session.create requires a workspaceId to keep the session grouped');
   }
   const payload = { workspaceId };
-  if (typeof sessionId === 'string' && sessionId.trim()) {
-    payload.sessionId = sessionId.trim();
+  if (sessionId) {
+    payload.sessionId = normalizeSessionId(sessionId);
+    if (!payload.sessionId) throw new Error('Invalid dsh sessionId');
   }
   const value = await client.call('session.create', payload);
-  const id = value && value.sessionId;
-  if (typeof id !== 'string' || !id) {
+  const id = normalizeSessionId(value?.sessionId);
+  if (!id) {
     throw new Error('dsh session.create did not return a sessionId');
   }
   return id;

@@ -9,6 +9,7 @@ import { useChatInputCompletionsCoordinator } from './useChatInputCompletionsCoo
 import { useIMEComposition } from './useIMEComposition.js';
 import { useInputHistory } from './useInputHistory.js';
 import { useKeyboardNavigation } from './useKeyboardNavigation.js';
+import { FLUSH_RECOVERY_DRAFT, invalidateRecoveryDraft, isDraftHandedOff } from '../../../contexts/draftStorage.js';
 import { useSpaceKeyListener } from './useSpaceKeyListener.js';
 import { debounce } from '../utils/debounce.js';
 import { perfTimer } from '../../../utils/debug.js';
@@ -198,6 +199,7 @@ export function useChatInputTextPipeline({
         const staleComposition =
           inputType !== undefined && !COMPOSITION_INPUT_TYPES.has(inputType);
         if (!staleComposition) {
+          invalidateRecoveryDraft();
           return;
         }
         isComposingRef.current = false;
@@ -245,6 +247,8 @@ export function useChatInputTextPipeline({
       // Notify parent component (use debounced version to reduce re-renders)
       // If determined empty (only zero-width characters), pass empty string to parent
       debouncedOnInput(isEmpty ? '' : text);
+      // Do not let an already-acknowledged replacement race ahead of a new edit.
+      if (isDraftHandedOff()) debouncedOnInput.flush();
 
       // Schedule file/quote tag rendering after the input DOM becomes stable.
       // Covers non-keyboard input paths (history restore, paste, etc.)
@@ -303,13 +307,21 @@ export function useChatInputTextPipeline({
 
   useEffect(() => {
     // Navigation does not unmount React. Flush unpublished keystrokes before the client's draft snapshot.
-    const flush = () => {
+    const flush = (event: Event) => {
+      if (event.type === FLUSH_RECOVERY_DRAFT && sharedComposingRef.current) {
+        event.preventDefault();
+        return;
+      }
       if (!pendingInputRef.current) return;
       const text = getTextContent();
       notifyInput(isVisuallyEmpty(text) ? '' : text);
     };
     window.addEventListener('pagehide', flush);
-    return () => window.removeEventListener('pagehide', flush);
+    window.addEventListener(FLUSH_RECOVERY_DRAFT, flush);
+    return () => {
+      window.removeEventListener('pagehide', flush);
+      window.removeEventListener(FLUSH_RECOVERY_DRAFT, flush);
+    };
   }, [getTextContent, notifyInput]);
 
   const clearInput = useCallback(() => {
@@ -325,6 +337,7 @@ export function useChatInputTextPipeline({
   // Both refs are now set synchronously — no RAF, no race conditions.
   const handleCompositionStart = useCallback(() => {
     sharedComposingRef.current = true;
+    invalidateRecoveryDraft();
     // Pre-composition text must not publish between commit and its fallback input.
     debouncedOnInput.cancel();
     cancelTagRendering();

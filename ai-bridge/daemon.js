@@ -84,6 +84,8 @@ import {
   codexCompactPersistent,
   codexReviewPersistent,
   codexPreconnectPersistent,
+  codexSteerPersistent,
+  codexGetCapabilities,
   codexRespondInteractionPersistent,
   codexRespondInteractionErrorPersistent,
   codexAbortTurnPersistent,
@@ -1368,6 +1370,57 @@ async function runDaemonMain() {
       } catch (e) {
         // Every request writes a done line; never leak to the process handler.
         _originalStderrWrite(`[daemon] claude.getCapabilities error: ${e.message}\n`, 'utf8');
+        writeRawLine({
+          id: capId,
+          done: true,
+          success: false,
+          error: e?.message || String(e),
+        });
+      }
+      return;
+    }
+
+    // Codex steer/capability probes use the same bypass contract as Claude:
+    // no activeRequestId ownership, one explicit done line, no stdout pollution.
+    if (request.method === 'codex.steer') {
+      const steerId = request.id || '0';
+      const params = request.params || {};
+      Promise.resolve()
+        .then(() => codexSteerPersistent(params))
+        .then((result) => writeRawLine({
+          id: steerId,
+          done: true,
+          success: true,
+          result,
+        }))
+        .catch((e) => {
+          _originalStderrWrite(`[daemon] codex.steer error: ${e.message}\n`, 'utf8');
+          writeRawLine({
+            id: steerId,
+            done: true,
+            success: false,
+            result: {
+              accepted: false,
+              steerId: params.steerId,
+              reason: e?.code || e?.message || String(e),
+            },
+          });
+        });
+      return;
+    }
+
+    if (request.method === 'codex.getCapabilities') {
+      const capId = request.id || '0';
+      const params = request.params || {};
+      try {
+        writeRawLine({
+          id: capId,
+          done: true,
+          success: true,
+          result: codexGetCapabilities(params),
+        });
+      } catch (e) {
+        _originalStderrWrite(`[daemon] codex.getCapabilities error: ${e.message}\n`, 'utf8');
         writeRawLine({
           id: capId,
           done: true,

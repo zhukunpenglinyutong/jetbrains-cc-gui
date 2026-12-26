@@ -12,6 +12,7 @@ import {
   getContentBlocks as getContentBlocksUtil,
   mergeConsecutiveAssistantMessages,
   attachCompactBoundaryMetadata,
+  type CompactPair,
   isCompactBoundaryMessage,
   isTaskNotificationOnlyMessage,
   hasNonHumanOrigin,
@@ -38,7 +39,7 @@ export function useMessageProcessing({ messages, currentSessionId, t }: UseMessa
   // reset would both reuse stale visibility and discard the first fresh pass.
   const cache = useMemo(() => ({
     blocks: new WeakMap<object, ClaudeContentBlock[]>(),
-    compact: new WeakMap<ClaudeMessage, ClaudeMessage>(),
+    compact: new WeakMap<ClaudeMessage, CompactPair>(),
     visible: new WeakMap<ClaudeMessage, ClaudeMessage | null>(),
     merged: new Map<string, { source: ClaudeMessage[]; merged: ClaudeMessage }>(),
   }), [currentSessionId, t]);

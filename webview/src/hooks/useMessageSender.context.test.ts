@@ -1,4 +1,5 @@
 import { updateClaudeModelCapabilities } from '../utils/claudeModelCapabilities';
+import { publishNativeCodexSkills, rememberNativeCodexSkill, selectedCodexSkillInputs } from '../components/ChatInputBox/providers/dollarCommandProvider';
 import { act, renderHook } from '@testing-library/react';
 import { useLayoutEffect, useState } from 'react';
 import { isLocalContextCommand, useMessageSender } from './useMessageSender';
@@ -114,7 +115,7 @@ describe('useMessageSender - /context command', () => {
       updateCodexReasoningCapabilities([]);
       // Deliberately use the old render's callback before any effect can run.
       result.current.handleSubmit('keep this submission', withAttachments
-        ? [{ id: 'a', fileName: 'a.txt', mediaType: 'text/plain', data: 'aGk=' }] : undefined);
+        ? [{ id: 'a', fileName: 'a.png', mediaType: 'image/png', data: 'aGk=' }] : undefined);
     });
     expect(getBridgePayload(withAttachments ? 'send_message_with_attachments' : 'send_message').reasoningEffort).toBe('high');
   });
@@ -208,7 +209,7 @@ describe('useMessageSender - /context command', () => {
   });
 
   it('retains queued attachments while Ultra is unconfirmed, then sends after native confirmation', () => {
-    const attachments = [{ id: 'a', fileName: 'a.txt', mediaType: 'text/plain', data: 'aGk=' }];
+    const attachments = [{ id: 'a', fileName: 'a.png', mediaType: 'image/png', data: 'aGk=' }];
     const { result } = renderHook(() => {
       const sender = useMessageSender(createOptions({ currentProvider: 'codex', selectedModel: 'native-model', reasoningEffort: 'ultra' }));
       return useMessageQueue({ isLoading: sender.reasoningCapabilitiesUnconfirmed, onExecute: sender.handleSubmit });
@@ -220,13 +221,13 @@ describe('useMessageSender - /context command', () => {
     expect(result.current.queue).toHaveLength(0);
     expect(getBridgePayload('send_message_with_attachments')).toMatchObject({
       text: 'queued submission', reasoningEffort: 'ultra',
-      attachments: [{ fileName: 'a.txt', mediaType: 'text/plain', data: 'aGk=' }],
+      attachments: [{ fileName: 'a.png', mediaType: 'image/png', data: 'aGk=' }],
     });
   });
 
   it('retains queued work when capabilities invalidate after render but before the drain effect', () => {
     updateCodexReasoningCapabilities([{ id: 'native-model', supportedReasoningEfforts: ['high', 'ultra'] }]);
-    const attachments = [{ id: 'race-file', fileName: 'notes.txt', mediaType: 'text/plain', data: 'aGk=' }];
+    const attachments = [{ id: 'race-file', fileName: 'notes.png', mediaType: 'image/png', data: 'aGk=' }];
     const options = createOptions({ currentProvider: 'codex', selectedModel: 'native-model', reasoningEffort: 'ultra' });
     const { result } = renderHook(() => {
       const [invalidate, setInvalidate] = useState(false);
@@ -452,7 +453,7 @@ describe('useMessageSender - /context command', () => {
 
     act(() => {
       result.current.handleSubmit('hello', withAttachment ? [{
-        id: 'att-1', fileName: 'note.txt', mediaType: 'text/plain', data: 'aGVsbG8=',
+        id: 'att-1', fileName: 'note.png', mediaType: 'image/png', data: 'aGVsbG8=',
       }] : undefined);
     });
 
@@ -741,7 +742,7 @@ describe('useMessageSender - /context command', () => {
           codexSandboxSelection: 'read-only',
           geminiSandbox: false,
         })), { initialProps: { applied: false } });
-        const attachments = [{ id: 'a', fileName: 'a.txt', mediaType: 'text/plain', data: 'aGk=' }];
+        const attachments = [{ id: 'a', fileName: 'a.png', mediaType: 'image/png', data: 'aGk=' }];
         for (const files of [undefined, attachments]) {
           act(() => expect(result.current.handleSubmit('hello', files)).toBe('blocked'));
           act(() => expect(result.current.executeMessage('hello', files)).toBe('blocked'));
@@ -899,6 +900,50 @@ describe('useMessageSender - steerMessage', () => {
     pruneQuoteRegistry(new Set());
     act(() => setSessionClaudeModelMappingPending(false));
     window.sendToJava = vi.fn();
+  });
+
+  it('keeps selected Codex files and skill through a provider switch, later selection and serialization', () => {
+    const options = createOptions();
+    const { result, rerender } = renderHook((currentProvider: string) => {
+      const sender = useMessageSender({ ...options, currentProvider });
+      const queue = useMessageQueue({ isLoading: true, onExecute: sender.handleSubmit });
+      return { sender, queue };
+    }, { initialProps: 'claude' });
+    rerender('codex');
+    const fileTags = ['/one/code.ts', '/two with spaces/code.ts'].map(absolutePath => ({ displayPath: 'code.ts', absolutePath }));
+    publishNativeCodexSkills(['/one/SKILL.md', '/two/SKILL.md'].map(path => ({ name: 'check', path })));
+    const select = (path: string) => rememberNativeCodexSkill({ id: path, label: '$check', nativeSkillPath: path,
+      description: '', contentType: 'skill', category: 'skill' });
+    select('/one/SKILL.md');
+    act(() => { result.current.queue.enqueue('$check @code.ts, then @code.ts.', undefined, {
+      fileTags, skills: selectedCodexSkillInputs('$check'),
+    }); });
+    select('/two/SKILL.md');
+    const restored = JSON.parse(JSON.stringify(result.current.queue.queue[0]));
+    act(() => {
+      expect(result.current.sender.steerMessage(restored, { steerId: 'chosen' })).toBe('blocked');
+    });
+    expect(window.sendToJava).not.toHaveBeenCalledWith(expect.stringMatching(/^steer_message:/));
+    act(() => {
+      result.current.sender.handleSubmit(restored.content, undefined, {}, restored);
+    });
+    expect(getBridgePayload('send_message')).toMatchObject({
+      fileTags, codexSettings: { skills: [{ name: 'check', path: '/one/SKILL.md' }] },
+    });
+  });
+
+  it.each([
+    { fileName: 'rules.txt', mediaType: 'text/plain', data: 'aGk=' },
+    { fileName: 'empty.png', mediaType: 'image/png', data: '' },
+  ])('blocks both ordinary and in-turn Codex dispatch of $fileName', file => {
+    const { result } = renderHook(() => useMessageSender(createOptions({ currentProvider: 'codex' })));
+    const attachments = [{ id: '1', ...file }];
+    act(() => {
+      expect(result.current.handleSubmit('Use it', attachments)).toBe('blocked');
+      expect(result.current.steerMessage({ id: 'row', content: 'Use it', attachments, queuedAt: 1 },
+        { steerId: 'steer' })).toBe('blocked');
+    });
+    expect(window.sendToJava).not.toHaveBeenCalledWith(expect.stringMatching(/^(steer_message|send_message)/));
   });
 
   it('sends the quoted text of a queued message even after the input dropped its quotes', () => {

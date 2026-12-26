@@ -65,11 +65,21 @@ public class SteerResultSessionFilterTest {
         assertFalse(ClaudeChatWindow.isSteerResultForSession(session, numeric));
     }
 
-    /** A non-Claude provider cannot receive steer receipts. */
+    /** A steer-capable Codex session receives the same session-scoped filter. */
     @Test
-    public void nonClaudeProviderIsRejected() {
+    public void codexProviderBelongsToTheSession() {
         ClaudeSession session = claudeSession("session-1", "epoch-1");
         session.getState().setProvider("codex");
+
+        assertTrue(ClaudeChatWindow.isSteerResultForSession(session, receipt("session-1", "epoch-reset")));
+        assertFalse(ClaudeChatWindow.isSteerResultForSession(session, receipt("session-2", "epoch-1")));
+    }
+
+    /** An unsupported provider cannot receive steer receipts. */
+    @Test
+    public void nonSteerableProviderIsRejected() {
+        ClaudeSession session = claudeSession("session-1", "epoch-1");
+        session.getState().setProvider("grok");
 
         assertFalse(ClaudeChatWindow.isSteerResultForSession(session, receipt("session-1", "epoch-1")));
     }

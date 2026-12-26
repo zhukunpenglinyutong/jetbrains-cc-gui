@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { useSessionSupplier } from '../contexts/SessionSupplierContext';
 import { sendBridgeEvent } from '../utils/bridge';
 import { BRIDGE_READY_EVENT } from '../utils/bridgeStartup';
 import { clampPercent, type CapacityWindow, type PlanUsageSnapshot } from '../utils/planUsagePace';
@@ -7,9 +8,6 @@ import { usePlanUsageIndicatorState, type PlanUsageIndicatorState } from './useP
 const BUCKET_IDS = ['gemini-5h', 'gemini-weekly', 'gemini-argon-wtu-weekly', '3p-5h', '3p-weekly'] as const;
 // Allow for cold Node discovery and the bounded bridge probe before treating the reply as lost.
 const REQUEST_TIMEOUT_MS = 90_000;
-// Context-bar refresh cadence. Queries ride the shared Java QuotaReader, which
-// dedupes overlapping consumers and pauses 10 minutes after a legacy model turn.
-const BAR_POLL_MS = 120_000;
 
 type BucketId = typeof BUCKET_IDS[number];
 
@@ -50,6 +48,9 @@ export type GeminiQuotaSnapshot =
 
 const UNAVAILABLE: GeminiQuotaSnapshot = { status: 'unavailable', reasonCode: 'query_failed' };
 const pending = new Map<string, (json: string) => void>();
+// A panel refresh also updates the mounted bar in this webview. Java owns the
+// runtime-scoped cache, so nothing is replayed to newly opened chats or panels.
+const barListeners = new Set<(id: number, snapshot: GeminiQuotaSnapshot) => void>();
 let nextRequestId = 0;
 
 function isTimestamp(value: unknown): value is number {
@@ -86,76 +87,126 @@ function receiveQuota(requestId: string, json: string) {
 }
 
 export interface GeminiPlanUsageOptions {
-  /** Query at most once when omitted; re-query at this interval otherwise. */
-  pollMs?: number;
-  /** Skip querying entirely (the context bar polls only for the gemini provider). */
   enabled?: boolean;
+  /** Only the context bar follows turns. A menu always requests its own reading. */
+  contextBar?: { busy: boolean; chatVisible?: boolean };
 }
 
-/** Read quota for an open panel or poll it while Antigravity is selected. */
-export function useGeminiPlanUsage(options: GeminiPlanUsageOptions = {}) {
-  const { pollMs, enabled = true } = options;
+/** Query on selection, turn completion or menu open. Only the retry button bypasses a failure. */
+export function useGeminiPlanUsage({ enabled = true, contextBar }: GeminiPlanUsageOptions = {}) {
   const [quota, setQuota] = useState<GeminiQuotaSnapshot | null>(null);
+  const requestRef = useRef<((manual: boolean) => void) | null>(null);
+  const isBar = contextBar !== undefined;
+  const busy = contextBar?.busy ?? false;
+  const visible = contextBar?.chatVisible ?? true;
 
   useEffect(() => {
     if (!enabled) {
-      // The shared reader owns the cache. Wait for it to validate the runtime and age on return.
       setQuota(null);
       return;
     }
+    if (!visible) return;
     window.updateGeminiPlanUsage = receiveQuota;
-    // Keep timers only for in-flight requests so polling doesn't accumulate cleanup work.
-    const timers = new Map<string, number>();
-    let retryOnReady = false;
+    let inFlight: string | undefined;
+    let timer: number | undefined;
+    let deferred: 'retry' | 'get' | undefined;
+    let latestId = nextRequestId + 1;
 
-    const finish = (id: string, snapshot: GeminiQuotaSnapshot) => {
-      const timer = timers.get(id);
-      if (timer === undefined) return;
-      pending.delete(id);
-      window.clearTimeout(timer);
-      timers.delete(id);
+    const accept = (id: number, snapshot: GeminiQuotaSnapshot) => {
+      if (id < latestId) return;
+      latestId = id;
+      deferred = undefined;
       setQuota(snapshot);
     };
-
-    const request = () => {
-      if (timers.size > 0) return;
-      const id = String(++nextRequestId);
-      timers.set(id, window.setTimeout(
-        () => finish(id, { status: 'unavailable', reasonCode: 'timeout' }),
+    const clearRequest = () => {
+      if (inFlight) pending.delete(inFlight);
+      window.clearTimeout(timer);
+      inFlight = undefined;
+    };
+    const request = (manual: boolean) => {
+      if (inFlight) return;
+      if (document.hidden) {
+        deferred = manual ? 'retry' : 'get';
+        return;
+      }
+      deferred = undefined;
+      const id = ++nextRequestId;
+      latestId = id;
+      const key = String(id);
+      inFlight = key;
+      if (manual) setQuota(null);
+      const finish = (snapshot: GeminiQuotaSnapshot) => {
+        if (inFlight !== key) return;
+        clearRequest();
+        if (snapshot.status === 'unavailable' && snapshot.reasonCode === 'inactive') {
+          if (id >= latestId) deferred = 'get';
+          return;
+        }
+        accept(id, snapshot);
+        if (!isBar) barListeners.forEach(listener => listener(id, snapshot));
+      };
+      timer = window.setTimeout(
+        () => finish({ status: 'unavailable', reasonCode: 'timeout' }),
         REQUEST_TIMEOUT_MS,
-      ));
-      pending.set(id, (json) => {
+      );
+      pending.set(key, (json) => {
         try {
-          finish(id, parseSnapshot(json));
+          finish(parseSnapshot(json));
         } catch {
-          finish(id, UNAVAILABLE);
+          finish(UNAVAILABLE);
         }
       });
-      retryOnReady = !sendBridgeEvent('get_gemini_plan_usage', id);
-      if (retryOnReady) finish(id, UNAVAILABLE);
+      if (!sendBridgeEvent(manual ? 'retry_gemini_plan_usage' : 'get_gemini_plan_usage', key)) {
+        finish(UNAVAILABLE);
+        deferred = manual ? 'retry' : 'get';
+      }
     };
 
-    // A mount-time request refused before the bridge handshake is lost; the
-    // ready event re-issues it so the bar does not wait a full poll cycle.
-    const onBridgeReady = () => {
-      if (retryOnReady) request();
+    // Only resume work the bridge or an inactive tab deferred before probing.
+    const resume = () => {
+      if (deferred && !document.hidden) request(deferred === 'retry');
     };
-    window.addEventListener(BRIDGE_READY_EVENT, onBridgeReady);
-    request();
-    const interval = pollMs && pollMs > 0 ? window.setInterval(request, pollMs) : undefined;
+    requestRef.current = request;
+    if (isBar) barListeners.add(accept);
+    window.addEventListener(BRIDGE_READY_EVENT, resume);
+    window.addEventListener('focus', resume);
+    document.addEventListener('visibilitychange', resume);
     return () => {
-      if (interval !== undefined) window.clearInterval(interval);
-      window.removeEventListener(BRIDGE_READY_EVENT, onBridgeReady);
-      // The pending map is shared with the quota panel, so release only our own ids.
-      timers.forEach((timer, id) => {
-        pending.delete(id);
-        window.clearTimeout(timer);
-      });
-      timers.clear();
+      requestRef.current = null;
+      barListeners.delete(accept);
+      window.removeEventListener(BRIDGE_READY_EVENT, resume);
+      window.removeEventListener('focus', resume);
+      document.removeEventListener('visibilitychange', resume);
+      clearRequest();
     };
-  }, [enabled, pollMs]);
+  }, [enabled, isBar, visible]);
 
-  return quota;
+  useEffect(() => {
+    if (enabled && visible && !busy) requestRef.current?.(false);
+  }, [enabled, visible, busy]);
+
+  // Retire expired readings locally. A reset must never start a background CLI.
+  useEffect(() => {
+    if (quota?.status !== 'ok') return;
+    const nextReset = Math.min(...quota.windows.map(row => row.resetsAt ?? Infinity));
+    if (!Number.isFinite(nextReset)) return;
+    let timer: number;
+    const expire = () => {
+      const now = Date.now();
+      if (nextReset > now) {
+        timer = window.setTimeout(expire, Math.min(nextReset - now, 2_147_483_647));
+        return;
+      }
+      const windows = quota.windows.filter(row => row.resetsAt === undefined || row.resetsAt > now);
+      setQuota(current => current !== quota ? current : windows.length
+        ? { ...quota, windows }
+        : { status: 'unavailable', reasonCode: 'reset' });
+    };
+    expire();
+    return () => window.clearTimeout(timer);
+  }, [quota]);
+
+  return { quota, retry: () => requestRef.current?.(true) };
 }
 
 /**
@@ -201,6 +252,7 @@ export function planUsageSnapshotFromQuota(quota: GeminiQuotaSnapshot, selectedM
     windows,
     provider: 'gemini',
     source: 'antigravity',
+    fetchedAt: quota.fetchedAt,
   };
 }
 
@@ -211,7 +263,11 @@ export function planUsageSnapshotFromQuota(quota: GeminiQuotaSnapshot, selectedM
  */
 export function useGeminiPlanUsageIndicator(currentProvider: string, selectedModel?: string): PlanUsageIndicatorState {
   const isGemini = currentProvider === 'gemini';
-  const quota = useGeminiPlanUsage(isGemini ? { pollMs: BAR_POLL_MS } : { enabled: false });
+  const session = useSessionSupplier();
+  const { quota } = useGeminiPlanUsage({
+    enabled: isGemini,
+    contextBar: { busy: session?.provider === 'gemini' && session.busy, chatVisible: session?.chatVisible },
+  });
   const snapshot = useMemo(
     () => (isGemini && quota !== null ? planUsageSnapshotFromQuota(quota, selectedModel) : null),
     [isGemini, quota, selectedModel],

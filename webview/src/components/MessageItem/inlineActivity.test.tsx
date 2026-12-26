@@ -3,8 +3,11 @@ import { afterEach, describe, it, expect, vi } from 'vitest';
 import { act, cleanup, fireEvent, render } from '@testing-library/react';
 import type { TFunction } from 'i18next';
 import { MessageList } from '../MessageList';
+import { DialogContext } from '../../contexts/DialogContext';
+import { RequestJournalProvider, useRequestJournal, useSheetControl } from '../RequestJournal';
 import type { ClaudeContentBlock, ClaudeMessage, ToolResultBlock } from '../../types';
 import { openFile, sendBridgeEvent } from '../../utils/bridge';
+import { toolActivityExpandPreference } from '../../utils/toolActivityExpandPreference';
 import { groupBlocks } from './groupBlocks';
 
 vi.mock('../../utils/bridge', () => ({ openFile: vi.fn(), sendBridgeEvent: vi.fn() }));
@@ -29,7 +32,38 @@ function view(messages: ClaudeMessage[], provider = 'codex', live = true, result
     findToolResult={result} extractMarkdownContent={() => ''} />;
 }
 
+function Approval({ onClose }: { onClose: () => void }) {
+  const { active, record } = useRequestJournal();
+  useSheetControl(!!active, false, onClose);
+  return <button onClick={() => { record('Allowed'); onClose(); }}>Approve</button>;
+}
+
 describe('shared inline transcript', () => {
+  it.each([
+    ['Bash', [assistant(search), assistant(command, text)]],
+    ['Edit', [assistant(tool('e', 'Edit')), assistant(tool('c', 'Edit'), text)]],
+    ['Bash', [assistant(tool('a', 'Agent'), command, text)]],
+    ['mcp__server__tool', [assistant(tool('c', 'mcp__server__tool'), text)]],
+  ] as const)('keeps a %s approval in its group when a later group reuses the call ID (#%#)', (toolName, rows) => {
+    const dialogs = { currentPermissionRequest: { channelId: 'p', toolUseId: 'c', toolName, inputs: {} } };
+    const close = () => rerender(transcript(false));
+    const transcript = (open: boolean) => (
+      <DialogContext.Provider value={open ? dialogs as React.ContextType<typeof DialogContext> : null}>
+        <RequestJournalProvider>
+          <Approval onClose={close} />
+          {view([...rows, assistant(tool('c', toolName))], 'claude')}
+        </RequestJournalProvider>
+      </DialogContext.Provider>
+    );
+    const { container, getByText, rerender } = render(transcript(true));
+    const groups = container.querySelectorAll('.content-block');
+    expect(container.querySelectorAll('.request-pending')).toHaveLength(1);
+    expect(groups[0].querySelector('.request-pending')).toBeTruthy();
+    fireEvent.click(getByText('Approve'));
+    expect(container.querySelectorAll('.request-record')).toHaveLength(1);
+    expect(groups[0].querySelector('.request-record summary')?.textContent).toContain('Allowed');
+  });
+
   it.each([
     ['claude', 'Bash'], ['codex', 'functions.exec_command'], ['grok', 'run_terminal_cmd'],
     ['kimi', 'Shell'], ['opencode', 'bash'], ['pi', 'bash'], ['omp', 'bash'],
@@ -56,6 +90,43 @@ describe('shared inline transcript', () => {
     expect(expanded()).toEqual(['true', 'false', 'true']);
     rerender(view([...next, assistant(text, tool('l', 'Glob'))], 'different', false));
     expect(expanded()).toEqual(['false', 'false', 'true']);
+  });
+
+  it('expands every activity and edit group when the expand preference is on', () => {
+    toolActivityExpandPreference.set(true);
+    try {
+      const messages = [
+        assistant(tool('c1', 'Bash', { command: 'echo one' })),
+        assistant(text, tool('c2', 'Bash', { command: 'echo two' })),
+        assistant(text,
+          tool('e1', 'Edit', { file_path: '/src/One.ts', old_string: 'a', new_string: 'b' }),
+          tool('e2', 'Edit', { file_path: '/src/Two.ts', old_string: 'a', new_string: 'b' })),
+        assistant(text),
+      ];
+      const { container } = render(view(messages, 'claude', false));
+      const expanded = () => Array.from(
+        container.querySelectorAll('.activity-summary:not(.edit-group-header)'),
+        el => el.getAttribute('aria-expanded'),
+      );
+      const editExpanded = () => container.querySelector('.edit-group-header')?.getAttribute('aria-expanded');
+      expect(expanded()).toEqual(['true', 'true']);
+      expect(editExpanded()).toBe('true');
+      expect(container.querySelectorAll('.file-list-item')).toHaveLength(2);
+
+      // A manual collapse still sticks for that group.
+      fireEvent.click(container.querySelectorAll('.activity-summary')[0]);
+      expect(expanded()).toEqual(['false', 'true']);
+
+      // Turning the preference off returns other groups to follow-latest.
+      act(() => toolActivityExpandPreference.set(false));
+      expect(expanded()).toEqual(['false', 'false']);
+      expect(editExpanded()).toBe('true');
+
+      act(() => toolActivityExpandPreference.set(true));
+      expect(expanded()).toEqual(['false', 'true']);
+    } finally {
+      act(() => toolActivityExpandPreference.set(false));
+    }
   });
 
   it('keeps unanswered calls of earlier groups running while the turn streams', () => {

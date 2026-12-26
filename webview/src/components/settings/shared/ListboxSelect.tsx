@@ -1,3 +1,5 @@
+import Check from 'kubai-icons-react/line/icons/check';
+import ChevronDown from 'kubai-icons-react/line/icons/chevron-down';
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import type { FocusEvent as ReactFocusEvent, KeyboardEvent as ReactKeyboardEvent } from 'react';
 import styles from './listbox-select.module.less';
@@ -5,6 +7,7 @@ import styles from './listbox-select.module.less';
 export interface ListboxSelectOption {
   value: string;
   label: string;
+  count?: number;
 }
 
 interface ListboxSelectProps {
@@ -12,6 +15,7 @@ interface ListboxSelectProps {
   options: ListboxSelectOption[];
   onChange: (value: string) => void;
   ariaLabel: string;
+  compact?: boolean;
   /** Forwarded to the trigger so an external <label htmlFor> still labels the control. */
   id?: string;
   disabled?: boolean;
@@ -48,6 +52,7 @@ const ListboxSelect = ({
   options,
   onChange,
   ariaLabel,
+  compact,
   id,
   disabled = false,
   placement,
@@ -95,14 +100,26 @@ const ListboxSelect = ({
     if (!trigger) {
       return;
     }
-    // getBoundingClientRect() and innerHeight are both viewport-space here, so the
-    // comparison stays valid under the #app CSS zoom used for font scaling.
-    const rect = trigger.getBoundingClientRect();
-    const spaceBelow = window.innerHeight - rect.bottom;
-    const spaceAbove = rect.top;
-    const wanted = Math.min(options.length * MENU_ROW_HEIGHT + 8, MENU_MAX_HEIGHT);
-    setResolvedPlacement(spaceBelow < wanted && spaceAbove > spaceBelow ? 'up' : 'down');
-  }, [open, options.length, placement]);
+    const measure = () => {
+      const rect = trigger.getBoundingClientRect();
+      // Grouped settings panels clip their header and scroll only the rows.
+      // Convert viewport distances to local CSS pixels under the webview zoom.
+      const bounds = compact ? trigger.closest('[data-panel]')?.getBoundingClientRect() : undefined;
+      const scale = trigger.offsetHeight && rect.height ? rect.height / trigger.offsetHeight : 1;
+      const spaceBelow = ((bounds?.bottom ?? window.innerHeight) - rect.bottom) / scale;
+      const spaceAbove = (rect.top - (bounds?.top ?? 0)) / scale;
+      const wanted = Math.min(options.length * MENU_ROW_HEIGHT + 8, MENU_MAX_HEIGHT);
+      const up = spaceBelow < wanted && spaceAbove > spaceBelow;
+      setResolvedPlacement(up ? 'up' : 'down');
+      if (compact) {
+        const room = Math.max(0, (up ? spaceAbove : spaceBelow) - 8);
+        wrapRef.current?.style.setProperty('--listbox-room', `${room}px`);
+      }
+    };
+    measure();
+    window.addEventListener('resize', measure);
+    return () => window.removeEventListener('resize', measure);
+  }, [open, options.length, placement, compact]);
 
   const getOptionElements = useCallback(
     () => Array.from(wrapRef.current?.querySelectorAll<HTMLElement>('[role="option"]') ?? []),
@@ -145,6 +162,7 @@ const ListboxSelect = ({
     switch (event.key) {
       case 'Escape':
         if (open) {
+          event.preventDefault();
           event.stopPropagation();
           closeAndRefocus();
         }
@@ -208,7 +226,7 @@ const ListboxSelect = ({
   };
 
   return (
-    <div className={styles.wrap} ref={wrapRef} onKeyDown={handleKeyDown} onBlur={handleBlur}>
+    <div className={compact ? `${styles.wrap} ${styles.compact}` : styles.wrap} ref={wrapRef} onKeyDown={handleKeyDown} onBlur={handleBlur}>
       <button
         type="button"
         id={id}
@@ -221,9 +239,10 @@ const ListboxSelect = ({
         aria-expanded={open}
         aria-controls={open ? listboxId : undefined}
         aria-label={ariaLabel}
+        title={compact ? selectedLabel : undefined}
       >
         <span className={styles.value}>{selectedLabel}</span>
-        <span className={`codicon codicon-chevron-down ${styles.arrow}`} aria-hidden="true" />
+        <ChevronDown className={styles.arrow} size={14} trigger="none" aria-hidden />
       </button>
 
       {open && (
@@ -250,7 +269,8 @@ const ListboxSelect = ({
                 }}
               >
                 <span className={styles.optionLabel}>{option.label}</span>
-                {selected && <span className="codicon codicon-check" aria-hidden="true" />}
+                {option.count !== undefined && <span>{option.count}</span>}
+                {selected && <Check size={14} trigger="none" aria-hidden />}
               </button>
             );
           })}

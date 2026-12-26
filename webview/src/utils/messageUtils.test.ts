@@ -159,6 +159,57 @@ describe('reconcileMessageKeys', () => {
     expect(next.keys[0]).not.toBe(first.keys[0]);
   });
 
+  it('keeps the prompt anchor through serialized confirmation, history prepend and UUID replay', () => {
+    const optimistic = makeMsg('user', 'check @terminal', { isOptimistic: true, raw: { clientMessageId: 'two' } });
+    const first = reconcileMessageKeys([optimistic], undefined, 'chat');
+    const confirmed = makeMsg('user', 'check Terminal Output', {
+      timestamp: 'confirmed', raw: JSON.stringify({ clientMessageId: 'two', uuid: 'sent' }),
+    });
+    const earlier = makeMsg('user', 'check @terminal', { timestamp: optimistic.timestamp, raw: { clientMessageId: 'one' } });
+    const next = reconcileMessageKeys([earlier, confirmed], first, 'chat');
+    expect(next.keys[1]).toBe(first.keys[0]);
+    expect(next.keys[0]).not.toBe(first.keys[0]);
+    const replay = { ...confirmed, timestamp: 'replayed', raw: { uuid: 'sent' } };
+    expect(reconcileMessageKeys([earlier, replay], next, 'chat').keys).toEqual(next.keys);
+  });
+
+  it('does not reuse a different send’s anchor when timestamps match', () => {
+    const prompt = makeMsg('user', 'continue', { raw: { clientMessageId: 'one' } });
+    const replacement = { ...prompt, raw: { clientMessageId: 'two' } };
+    const previous = reconcileMessageKeys([prompt], undefined, 'chat');
+    expect(reconcileMessageKeys([replacement], previous, 'chat').keys[0]).not.toBe(previous.keys[0]);
+
+    expect(reconcileMessageKeys([replacement, makeMsg('assistant', 'OK')], previous, 'chat').keys[0]).not.toBe(previous.keys[0]);
+  });
+
+  it('does not recycle a client key for a conflicting UUID, even if the original row disappears', () => {
+    const prompt = makeMsg('user', 'continue', { raw: { clientMessageId: 'one', uuid: 'uuid-1' } });
+    const other = { ...prompt, raw: { clientMessageId: 'one', uuid: 'uuid-2' } };
+    const previous = reconcileMessageKeys([prompt], undefined, 'chat');
+    expect(reconcileMessageKeys([other], previous, 'chat').keys[0]).not.toBe(previous.keys[0]);
+    const replay = reconcileMessageKeys([{ ...prompt, raw: { uuid: 'uuid-1' } }], previous, 'chat');
+    expect(reconcileMessageKeys([other], replay, 'chat').keys[0]).not.toBe(previous.keys[0]);
+    const next = reconcileMessageKeys([other, { ...prompt }], previous, 'chat');
+    expect(next.keys[1]).toBe(previous.keys[0]);
+    expect(next.keys[0]).not.toBe(previous.keys[0]);
+  });
+
+  it.each([
+    [{ uuid: 'u1' }, { clientMessageId: 'c2', uuid: 'u1' }],
+    [{ clientMessageId: 'c1' }, { clientMessageId: 'c1', uuid: 'u2' }],
+  ])('retains both IDs through partial replay %o and prefers the exact pair', (partial, conflict) => {
+    const original = makeMsg('user', 'continue', { raw: { clientMessageId: 'c1', uuid: 'u1' } });
+    const first = reconcileMessageKeys([original], undefined, 'chat');
+    const weak = { ...original, raw: partial };
+    const replay = reconcileMessageKeys([weak], first, 'chat');
+    expect(replay.keys).toEqual(first.keys);
+    const replacement = reconcileMessageKeys([{ ...original, raw: conflict }], replay, 'chat');
+    expect(replacement.keys).not.toEqual(first.keys);
+    const prepended = reconcileMessageKeys([weak, { ...original }], replay, 'chat');
+    expect(prepended.keys[1]).toBe(first.keys[0]);
+    expect(prepended.keys[0]).not.toBe(first.keys[0]);
+  });
+
   it('retains one key through turn ID and UUID identity enrichment', () => {
     const turnOnly = { type: 'assistant', content: '', __turnId: 42 } as ClaudeMessage;
     const first = reconcileMessageKeys([turnOnly], undefined, 'session-a');
@@ -1305,6 +1356,52 @@ describe('attachCompactBoundaryMetadata', () => {
 
     expect(result).toHaveLength(1);
     expect((result[0].raw as Record<string, unknown>).compactMetadata).toMatchObject({ trigger: 'auto', preTokens: 1 });
+  });
+
+  it('preserves legacy details and fills missing dates on consecutive summary cards', () => {
+    const first = '2025-12-02T02:01:00Z';
+    const second = 1764727260000;
+    const boundary = (timestamp: string | number): ClaudeMessage => ({
+      type: 'system', raw: { subtype: 'compact_boundary', timestamp },
+    });
+    const legacy = { messagesSummarized: 17, direction: 'from', userContext: 'Keep API notes' };
+    const messages = attachCompactBoundaryMetadata([
+      boundary(first),
+      { type: 'user', raw: { isCompactSummary: true, summarizeMetadata: legacy } },
+      boundary(second),
+      { type: 'user', raw: { isCompactSummary: true, compactMetadata: { preTokens: 13700 } } },
+    ]);
+    const cards = messages.map(row => getContentBlocks({ ...row, type: 'notification' }, () => [], text => text)[0]);
+    expect(cards).toMatchObject([
+      { title: 'chat.compactSummary.summarizedConversation', metadata: { ...legacy, timestamp: first } },
+      { metadata: { preTokens: 13700, timestamp: second } },
+    ]);
+    expect(legacy).not.toHaveProperty('timestamp');
+  });
+
+  it('retains a valid embedded time and source when the boundary also has a timestamp', () => {
+    const summary: ClaudeMessage = { type: 'user', raw: {
+      isCompactSummary: true, compactMetadata: { timestamp: 1707177660123, timestampSource: 'item' },
+    } };
+    const boundary: ClaudeMessage = { type: 'system', raw: {
+      subtype: 'compact_boundary', timestamp: '2025-12-02T02:01:00Z',
+    } };
+    expect(attachCompactBoundaryMetadata([boundary, summary])[0]).toBe(summary);
+  });
+
+  it('reuses a dated pair on a full projection and invalidates it on re-pairing', () => {
+    const cache = new WeakMap();
+    const summary = summaryMessage();
+    const stats = { preTokens: 8000 };
+    const boundary = (timestamp: number): ClaudeMessage => ({
+      type: 'system', raw: { subtype: 'compact_boundary', compactMetadata: stats, timestamp },
+    });
+    const original = boundary(1707177660123);
+    const [paired] = attachCompactBoundaryMetadata([original, summary], cache);
+    expect(attachCompactBoundaryMetadata([original, summary, makeMsg('user', 'next')], cache)[0]).toBe(paired);
+    const [changed] = attachCompactBoundaryMetadata([boundary(1764524100456), summary], cache);
+    expect(changed.raw).toMatchObject({ compactMetadata: { ...stats, timestamp: 1764524100456 } });
+    expect(stats).not.toHaveProperty('timestamp');
   });
 
   it('pairs across intermediate messages between boundary and summary', () => {

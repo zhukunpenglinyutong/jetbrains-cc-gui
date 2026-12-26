@@ -49,21 +49,6 @@ export const truncatePathFromStart = (path: string, maxLength = 36) => {
 };
 
 /**
- * Format timestamp to time string (HH:mm)
- * @param timestamp - ISO timestamp string
- * @returns Formatted time string or empty string if invalid
- */
-export const formatTime = (timestamp?: string): string => {
-  if (!timestamp) return '';
-  try {
-    const date = new Date(timestamp);
-    return date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false });
-  } catch (e) {
-    return '';
-  }
-};
-
-/**
  * Format seconds to countdown string (mm:ss)
  * @param seconds - Total seconds to format
  * @returns Formatted countdown string (e.g., "4:59")

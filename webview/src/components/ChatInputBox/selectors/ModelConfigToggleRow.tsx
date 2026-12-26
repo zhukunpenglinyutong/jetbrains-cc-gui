@@ -1,6 +1,8 @@
+import { PreviewTrigger } from '../../settings/preview/SettingRow';
 import Switch from 'antd/es/switch';
 
 interface ModelConfigToggleRowProps {
+  preview: 'ultra' | 'sandbox';
   visible: boolean;
   enabled: boolean;
   testId: string;
@@ -12,6 +14,7 @@ interface ModelConfigToggleRowProps {
 
 /** Shared boolean switch row inside ModelConfigDropdown with keyboard accessibility. */
 export function ModelConfigToggleRow({
+  preview,
   visible,
   enabled,
   testId,
@@ -24,30 +27,13 @@ export function ModelConfigToggleRow({
   return (
     <div
       className="selector-option"
-      data-testid={testId}
-      role="switch"
-      aria-label={label}
-      aria-checked={enabled}
-      tabIndex={0}
-      style={{ justifyContent: 'space-between', cursor: 'pointer' }}
+      style={{ justifyContent: 'space-between', cursor: 'default' }}
       title={description}
       onMouseEnter={onHover}
-      onClick={(event) => { event.stopPropagation(); onChange?.(!enabled); }}
-      onKeyDown={(event) => {
-        if (event.key !== 'Enter' && event.key !== ' ') return;
-        event.preventDefault();
-        event.stopPropagation();
-        onChange?.(!enabled);
-      }}
     >
-      <span>{label}</span>
-      <Switch
-        size="small"
-        checked={enabled}
-        tabIndex={-1}
-        aria-hidden="true"
-        onClick={(checked, event) => { event.stopPropagation(); onChange?.(checked); }}
-      />
+      <PreviewTrigger id={preview} label={label} />
+      <Switch data-testid={testId} size="small" aria-label={label} checked={enabled}
+        onClick={(checked, event) => { event.stopPropagation(); onChange?.(checked); }} />
     </div>
   );
 }

@@ -609,12 +609,11 @@ describe('useMessageQueue', () => {
     });
     act(() => {
       result.current.queueApi.markSteering(ids[1]);
-      result.current.queueApi.markSteered(ids[2]);
+      result.current.queueApi.removeSteeredRow(ids[2]);
       result.current.queueApi.markSteeredFailed(ids[3]);
     });
 
-    // A delivered steer row is removed entirely — the message already lives
-    // in the conversation. Only the steering / failed rows remain in the queue.
+    // Only unresolved rows remain after a fold.
     expect(result.current.queueApi.queue.map(item => item.status)).toEqual([
       undefined, 'steering', 'steered-failed',
     ]);
@@ -625,7 +624,7 @@ describe('useMessageQueue', () => {
       result.current.setLoading(false);
     });
 
-    // No settled row may auto-send; the delivered row is gone from the queue.
+    // A delivered row must never be handed back to the dispatcher.
     expect(onExecute).toHaveBeenCalledExactlyOnceWith('queued row', undefined, {});
     expect(result.current.queueApi.queue.map(item => item.content)).toEqual([
       'steering row', 'failed row',
@@ -707,21 +706,90 @@ describe('useMessageQueue', () => {
     expect(result.current.queueApi.queue.map(item => item.content)).toEqual(['third']);
   });
 
-  it('requeue ignores rows that are not steered-failed', () => {
+  it('requeue ignores a live steering row but releases settled ones', () => {
+    // A live attempt owns the row: the state machine still settles it, so
+    // requeue must not touch a steering row without the recovery marker.
+    // The two settled outcomes are both retryable with ONE call (opinion 5).
     const { result } = renderQueue(true);
     let steeringId = '';
+    let unconfirmedId = '';
+    let failedId = '';
 
     act(() => {
       steeringId = result.current.queueApi.enqueue('in flight');
+      unconfirmedId = result.current.queueApi.enqueue('sent once');
+      failedId = result.current.queueApi.enqueue('failed');
     });
     act(() => {
       result.current.queueApi.markSteering(steeringId);
+      result.current.queueApi.markSteering(unconfirmedId);
+      result.current.queueApi.markSteeredUnconfirmed(unconfirmedId);
+      result.current.queueApi.markSteering(failedId);
+      result.current.queueApi.markSteeredFailed(failedId, 'turn_failed');
     });
     act(() => {
       result.current.queueApi.requeue(steeringId);
+      result.current.queueApi.requeue(unconfirmedId);
+      result.current.queueApi.requeue(failedId);
     });
 
-    expect(result.current.queueApi.queue[0].status).toBe('steering');
+    expect(result.current.queueApi.queue.find(row => row.id === steeringId)!.status).toBe('steering');
+    const unconfirmed = result.current.queueApi.queue.find(row => row.id === unconfirmedId)!;
+    expect(unconfirmed.status).toBeUndefined();
+    const failed = result.current.queueApi.queue.find(row => row.id === failedId)!;
+    expect(failed.status).toBeUndefined();
+    expect(failed.steerReason).toBeUndefined();
+  });
+
+  it('requeues a marker-carrying steered row without leaving it stuck in review', () => {
+    // Opinion 5: the two-step limit came from the dispatching marker surviving
+    // the retry — the row looked queued yet the dispatcher skipped it, so a
+    // second action was needed. One requeue call now clears status, reason and
+    // the recovery marker together, keeping the row in place.
+    const { result, onExecute } = renderQueue(true);
+    let failedId = '';
+    act(() => {
+      result.current.queueApi.enqueue('first');
+      failedId = result.current.queueApi.enqueue('failed row');
+    });
+    act(() => {
+      result.current.queueApi.markSteering(failedId);
+      result.current.queueApi.markSteeredFailed(failedId, 'turn_failed');
+    });
+    // A restored backup row re-enters the queue carrying the review marker
+    // (the cold-restart shape): restore keeps the payload it was handed.
+    act(() => { result.current.queueApi.requeue(failedId); });
+
+    const retried = result.current.queueApi.queue.find(item => item.id === failedId)!;
+    expect(retried.status).toBeUndefined();
+    expect(retried.steerReason).toBeUndefined();
+    expect(retried.dispatching).toBeUndefined();
+    expect(result.current.queueApi.queue.map(item => item.content)).toEqual(['first', 'failed row']);
+
+    act(() => { result.current.setLoading(false); });
+    // Dispatched in queue order (older 'first' runs ahead of the retried row).
+    expect(onExecute).toHaveBeenCalledExactlyOnceWith('first', undefined, {});
+  });
+
+  it('requeue keeps quotes and draft payload while returning the row to queued', () => {
+    const { result } = renderQueue(true);
+    let failedId = '';
+    act(() => {
+      failedId = result.current.queueApi.enqueue('look ' + makeQuoteToken(registerQuote('quoted bit')));
+    });
+    const before = result.current.queueApi.queue[0];
+    act(() => {
+      result.current.queueApi.markSteering(failedId);
+      result.current.queueApi.markSteeredFailed(failedId);
+    });
+    act(() => {
+      result.current.queueApi.requeue(failedId);
+    });
+    const after = result.current.queueApi.queue[0];
+    expect(after.id).toBe(failedId);
+    expect(after.quotes).toEqual(before.quotes);
+    expect(after.content).toBe(before.content);
+    expect(after.status).toBeUndefined();
   });
 
   it('restore clears a rejected row in place and re-inserts a missing one at the head', () => {

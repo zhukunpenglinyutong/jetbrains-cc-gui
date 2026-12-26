@@ -11,6 +11,7 @@ import type { ToastMessage } from '../../Toast';
 
 export interface UseServerManagementOptions {
   isCodexMode: boolean;
+  toggleClaude?: (server: McpServer) => Promise<boolean>;
   messagePrefix: string;
   cacheKeys: CacheKeys;
   setServerTools: React.Dispatch<React.SetStateAction<ServerToolsState>>;
@@ -34,6 +35,7 @@ export interface UseServerManagementReturn {
  */
 export function useServerManagement({
   isCodexMode,
+  toggleClaude,
   messagePrefix,
   cacheKeys,
   setServerTools,
@@ -102,6 +104,10 @@ export function useServerManagement({
 
   // Toggle server enabled state
   const handleToggleServer = useCallback((server: McpServer, enabled: boolean) => {
+    if (!isCodexMode && enabled && server.globalDisabled) {
+      onToast(t('mcp.globalEnableRequired'), 'error');
+      return;
+    }
     // Set apps based on current provider mode
     const updatedServer: McpServer = {
       ...server,
@@ -113,7 +119,8 @@ export function useServerManagement({
       }
     };
 
-    sendToJava(`toggle_${messagePrefix}mcp_server`, updatedServer);
+    if (!isCodexMode && toggleClaude) void toggleClaude(updatedServer);
+    else sendToJava(`toggle_${messagePrefix}mcp_server`, updatedServer);
 
     // A toggle invalidates the previous tool result. This forces a fresh
     // tools/list request after the server becomes connected again.
@@ -124,17 +131,7 @@ export function useServerManagement({
       return next;
     });
 
-    if (!isCodexMode) {
-      onToast(
-        enabled
-          ? `${t('mcp.enabled')} ${server.name || server.id}`
-          : `${t('mcp.disabled')} ${server.name || server.id}`,
-        'success'
-      );
-      loadServers();
-      loadServerStatus();
-    }
-  }, [isCodexMode, messagePrefix, cacheKeys, setServerTools, onToast, t, loadServers, loadServerStatus]);
+  }, [isCodexMode, messagePrefix, cacheKeys, setServerTools, onToast, t, toggleClaude]);
 
   return {
     serverRefreshStates,

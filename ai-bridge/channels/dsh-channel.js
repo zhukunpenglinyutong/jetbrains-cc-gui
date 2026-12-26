@@ -83,6 +83,7 @@ export async function handleDshCommand(command, args, stdinData) {
         console.log(JSON.stringify({
           success: true,
           provider: 'dsh',
+          hostRunning: true,
           origin: handle.origin,
           ownership: handle.ownership,
           describe: handle.describe,
@@ -94,8 +95,13 @@ export async function handleDshCommand(command, args, stdinData) {
     }
 
     case 'stopHost': {
-      const result = await stopSpawnedHost(runtimeSettingsFromEnv());
-      console.log(JSON.stringify({ provider: 'dsh', ...result }));
+      const settings = runtimeSettingsFromEnv();
+      const result = await stopSpawnedHost(settings);
+      // A no-op stop may mean another window now owns the host.
+      const status = result.success && !result.stopped
+        ? await collectDshStatus(settings)
+        : { hostRunning: result.stopped ? false : undefined };
+      console.log(JSON.stringify({ provider: 'dsh', ...status, ...result }));
       break;
     }
 

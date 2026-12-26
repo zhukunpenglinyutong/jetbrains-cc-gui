@@ -21,6 +21,8 @@ import {
   emitToolUseMessage,
   emitUsage,
   isNonEmptySessionId,
+  normalizeSessionId,
+  rejectInvalidResume,
   safePromptArg,
 } from '../../utils/marker-protocol.js';
 import {
@@ -45,25 +47,13 @@ function firstNonEmptyStr(candidates) {
   return null;
 }
 
-function findSessionId(node, depth = 0) {
-  if (!node || typeof node !== 'object' || depth > 6) return null;
-  if (Array.isArray(node)) {
-    for (const item of node) {
-      const found = findSessionId(item, depth + 1);
-      if (found) return found;
-    }
-    return null;
-  }
-  for (const key of ['session_id', 'sessionId', 'sessionID']) {
-    const value = node[key];
-    if (typeof value === 'string' && isNonEmptySessionId(value)) {
-      return value.trim();
-    }
-  }
-  for (const value of Object.values(node)) {
-    if (value && typeof value === 'object') {
-      const found = findSessionId(value, depth + 1);
-      if (found) return found;
+function findSessionId(event) {
+  // Only the envelope and its part identify this conversation. Tool data can
+  // refer to other sessions. An invalid envelope ID must leave the binding alone.
+  for (const source of [event, event.part]) {
+    if (!source || typeof source !== 'object') continue;
+    for (const key of ['sessionID', 'sessionId', 'session_id']) {
+      if (Object.hasOwn(source, key)) return normalizeSessionId(source[key]) || null;
     }
   }
   return null;
@@ -236,6 +226,11 @@ export function parseOpenCodeEvent(line) {
     return sessionId ? { kind: 'session', sessionId } : { kind: 'other' };
   }
 
+  if (lower === 'reasoning_delta' || lower.includes('reasoning') || lower.includes('think')) {
+    const text = extractTextDelta(event);
+    if (text) return { kind: 'thought', data: text, sessionId };
+  }
+
   if (
     lower === 'text'
     || lower === 'content_delta'
@@ -250,11 +245,6 @@ export function parseOpenCodeEvent(line) {
   ) {
     const text = extractTextDelta(event);
     if (text) return { kind: 'text', data: text, sessionId };
-  }
-
-  if (lower === 'reasoning_delta' || lower.includes('reasoning') || lower.includes('think')) {
-    const text = extractTextDelta(event);
-    if (text) return { kind: 'thought', data: text, sessionId };
   }
 
   if (lower === 'tool_use' || lower === 'tool_call' || lower.includes('tool')) {
@@ -369,7 +359,7 @@ export function createOpenCodeEventDispatcher(sink) {
           sink.toolUse({ id: event.id, name: event.name, input: event.input });
         }
         if (
-          (event.status === 'completed' || event.status === 'error')
+          (event.status === 'completed' || event.status === 'error' || event.status === 'failed')
           && !seenToolResults.has(event.id)
         ) {
           seenToolResults.add(event.id);
@@ -461,6 +451,7 @@ export async function sendMessage(
   thinking = true,
   permissionMode = ''
 ) {
+  if (rejectInvalidResume(sessionId)) return;
   beginStream();
 
   let imagePaths = [];
@@ -486,7 +477,7 @@ export async function sendMessage(
     thinking: thinking !== false,
     autoApprove,
   });
-  let resolvedSessionId = isNonEmptySessionId(sessionId) ? sessionId.trim() : null;
+  let resolvedSessionId = normalizeSessionId(sessionId);
   if (resolvedSessionId) {
     emitSessionId(resolvedSessionId);
   }

@@ -1,3 +1,6 @@
+import RotateCcwIcon from 'kubai-icons-react/line/icons/rotate-ccw';
+import InfoIcon from 'kubai-icons-react/line/icons/info';
+import type { KubaiIconComponent } from 'kubai-icons-react/line';
 import { useState, useRef, useEffect } from 'react';
 import styles from './style.module.less';
 import { useTranslation } from 'react-i18next';
@@ -12,7 +15,7 @@ interface ColorPreset {
 }
 
 interface ColorSettingSectionProps {
-  iconClassName: string;
+  icon: KubaiIconComponent;
   i18nPrefix: string;
   resolvedTheme: 'light' | 'dark';
   darkPresets: ColorPreset[];
@@ -24,7 +27,7 @@ interface ColorSettingSectionProps {
 }
 
 const ColorSettingSection = ({
-  iconClassName,
+  icon: Icon,
   i18nPrefix,
   resolvedTheme,
   darkPresets,
@@ -77,7 +80,7 @@ const ColorSettingSection = ({
   return (
     <div className={styles.bgColorSection}>
       <div className={styles.fieldHeader}>
-        <span className={iconClassName} />
+        <Icon size={16} trigger="none" />
         <span className={styles.fieldLabel}>{t(`${i18nPrefix}.label`)}</span>
       </div>
 
@@ -138,14 +141,14 @@ const ColorSettingSection = ({
             onClick={handleResetColor}
             title={t(`${i18nPrefix}.reset`)}
           >
-            <span className="codicon codicon-discard" />
+            <RotateCcwIcon size={16} trigger="none" />
             {t(`${i18nPrefix}.reset`)}
           </button>
         )}
       </div>
 
       <small className={styles.formHint}>
-        <span className="codicon codicon-info" />
+        <InfoIcon size={16} trigger="none" />
         <span>{t(`${i18nPrefix}.hint`)}</span>
       </small>
     </div>

@@ -107,6 +107,23 @@ public class ClaudeSession {
             this(type, content);
             this.raw = raw;
         }
+
+        /**
+         * Creates an error row carrying the submission that failed.
+         *
+         * @param content error text
+         * @param clientMessageId submission identity, when available
+         * @return error message
+         */
+        public static Message error(String content, String clientMessageId) {
+            Message message = new Message(Type.ERROR, content);
+            if (clientMessageId != null) {
+                // A failed startup can reach the page without its user-message prefix.
+                message.raw = new JsonObject();
+                message.raw.addProperty("clientMessageId", clientMessageId);
+            }
+            return message;
+        }
     }
 
     /**
@@ -299,7 +316,7 @@ public class ClaudeSession {
         this.providerRouter = new SessionProviderRouter(
                 claudeSDKBridge, codexSDKBridge, cliBridges, this.grokSDKBridge, this.zcodeSDKBridge);
         this.steerService = new SessionSteerService(
-                claudeSDKBridge, callbackFacade::notifySteerReceipt);
+                claudeSDKBridge, codexSDKBridge, callbackFacade::notifySteerReceipt);
         this.sendService = new SessionSendService(
                 project,
                 state,
@@ -1058,7 +1075,9 @@ public class ClaudeSession {
         String requestedClientMessageId = effectivePrefs.clientMessageId();
         String clientMessageId = requestedClientMessageId == null || requestedClientMessageId.trim().isEmpty()
                 ? "cm-" + UUID.randomUUID() : requestedClientMessageId;
-        if ("codex".equals(state.getProvider()) && userMessage.raw != null) {
+        // Claude can expand references before the first snapshot, so text alone cannot identify the optimistic send.
+        String provider = this.state.getProvider();
+        if (userMessage.raw != null && ("codex".equals(provider) || "claude".equals(provider))) {
             userMessage.raw.addProperty("clientMessageId", clientMessageId);
         }
         Object turnOwner = sendService.updateSessionStateForSend(userMessage, normalizedInput);
@@ -1385,8 +1404,9 @@ public class ClaudeSession {
     /**
      * Inject a queued message into the live turn of this session.
      *
-     * <p>Only Claude can steer; any other provider is refused before a dispatch
-     * so the webview row can return to the queue. The session id and epoch are
+     * <p>Only providers with a live steer bridge can accept this request;
+     * unsupported providers are refused before a dispatch so the webview row
+     * can return to the queue. The session id and epoch are
      * read here, under the bound state, rather than passed in by the handler.
      *
      * @param steerId     webview attempt id, echoed back unchanged
@@ -1399,7 +1419,7 @@ public class ClaudeSession {
             String text,
             List<Attachment> attachments
     ) {
-        return steer(steerId, text, attachments, null, null);
+        return steer(steerId, text, attachments, null, null, null);
     }
 
     /**
@@ -1427,8 +1447,77 @@ public class ClaudeSession {
             String payloadSessionId,
             String payloadEpoch
     ) {
+        return steer(steerId, text, attachments, null, payloadSessionId, payloadEpoch);
+    }
+
+    /**
+     * Inject a queued message into the live turn of this session, using the
+     * identity the webview captured when it steered.
+     *
+     * <p>Same as {@link #steer(String, String, List, String, String)} but the
+     * selected file references are injected into the message text before the
+     * dispatch, matching the normal Codex send path (the CLI must see the
+     * referenced file as part of the steered prompt, never only the raw text).
+     *
+     * @param steerId             webview attempt id, echoed back unchanged
+     * @param text                user text, references resolved by this session
+     * @param attachments         optional attachments
+     * @param fileTagPaths        selected file references, or null
+     * @param payloadSessionId    session id captured by the webview, or null
+     * @param payloadEpoch        runtime epoch captured by the webview, or null
+     * @return completion of the dispatch attempt
+     */
+    public CompletableFuture<Void> steer(
+            String steerId,
+            String text,
+            List<Attachment> attachments,
+            List<String> fileTagPaths,
+            String payloadSessionId,
+            String payloadEpoch
+    ) {
+        return steer(steerId, text, attachments, fileTagPaths, payloadSessionId, payloadEpoch, null, null);
+    }
+
+    /**
+     * Inject a queued message into the live turn of this session, aiming it at
+     * the native turn identity the webview recorded when the steer was clicked.
+     *
+     * @param threadId native thread captured at click time, or null
+     * @param turnId   native turn captured at click time, or null
+     * @return completion of the dispatch attempt
+     */
+    public CompletableFuture<Void> steer(
+            String steerId,
+            String text,
+            List<Attachment> attachments,
+            List<String> fileTagPaths,
+            String payloadSessionId,
+            String payloadEpoch,
+            String threadId,
+            String turnId
+    ) {
+        return steer(steerId, text, attachments, fileTagPaths, payloadSessionId, payloadEpoch,
+                threadId, turnId, null);
+    }
+
+    /**
+     * Inject a steer carrying the selected Codex skill identities.
+     *
+     * @param skills Codex skill identity entries ({@code {name, path}}), or null
+     */
+    public CompletableFuture<Void> steer(
+            String steerId,
+            String text,
+            List<Attachment> attachments,
+            List<String> fileTagPaths,
+            String payloadSessionId,
+            String payloadEpoch,
+            String threadId,
+            String turnId,
+            com.google.gson.JsonArray skills
+    ) {
         String provider = state.getProvider();
-        if (!"claude".equals(provider)) {
+        if (!"claude".equals(provider) && !"codex".equals(provider)) {
             JsonObject receipt = new JsonObject();
             receipt.addProperty("steerId", steerId != null ? steerId : "");
             receipt.addProperty("sessionId", state.getSessionId() != null ? state.getSessionId() : "");
@@ -1437,18 +1526,58 @@ public class ClaudeSession {
             callbackFacade.notifySteerReceipt(receipt);
             return CompletableFuture.completedFuture(null);
         }
+        if ("codex".equals(provider) && (payloadSessionId == null || !payloadSessionId.equals(state.getSessionId())
+                || !payloadSessionId.equals(threadId) || turnId == null || turnId.isBlank()
+                || payloadEpoch == null || payloadEpoch.isBlank())) {
+            JsonObject receipt = new JsonObject();
+            receipt.addProperty("sessionId", payloadSessionId);
+            receipt.addProperty("threadId", threadId);
+            receipt.addProperty("turnId", turnId);
+            receipt.addProperty("runtimeSessionEpoch", payloadEpoch);
+            receipt.addProperty("steerId", steerId);
+            receipt.addProperty("status", SteerReceiptMapper.REJECTED);
+            receipt.addProperty("reason", "no_active_turn");
+            callbackFacade.notifySteerReceipt(receipt);
+            return CompletableFuture.completedFuture(null);
+        }
         String sessionId = payloadSessionId != null && !payloadSessionId.isBlank()
                 ? payloadSessionId : state.getSessionId();
         String runtimeSessionEpoch = payloadEpoch != null && !payloadEpoch.isBlank()
                 ? payloadEpoch : state.getRuntimeSessionEpoch();
         String resolvedText = contextService.resolveReferences(text);
+        String steeredText = withFileTagContext(resolvedText, fileTagPaths);
         return steerService.steer(
                 provider,
                 sessionId,
                 runtimeSessionEpoch,
                 steerId,
-                resolvedText,
-                attachments);
+                steeredText,
+                attachments,
+                threadId,
+                turnId,
+                skills);
+    }
+
+    /**
+     * Append the selected file references as an explicit context block, using
+     * the same WSL-normalized path conversion as a normal Codex send so the
+     * daemon can open the referenced files.
+     */
+    private String withFileTagContext(String text, List<String> fileTagPaths) {
+        if (fileTagPaths == null || fileTagPaths.isEmpty()) {
+            return text;
+        }
+        StringBuilder appended = new StringBuilder(text != null ? text : "");
+        for (String path : fileTagPaths) {
+            if (path == null || path.isBlank()) {
+                continue;
+            }
+            String nodePath = path.startsWith("terminal://") ? path
+                    : (codexSDKBridge != null ? codexSDKBridge.normalizePathForNode(path) : path);
+            appended.append("\n\n## Referenced File\n\n")
+                    .append("The user referenced `").append(nodePath).append("`; read it to answer.\n");
+        }
+        return appended.toString();
     }
 
     /**
@@ -1482,34 +1611,54 @@ public class ClaudeSession {
      * @return completion of the probe
      */
     public CompletableFuture<Void> requestSteerCapabilities() {
+        return requestSteerCapabilities("");
+    }
+
+    public CompletableFuture<Void> requestSteerCapabilities(String requestId) {
         String sessionId = state.getSessionId();
-        if (!"claude".equals(state.getProvider()) || claudeSDKBridge == null) {
-            // No Claude bridge means no live runtime to probe; advertising
-            // steer:true here would render a button every steer would then reject.
-            publishSteerCapabilities(sessionId, false);
+        String provider = state.getProvider();
+        if (!"claude".equals(provider) && !"codex".equals(provider)) {
+            publishSteerCapabilities(sessionId, provider, requestId, false, null);
             return CompletableFuture.completedFuture(null);
         }
-        return claudeSDKBridge.getCapabilities(sessionId).handle((caps, error) -> {
-            // Read the field off the {"steer": ...} object: getAsJsonPrimitive()
-            // on the object itself throws IllegalStateException, which silently
-            // killed publishSteerCapabilities so an explicit steer:false never
-            // reached the webview (review round 2, item 3).
-            boolean steer = false;
-            if (error == null && caps != null && caps.has("steer")) {
-                com.google.gson.JsonElement field = caps.get("steer");
-                if (field != null && field.isJsonPrimitive() && field.getAsJsonPrimitive().isBoolean()) {
-                    steer = field.getAsBoolean();
-                }
+        CompletableFuture<JsonObject> probe = "claude".equals(provider)
+                ? (claudeSDKBridge != null
+                    ? claudeSDKBridge.getCapabilities(sessionId)
+                    : CompletableFuture.completedFuture(null))
+                : (codexSDKBridge != null
+                    ? codexSDKBridge.getCapabilities(sessionId)
+                    : CompletableFuture.completedFuture(null));
+        return probe.handle((caps, error) -> {
+            if (!Objects.equals(sessionId, state.getSessionId()) || !Objects.equals(provider, state.getProvider())) {
+                return null;
             }
-            publishSteerCapabilities(sessionId, steer);
+            boolean steer = error == null && "true".equals(primitiveField(caps, "steer"));
+            publishSteerCapabilities(sessionId, provider, requestId, steer, caps);
             return null;
         });
     }
 
-    private void publishSteerCapabilities(String sessionId, boolean steer) {
+    private static String primitiveField(JsonObject object, String name) {
+        if (object == null || !object.has(name) || object.get(name).isJsonNull()
+                || !object.get(name).isJsonPrimitive()) {
+            return null;
+        }
+        return object.get(name).getAsString();
+    }
+
+    private void publishSteerCapabilities(String sessionId, String provider, String requestId,
+                                          boolean steer, JsonObject caps) {
         JsonObject capabilities = new JsonObject();
         capabilities.addProperty("sessionId", sessionId != null ? sessionId : "");
+        capabilities.addProperty("provider", provider);
+        capabilities.addProperty("requestId", requestId);
         capabilities.addProperty("steer", steer);
+        for (String field : List.of("threadId", "turnId", "runtimeSessionEpoch")) {
+            String value = primitiveField(caps, field);
+            if (value != null && !value.isBlank()) {
+                capabilities.addProperty(field, value);
+            }
+        }
         callbackFacade.notifySteerCapabilities(capabilities);
     }
 
@@ -1527,10 +1676,15 @@ public class ClaudeSession {
         steerService.onTerminalReceipt(steerId);
     }
 
+    public boolean settleCodexSteer(JsonObject receipt) {
+        return steerService.settleCodexSteer(receipt);
+    }
+
     /**
      * Rotate the runtime session epoch.
      */
     public String rotateRuntimeSessionEpoch() {
+        steerService.onSessionReplaced(null);
         String epoch = state.rotateRuntimeSessionEpoch();
         LOG.info("[Lifecycle] Rotated runtime session epoch to: " + epoch);
         return epoch;

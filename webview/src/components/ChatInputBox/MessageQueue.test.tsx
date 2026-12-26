@@ -108,6 +108,27 @@ describe('MessageQueue', () => {
     expect(screen.queryAllByTitle('chat.queue.steer')).toHaveLength(0);
   });
 
+  it('hides the steer action on a command row and keeps it on custom commands', () => {
+    // A slash command cannot be inserted into the running turn: it would
+    // arrive as literal text instead of doing what it stands for.
+    const onSteer = vi.fn();
+    const queue: QueuedMessage[] = [
+      { id: 'q-1', content: '/plan rewrite the parser', queuedAt: 1 },
+      { id: 'q-2', content: '/compact', queuedAt: 2 },
+      { id: 'q-3', content: '/foo custom prompt', queuedAt: 3 },
+      { id: 'q-4', content: 'plain follow-up', queuedAt: 4 },
+    ];
+    render(<MessageQueue queue={queue} onRemove={vi.fn()} onSteer={onSteer} canSteer t={t} />);
+
+    // Only the custom command and the plain row offer a steer button; the rows
+    // render in reverse queue order.
+    const steerButtons = screen.getAllByTitle('chat.queue.steer');
+    expect(steerButtons).toHaveLength(2);
+    fireEvent.click(steerButtons[0]);
+    fireEvent.click(steerButtons[1]);
+    expect(onSteer.mock.calls.map(([id]) => id)).toEqual(['q-4', 'q-3']);
+  });
+
   it('offers Send now only on queued rows', () => {
     const queue: QueuedMessage[] = [
       { id: 'q-1', content: 'queued', queuedAt: 1 },
@@ -117,6 +138,51 @@ describe('MessageQueue', () => {
     render(<MessageQueue queue={queue} onRemove={vi.fn()} onSendNow={vi.fn()} t={t} />);
     expect(screen.getAllByTitle('chat.queue.sendNow')).toHaveLength(1);
     expect(screen.getByRole('button', { name: 'chat.queue.sendNowLabel:1' })).toBeTruthy();
+  });
+
+  it('names each steered row state on the row itself', () => {
+    // The queue row is the only place the user can see what happened to a
+    // steered message, so every state must carry its own readable label.
+    const tWithDefaults = ((key: string, options?: Record<string, unknown>) =>
+      (options?.defaultValue as string | undefined) ?? key) as unknown as TFunction;
+    const queue: QueuedMessage[] = [
+      { id: 'q-1', content: 'in flight', queuedAt: 1, status: 'steering' },
+      { id: 'q-2', content: 'inserted', queuedAt: 2, status: 'steered' },
+      { id: 'q-3', content: 'sent', queuedAt: 3, status: 'steered-unconfirmed' },
+      { id: 'q-4', content: 'not delivered', queuedAt: 4, status: 'steered-failed', steerReason: 'turn_failed' },
+      { id: 'q-5', content: 'refused', queuedAt: 5, steerReason: 'no_active_turn' },
+    ];
+    const { container } = render(<MessageQueue queue={queue} onRemove={vi.fn()} t={tWithDefaults} />);
+
+    const states = Array.from(container.querySelectorAll('.message-queue-state'));
+    expect(states).toHaveLength(5);
+    // Every state names itself. The rows render in reverse queue order, so the
+    // last queued row comes first.
+    expect(states[0].textContent).toContain('Insertion refused');
+    expect(states[1].textContent).toContain('Not delivered');
+    expect(states[2].textContent).toContain('Sent, not confirmed');
+    expect(states[3].textContent).toContain('Inserted into this turn');
+    expect(states[4].textContent).toContain('Inserting into this turn');
+    // Each row carries its own state.
+    expect(container.querySelectorAll('[data-queue-state]')).toHaveLength(5);
+    expect(container.querySelectorAll('[data-queue-state="steering"]')).toHaveLength(1);
+    expect(container.querySelectorAll('[data-queue-state="steered"]')).toHaveLength(1);
+    expect(container.querySelectorAll('[data-queue-state="steered-unconfirmed"]')).toHaveLength(1);
+    expect(container.querySelectorAll('[data-queue-state="steered-failed"]')).toHaveLength(1);
+  });
+
+  it('does not claim an insertion for a row that was only sent', () => {
+    // The neutral state must never read as a confirmed insertion.
+    const tWithDefaults = ((key: string, options?: Record<string, unknown>) =>
+      (options?.defaultValue as string | undefined) ?? key) as unknown as TFunction;
+    const queue: QueuedMessage[] = [
+      { id: 'q-1', content: 'sent', queuedAt: 1, status: 'steered-unconfirmed' },
+    ];
+    const { container } = render(<MessageQueue queue={queue} onRemove={vi.fn()} t={tWithDefaults} />);
+
+    const state = container.querySelector('.message-queue-state')!;
+    expect(state.textContent).not.toContain('Inserted into this turn');
+    expect(state.getAttribute('data-queue-state')).toBe('steered-unconfirmed');
   });
 
   it('hides edit and drag controls for non-queued rows', () => {
@@ -189,6 +255,53 @@ describe('MessageQueue', () => {
     expect(removeButtons).toHaveLength(1);
     fireEvent.click(removeButtons[0]);
     expect(onRemove).toHaveBeenCalledExactlyOnceWith('q-2');
+  });
+
+  it('gives an orphan steering row restored from a cold restart both discard and retry', () => {
+    // Opinion 5: the saved steering row had no recovery controls at all. It
+    // carries the backup's `dispatching` marker and no live attempt, so the
+    // user must be able to discard it (remove) and to retry it (requeue).
+    const onRemove = vi.fn();
+    const onRequeue = vi.fn();
+    const queue: QueuedMessage[] = [
+      { id: 'q-1', content: 'orphan steering', queuedAt: 1, status: 'steering', dispatching: true },
+    ];
+    render(<MessageQueue queue={queue} onRemove={onRemove} onRequeue={onRequeue} t={t} />);
+
+    expect(screen.getAllByTitle('chat.queue.remove')).toHaveLength(1);
+    fireEvent.click(document.querySelectorAll('.message-queue-requeue')[0]);
+    fireEvent.click(document.querySelector('.confirm-dialog .confirm-button')!);
+    expect(onRequeue).toHaveBeenCalledExactlyOnceWith('q-1');
+  });
+
+  it('offers retry and discard for a steered-unconfirmed row', () => {
+    const onRemove = vi.fn();
+    const onRequeue = vi.fn();
+    const queue: QueuedMessage[] = [
+      { id: 'q-1', content: 'sent once', queuedAt: 1, status: 'steered-unconfirmed' },
+    ];
+    render(<MessageQueue queue={queue} onRemove={onRemove} onRequeue={onRequeue} t={t} />);
+
+    expect(document.querySelectorAll('.message-queue-requeue')).toHaveLength(1);
+    // Discard stays available: the row may already live in the transcript.
+    expect(screen.getAllByTitle('chat.queue.remove')).toHaveLength(1);
+    fireEvent.click(document.querySelectorAll('.message-queue-requeue')[0]);
+    fireEvent.click(document.querySelector('.confirm-dialog .confirm-button')!);
+    expect(onRequeue).toHaveBeenCalledExactlyOnceWith('q-1');
+  });
+
+  it('keeps a live (non-orphan) steering row without retry or discard', () => {
+    // A live attempt still owns the row: neither control may break it, matching
+    // the pre-fix behaviour for in-flight steers (no dispatching marker).
+    const onRequeue = vi.fn();
+    const onRemove = vi.fn();
+    const queue: QueuedMessage[] = [
+      { id: 'q-1', content: 'in flight', queuedAt: 1, status: 'steering' },
+    ];
+    render(<MessageQueue queue={queue} onRemove={onRemove} onRequeue={onRequeue} t={t} />);
+
+    expect(document.querySelectorAll('.message-queue-requeue')).toHaveLength(0);
+    expect(screen.queryAllByTitle('chat.queue.remove')).toHaveLength(0);
   });
 
   it('keeps a pinned row at its original index when the queued rows are reordered', () => {

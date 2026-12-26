@@ -405,6 +405,51 @@ test('clicking Antigravity only requests quota for the selected chat', async ({ 
     .toBe(1);
 });
 
+test('Antigravity quota recovers from a sign-in failure by keyboard without switching provider', async ({ page }) => {
+  await page.goto('/');
+  await page.locator('.button-area-left .selector-button').nth(1).click();
+  await page.evaluate(() => {
+    const bridge = window as BridgeWindow;
+    const send = bridge.sendToJava;
+    const requests: string[] = [];
+    bridge.quotaRequests = requests;
+    bridge.sendToJava = (message) => {
+      if (message.startsWith('get_gemini_plan_usage:')) {
+        requests.push(message);
+        return;
+      }
+      if (message.startsWith('retry_gemini_plan_usage:')) {
+        requests.push(message);
+        send?.(message.replace('retry_', 'get_'));
+        return;
+      }
+      send?.(message);
+    };
+  });
+  const row = page.getByRole('menuitemradio', { name: 'Antigravity CLI', exact: true });
+  await row.focus();
+  await page.keyboard.press('ArrowRight');
+  const panel = page.getByRole('region', { name: 'Antigravity quota' });
+  await expect(panel).toBeFocused();
+  await page.evaluate(() => {
+    const id = (window as BridgeWindow).quotaRequests![0].split(':')[1];
+    window.updateGeminiPlanUsage?.(id, JSON.stringify({ status: 'unavailable', reasonCode: 'auth_required' }));
+  });
+  await expect(panel.getByText(/Sign in to agy/)).toBeVisible();
+  await page.keyboard.press('Tab');
+  await expect(panel.getByRole('button', { name: 'Retry' })).toBeFocused();
+  await page.keyboard.press('Enter');
+  await expect(panel.getByText('Gemini Argon · Weekly')).toBeAttached();
+  await expect(panel).toBeFocused();
+  await page.keyboard.press('ArrowLeft');
+  await expect(row).toBeFocused();
+  await expect(page.locator('.button-area').first()).toHaveAttribute('data-provider', 'claude');
+  expect(await page.evaluate(() => (window as BridgeWindow).quotaRequests)).toEqual([
+    expect.stringMatching(/^get_gemini_plan_usage:\d+$/),
+    expect.stringMatching(/^retry_gemini_plan_usage:\d+$/),
+  ]);
+});
+
 test('Antigravity quota remains reachable and scrollable in a narrow, short tool window', async ({ page }) => {
   await page.setViewportSize({ width: 393, height: 365 });
   await page.addInitScript(() => localStorage.setItem('fontSizeLevel', '6'));

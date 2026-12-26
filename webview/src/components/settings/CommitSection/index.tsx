@@ -38,7 +38,7 @@ const CommitSection = ({
 
   return (
     <div className={styles.configSection}>
-      <AiFeatureSettingsCard
+      <AiFeatureSettingsCard preview="commit"
         title={t('settings.commit.title')}
         description={t('settings.commit.description')}
         testId="commit-ai-provider-card"
