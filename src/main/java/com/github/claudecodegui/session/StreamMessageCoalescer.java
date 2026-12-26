@@ -94,11 +94,47 @@ public class StreamMessageCoalescer {
         HandlerContext getHandlerContext();
     }
 
+    enum TransportKind {
+        /** Whole transcript replaces the page. */
+        FULL,
+        /** Everything from {@code baseIndex} to the end is replaced. */
+        TAIL,
+        /**
+         * Only the changed middle plus any appended rows ship; the unchanged
+         * suffix stays on the page. A streaming turn grows one assistant message
+         * near the front of the list, so a divergence-based tail would resend the
+         * whole trailing transcript on every update.
+         */
+        RANGE
+    }
+
     record MessageTransport(
             List<ClaudeSession.Message> messages,
             int baseIndex,
-            boolean tailUpdate
+            int replacementCount,
+            int suffixLength,
+            TransportKind kind
     ) {
+        boolean tailUpdate() {
+            return kind == TransportKind.TAIL;
+        }
+
+        boolean rangeUpdate() {
+            return kind == TransportKind.RANGE;
+        }
+
+        static MessageTransport full(List<ClaudeSession.Message> messages) {
+            return new MessageTransport(messages, 0, 0, 0, TransportKind.FULL);
+        }
+
+        static MessageTransport tail(List<ClaudeSession.Message> messages, int baseIndex) {
+            return new MessageTransport(messages, baseIndex, 0, 0, TransportKind.TAIL);
+        }
+
+        static MessageTransport range(List<ClaudeSession.Message> messages, int baseIndex,
+                                      int replacementCount, int suffixLength) {
+            return new MessageTransport(messages, baseIndex, replacementCount, suffixLength, TransportKind.RANGE);
+        }
     }
 
     /**
@@ -559,7 +595,7 @@ public class StreamMessageCoalescer {
         boolean stale = false;
         try {
             MessageTransport transport = forceFull
-                    ? new MessageTransport(messages, 0, false)
+                    ? MessageTransport.full(messages)
                     : selectMessageTransport(messages, deliveredSnapshot);
             long buildStartedAt = System.nanoTime();
             String messagesJson = MessageJsonConverter.convertMessagesToJson(transport.messages());
@@ -576,6 +612,9 @@ public class StreamMessageCoalescer {
                         + ", messages=" + messages.size()
                         + ", transportedMessages=" + transport.messages().size()
                         + ", tailBaseIndex=" + transport.baseIndex()
+                        + ", kind=" + transport.kind()
+                        + ", replacementCount=" + transport.replacementCount()
+                        + ", suffixLength=" + transport.suffixLength()
                         + ", buildMs=" + payloadBuildMs
                         + ", sequence=" + sequence
                         + ", forceFull=" + forceFull);
@@ -599,7 +638,15 @@ public class StreamMessageCoalescer {
             if (pushSequence >= 0L && !disposed && !callbackTarget.isDisposed()) {
                 boolean accepted = callbackTarget.isAvailable();
                 if (accepted) {
-                    if (transport.tailUpdate()) {
+                    if (transport.rangeUpdate()) {
+                        accepted = callbackTarget.callJavaScript(
+                                "updateMessageRange",
+                                escapedMessagesJson,
+                                String.valueOf(transport.baseIndex()),
+                                String.valueOf(transport.replacementCount()),
+                                String.valueOf(transport.suffixLength()),
+                                String.valueOf(pushSequence));
+                    } else if (transport.tailUpdate()) {
                         accepted = callbackTarget.callJavaScript(
                                 "updateMessageTail",
                                 escapedMessagesJson,
@@ -769,31 +816,54 @@ public class StreamMessageCoalescer {
      * new messages, text appended to the last message), so instead of gating
      * incremental delivery on conversation length this finds the first index
      * where the new snapshot diverges from the delivered one and ships only the
-     * suffix from that point. A 50-message conversation with a 300k-char
-     * transcript then pushes a few KB per update instead of the full transcript,
-     * which is what kept the JCEF renderer busy enough to trip the webview
-     * watchdog. Any change ahead of the tail — an edited or compacted middle
-     * message — is detected by the same walk and simply widens the suffix; only
-     * a divergence at index 0 (or a shrunk/unknown baseline) falls back to a
-     * full snapshot.</p>
+     * suffix from that point. Any change ahead of the tail — an edited or
+     * compacted middle message — is detected by the same walk and simply widens
+     * the suffix; only a divergence at index 0 (or a shrunk/unknown baseline)
+     * falls back to a full snapshot.</p>
      *
-     * <p>The prefix walk runs on the snapshot executor thread. {@code String.equals}
-     * bails on length and the identity shortcut covers shared entries, so the
-     * comparison is far cheaper than the serialization it replaces.</p>
+     * <p>A Claude turn merges every assistant message into one row near the
+     * front of the list while tool results append behind it, so the divergence
+     * can stay at a small index for a whole turn. In that shape most of the
+     * tail is an unchanged suffix; the range transport ships only the changed
+     * middle plus the appended rows and leaves that suffix on the page. Each
+     * update then costs the grown assistant row instead of the whole trailing
+     * transcript, which matters when tool results run to several megabytes.</p>
+     *
+     * <p>The prefix/suffix walks run on the snapshot executor thread.
+     * {@code String.equals} bails on length and the identity shortcut covers
+     * shared entries, so the comparison is far cheaper than the serialization
+     * it replaces.</p>
      */
     static MessageTransport selectMessageTransport(List<ClaudeSession.Message> messages,
                                                     List<ClaudeSession.Message> previousMessages) {
         if (previousMessages == null || messages.size() < previousMessages.size()) {
-            return new MessageTransport(messages, 0, false);
+            return MessageTransport.full(messages);
         }
         int divergence = firstDivergenceIndex(previousMessages, messages);
         if (divergence <= 0 || divergence >= messages.size()) {
             // No stable prefix to build on, or nothing changed at all.
-            return new MessageTransport(messages, 0, false);
+            return MessageTransport.full(messages);
+        }
+        int sharedEnd = previousMessages.size();
+        int suffix = 0;
+        for (int i = sharedEnd - 1; i >= divergence; i--) {
+            if (!sameStableMessage(previousMessages.get(i), messages.get(i))) {
+                break;
+            }
+            suffix++;
+        }
+        if (suffix > 0) {
+            int suffixStart = sharedEnd - suffix;
+            int replacementCount = suffixStart - divergence;
+            List<ClaudeSession.Message> transported =
+                    new ArrayList<>(messages.size() - divergence - suffix);
+            transported.addAll(messages.subList(divergence, suffixStart));
+            transported.addAll(messages.subList(sharedEnd, messages.size()));
+            return MessageTransport.range(List.copyOf(transported), divergence, replacementCount, suffix);
         }
         List<ClaudeSession.Message> transportMessages =
                 List.copyOf(messages.subList(divergence, messages.size()));
-        return new MessageTransport(transportMessages, divergence, true);
+        return MessageTransport.tail(transportMessages, divergence);
     }
 
     /**

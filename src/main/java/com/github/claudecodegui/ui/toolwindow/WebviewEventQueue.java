@@ -481,6 +481,8 @@ final class WebviewEventQueue<T> {
         classes.put("updateMessages", EnumSet.of(EventClass.SNAPSHOT, EventClass.LIFECYCLE));
         classes.put("updateMessageTail", EnumSet.of(
                 EventClass.SNAPSHOT, EventClass.SNAPSHOT_TAIL, EventClass.LIFECYCLE));
+        classes.put("updateMessageRange", EnumSet.of(
+                EventClass.SNAPSHOT, EventClass.SNAPSHOT_TAIL, EventClass.LIFECYCLE));
         classes.put("onStreamStart", EnumSet.of(
                 EventClass.RESET_BOUNDARY, EventClass.CRITICAL, EventClass.LIFECYCLE));
         classes.put("clearMessages", EnumSet.of(

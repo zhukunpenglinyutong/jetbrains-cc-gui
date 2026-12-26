@@ -36,6 +36,7 @@ import {
   preserveLatestMessagesOnShrink,
   preserveStreamingAssistantContent,
   sliceBackendPrefix,
+  sliceBackendWindow,
   stripDuplicateTrailingToolMessages,
 } from '../messageSync';
 import { clearDeferredTransitionUpdateMessages, releaseSessionTransition } from '../sessionTransition';
@@ -564,6 +565,7 @@ export function registerMessageCallbacks(
     json: string,
     baseIndexArg: string | number,
     sequenceArg?: string | number,
+    range?: { replacementCount: number; suffixLength: number },
   ) => {
     if (window.__sessionTransitioning) return;
     const sequence = parseSequence(sequenceArg);
@@ -627,7 +629,25 @@ export function registerMessageCallbacks(
           }
         }
 
-        let merged = prefix.concat(tail);
+        let merged: ClaudeMessage[];
+        if (range) {
+          // Range updates carry the changed middle plus any appended rows; the
+          // unchanged suffix after the changed window stays as the page holds it.
+          const suffixRows = sliceBackendWindow(
+            prev,
+            prependedCount,
+            baseIndex + range.replacementCount,
+            range.suffixLength,
+          );
+          if (!suffixRows) return prev;
+          merged = prefix.concat(
+            tail.slice(0, range.replacementCount),
+            suffixRows,
+            tail.slice(range.replacementCount),
+          );
+        } else {
+          merged = prefix.concat(tail);
+        }
         if (options.currentProviderRef.current === 'codex'
             && isCodexMessageSnapshot(merged[findLastAssistantIndex(merged)])) {
           return acceptNativeSnapshots(prev, merged, streamingAtDispatch, turnAtDispatch);
@@ -720,6 +740,22 @@ export function registerMessageCallbacks(
   };
 
   window.updateMessageTail = processMessageTail;
+
+  window.updateMessageRange = (
+    json: string,
+    baseIndexArg: string | number,
+    replacementCountArg: string | number,
+    suffixLengthArg: string | number,
+    sequenceArg?: string | number,
+  ) => {
+    const replacementCount = Number(replacementCountArg);
+    const suffixLength = Number(suffixLengthArg);
+    if (!Number.isSafeInteger(replacementCount) || replacementCount < 0
+        || !Number.isSafeInteger(suffixLength) || suffixLength <= 0) {
+      return;
+    }
+    processMessageTail(json, baseIndexArg, sequenceArg, { replacementCount, suffixLength });
+  };
 
   const pendingMessages = (window as unknown as Record<string, unknown>).__pendingUpdateMessages;
   if (typeof pendingMessages === 'string' && pendingMessages.length > 0) {

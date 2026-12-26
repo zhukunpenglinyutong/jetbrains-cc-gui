@@ -778,6 +778,10 @@ public class WebviewEventQueueTest {
                         WebviewEventQueue.EventClass.SNAPSHOT_TAIL,
                         WebviewEventQueue.EventClass.LIFECYCLE),
                 WebviewEventQueue.EVENT_CLASSES.get("updateMessageTail"));
+        assertEquals(EnumSet.of(WebviewEventQueue.EventClass.SNAPSHOT,
+                        WebviewEventQueue.EventClass.SNAPSHOT_TAIL,
+                        WebviewEventQueue.EventClass.LIFECYCLE),
+                WebviewEventQueue.EVENT_CLASSES.get("updateMessageRange"));
 
         // Boundaries split a batch so the snapshot queued before them is delivered
         // first; they are also the recovery points allowed past the soft bound.
