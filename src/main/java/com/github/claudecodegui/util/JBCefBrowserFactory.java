@@ -156,6 +156,15 @@ public final class JBCefBrowserFactory {
         return platformDefault || (windows && requestWindowsOsr);
     }
 
+    /** Notify a local OSR chat browser using the same logical-size lookup as the IDE. */
+    public static void notifyChatOsrResize(JBCefBrowser browser) {
+        CefBrowser cefBrowser = browser.getCefBrowser();
+        if (!isBrowserClosed(cefBrowser)) {
+            OsrFrameRateLimiter.onChatResize(browser.getComponent());
+            cefBrowser.wasResized(0, 0);
+        }
+    }
+
     private static JBCefBrowser createBrowser(JBCefOSRHandlerFactory osrHandlerFactory, boolean isOffScreenRendering,
                                               boolean allowWindowedRetry) {
         boolean isDevMode = PlatformUtils.isPluginDevMode();

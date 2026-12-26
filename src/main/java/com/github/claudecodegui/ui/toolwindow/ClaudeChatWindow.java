@@ -147,6 +147,7 @@ public class ClaudeChatWindow {
     private final Map<SurfaceFrameFence.Attempt, SurfaceFrameFence.Attempt>
             surfaceDamageReplacementSources = new ConcurrentHashMap<>();
     private volatile int activePageGeneration;
+    private OsrResizeNotifier osrResizeNotifier;
     private final HierarchyListener surfaceRefreshHierarchyListener = this::handleSurfaceRefreshHierarchyChange;
     private final ComponentAdapter surfaceRefreshComponentListener = new ComponentAdapter() {
         @Override
@@ -156,6 +157,9 @@ public class ClaudeChatWindow {
 
         @Override
         public void componentResized(ComponentEvent event) {
+            if (osrResizeNotifier != null) {
+                osrResizeNotifier.resized(event.getComponent());
+            }
             resumePendingSurfaceWork("component_resized");
         }
     };
@@ -1577,6 +1581,10 @@ public class ClaudeChatWindow {
         if (observedNativeSurfaceComponent == nextComponent) {
             return;
         }
+        if (osrResizeNotifier != null) {
+            osrResizeNotifier.stop();
+            osrResizeNotifier = null;
+        }
         if (observedNativeSurfaceComponent != null) {
             if (observedNativeSurfaceComponent != observedBrowserComponent) {
                 observedNativeSurfaceComponent.removeComponentListener(surfaceRefreshComponentListener);
@@ -1589,6 +1597,12 @@ public class ClaudeChatWindow {
                 observedNativeSurfaceComponent.addComponentListener(surfaceRefreshComponentListener);
             }
             observedNativeSurfaceComponent.addHierarchyListener(surfaceRefreshHierarchyListener);
+            JBCefBrowser owner = browser;
+            if (usesLocalOsrSurface(owner)) {
+                osrResizeNotifier = new OsrResizeNotifier(nextComponent,
+                        () -> !disposed && frontendReady && browser == owner && isWebviewActive(),
+                        () -> JBCefBrowserFactory.notifyChatOsrResize(owner));
+            }
         }
     }
 
