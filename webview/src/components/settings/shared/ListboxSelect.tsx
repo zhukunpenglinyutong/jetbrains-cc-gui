@@ -1,3 +1,5 @@
+import Check from 'kubai-icons-react/line/icons/check';
+import ChevronDown from 'kubai-icons-react/line/icons/chevron-down';
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import type { FocusEvent as ReactFocusEvent, KeyboardEvent as ReactKeyboardEvent } from 'react';
 import styles from './listbox-select.module.less';
@@ -145,6 +147,7 @@ const ListboxSelect = ({
     switch (event.key) {
       case 'Escape':
         if (open) {
+          event.preventDefault();
           event.stopPropagation();
           closeAndRefocus();
         }
@@ -223,7 +226,7 @@ const ListboxSelect = ({
         aria-label={ariaLabel}
       >
         <span className={styles.value}>{selectedLabel}</span>
-        <span className={`codicon codicon-chevron-down ${styles.arrow}`} aria-hidden="true" />
+        <ChevronDown className={styles.arrow} size={14} trigger="parent" aria-hidden />
       </button>
 
       {open && (
@@ -250,7 +253,7 @@ const ListboxSelect = ({
                 }}
               >
                 <span className={styles.optionLabel}>{option.label}</span>
-                {selected && <span className="codicon codicon-check" aria-hidden="true" />}
+                {selected && <Check size={14} trigger="parent" aria-hidden />}
               </button>
             );
           })}

@@ -1,3 +1,9 @@
+import PencilLineIcon from 'kubai-icons-react/line/icons/pencil-line';
+import CopyIcon from 'kubai-icons-react/line/icons/copy';
+import TrashIcon from 'kubai-icons-react/line/icons/trash';
+import ChevronRightIcon from 'kubai-icons-react/line/icons/chevron-right';
+import ChevronDownIcon from 'kubai-icons-react/line/icons/chevron-down';
+import { PreviewTrigger } from '../settings/preview/SettingRow';
 /**
  * Server Card Header Component
  * Header row of a server card: expand toggle, icon, name, status badge,
@@ -47,11 +53,13 @@ export function ServerCardHeader({
   return (
     <div className="card-header" onClick={onToggleExpand}>
       <div className="header-left-section">
-        <span className={`expand-icon codicon ${isExpanded ? 'codicon-chevron-down' : 'codicon-chevron-right'}`}></span>
+        <button type="button" aria-expanded={isExpanded} aria-label={t(isExpanded ? 'common.collapse' : 'common.expand') + ' · ' + (server.name || server.id)} className="expand-icon">
+          {isExpanded ? <ChevronDownIcon size={14} trigger="parent" /> : <ChevronRightIcon size={14} trigger="parent" />}
+        </button>
         <div className="server-icon" style={iconStyle}>
           {getServerInitial(server)}
         </div>
-        <span className="server-name">{server.name || server.id}</span>
+        <PreviewTrigger id="mcp" label={server.name || server.id} />
         {/* Connection status indicator */}
         <ServerCardStatusBadge
           server={server}
@@ -72,7 +80,7 @@ export function ServerCardHeader({
           }}
           title={t('chat.editConfig')}
         >
-          <span className="codicon codicon-edit"></span>
+          <PencilLineIcon size={15} trigger="parent" aria-hidden />
         </button>
         {/* Copy button */}
         <button
@@ -83,7 +91,7 @@ export function ServerCardHeader({
           }}
           title={t('chat.copyConfig')}
         >
-          <span className="codicon codicon-copy"></span>
+          <CopyIcon size={15} trigger="parent" aria-hidden />
         </button>
         {/* Delete button */}
         <button
@@ -94,11 +102,12 @@ export function ServerCardHeader({
           }}
           title={t('chat.deleteServer')}
         >
-          <span className="codicon codicon-trash"></span>
+          <TrashIcon size={15} trigger="parent" aria-hidden />
         </button>
         <label className="toggle-switch">
           <input
             type="checkbox"
+            aria-label={t('preview.mcp.name') + ' · ' + (server.name || server.id)}
             checked={enabled}
             onChange={(e) => onToggleServer(e.target.checked)}
           />

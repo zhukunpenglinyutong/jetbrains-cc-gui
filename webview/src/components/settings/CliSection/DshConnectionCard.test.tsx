@@ -192,7 +192,7 @@ describe('DshConnectionCard', () => {
     expect(screen.queryByText('Stop host (plugin-spawned only)')).toBeNull();
 
     fireEvent.click(screen.getByRole('button', { name: 'More' }));
-    expect(screen.getByText('Auto-start when needed')).toBeTruthy();
+    expect(screen.getByRole('checkbox', { name: 'Auto-start when needed' })).toBeTruthy();
     expect(screen.queryByText('Open DSH Web UI')).toBeNull();
   });
 

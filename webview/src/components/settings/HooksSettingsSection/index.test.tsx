@@ -148,7 +148,11 @@ describe('HooksSettingsSection', () => {
 
     render(<HooksSettingsSection management={management} />);
     const toggleButton = screen.getByRole('button', { name: 'settings.hooks.disable' });
-    expect(toggleButton.querySelector('.codicon-check')).toBeTruthy();
+    expect(toggleButton.getAttribute('aria-pressed')).toBe('true');
+    expect(toggleButton.querySelector('svg')).toBeTruthy();
+    fireEvent.click(screen.getByText(nativeItem.event));
+    expect(toggleHook).not.toHaveBeenCalled();
+    expect(management.loadHookSource).not.toHaveBeenCalled();
     fireEvent.click(toggleButton);
 
     expect(toggleHook).toHaveBeenCalledWith(nativeItem, false);

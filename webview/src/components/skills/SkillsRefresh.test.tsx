@@ -219,7 +219,7 @@ it('a new transcript retires the selected path even before either chat receives 
 it('keeps the last confirmed deletion out of Settings and completion even if another file fails', async () => {
   render(<Panel currentProvider="codex" />);
   deliver(lastRequest().requestId, { data: [{ cwd: '/a', skills: [enabled] }] });
-  fireEvent.click(screen.getByText('example'));
+  fireEvent.click(screen.getByRole('button', { name: /example/, expanded: false }));
   fireEvent.click(document.querySelector('.delete-btn')!);
   fireEvent.click(document.querySelector('.btn-danger')!);
   expect(calls.at(-1)).toMatch(/^delete_skill:/);

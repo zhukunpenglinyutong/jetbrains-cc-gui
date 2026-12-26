@@ -1,3 +1,14 @@
+import Trash from 'kubai-icons-react/line/icons/trash';
+import PencilLine from 'kubai-icons-react/line/icons/pencil-line';
+import Download from 'kubai-icons-react/line/icons/download';
+import Globe from 'kubai-icons-react/line/icons/globe';
+import Loading from 'kubai-icons-react/line/icons/loader-circle';
+import Ban from 'kubai-icons-react/line/icons/ban';
+import Check from 'kubai-icons-react/line/icons/check';
+import { PreviewTrigger } from '../settings/preview/SettingRow';
+import ChevronDown from 'kubai-icons-react/line/icons/chevron-down';
+import ChevronRight from 'kubai-icons-react/line/icons/chevron-right';
+import Folder from 'kubai-icons-react/line/icons/folder';
 import { useTranslation } from 'react-i18next';
 import type { Skill } from '../../types/skill';
 
@@ -23,7 +34,7 @@ function getSkillIconStyle(skillId: string, enabled: boolean): React.CSSProperti
 export function SkillIcon({ skill }: { skill: Skill }) {
   return (
     <div className="skill-icon-wrapper" style={getSkillIconStyle(skill.id, skill.enabled)}>
-      <span className="codicon codicon-folder"></span>
+      <Folder color="white" size={16} trigger="parent" />
     </div>
   );
 }
@@ -60,15 +71,17 @@ export function SkillCardHeader({
       <button
         className={`toggle-switch ${skill.enabled ? 'enabled' : 'disabled'} ${toggling ? 'loading' : ''}`}
         onClick={(e) => onToggle(skill, e)}
+        aria-pressed={skill.enabled}
+        aria-label={t('preview.skill.name') + ' · ' + skill.name}
         disabled={toggling}
         title={skill.enabled ? t('chat.clickToDisable') : t('chat.clickToEnable')}
       >
         {toggling ? (
-          <span className="codicon codicon-loading codicon-modifier-spin"></span>
+          <Loading className="codicon-modifier-spin" size={14} trigger="parent" />
         ) : skill.enabled ? (
-          <span className="codicon codicon-check"></span>
+          <Check size={14} trigger="parent" />
         ) : (
-          <span className="codicon codicon-circle-slash"></span>
+          <Ban size={14} trigger="parent" />
         )}
       </button>
 
@@ -76,9 +89,10 @@ export function SkillCardHeader({
 
       <div className="skill-info">
         <div className="skill-header-row">
-          <span className={`skill-name ${!skill.enabled ? 'muted' : ''}`}>{skill.name}</span>
+          <PreviewTrigger id="skill" label={skill.name} />
           <span className={`scope-badge ${skill.scope}`}>
-            <span className={`codicon ${(skill.scope === 'global' || skill.scope === 'user') ? 'codicon-globe' : 'codicon-desktop-download'}`}></span>
+            {skill.scope === 'global' || skill.scope === 'user'
+              ? <Globe size={12} trigger="parent" /> : <Download size={12} trigger="parent" />}
             {scopeLabelMap[skill.scope] || skill.scope}
           </span>
           {!skill.enabled && (
@@ -90,9 +104,9 @@ export function SkillCardHeader({
         <div className="skill-path" title={skill.path}>{skill.path}</div>
       </div>
 
-      <div className="expand-indicator">
-        <span className={`codicon ${expanded ? 'codicon-chevron-down' : 'codicon-chevron-right'}`}></span>
-      </div>
+      <button type="button" className="expand-indicator" aria-expanded={expanded} aria-label={t(expanded ? 'common.collapse' : 'common.expand') + ' · ' + skill.name}>
+        {expanded ? <ChevronDown size={14} trigger="parent" /> : <ChevronRight size={14} trigger="parent" />}
+      </button>
     </div>
   );
 }
@@ -122,10 +136,10 @@ export function SkillExpandedContent({ skill, onOpen, onDelete }: SkillExpandedC
 
       <div className="actions-section">
         <button className="action-btn edit-btn" onClick={() => onOpen(skill)}>
-          <span className="codicon codicon-edit"></span> {t('common.edit')}
+          <PencilLine size={14} trigger="parent" /> {t('common.edit')}
         </button>
         <button className="action-btn delete-btn" onClick={() => onDelete(skill)}>
-          <span className="codicon codicon-trash"></span> {t('common.delete')}
+          <Trash size={14} trigger="parent" /> {t('common.delete')}
         </button>
       </div>
     </div>

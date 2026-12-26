@@ -266,6 +266,11 @@
 }
 
 .expand-icon {
+    padding: 4px;
+    display: inline-flex;
+    background: transparent;
+    border: 0;
+    cursor: pointer;
     font-size: 14px;
     color: var(--text-tertiary);
     transition: transform 0.15s ease;
@@ -2777,4 +2782,10 @@
     line-height: 1.5;
     white-space: pre-wrap;
     overflow-wrap: anywhere;
+}
+
+@container settings (max-width: 480px) {
+    .server-card .card-header { flex-wrap: wrap; }
+    .server-card .header-left-section { flex-basis: 100%; flex-wrap: wrap; }
+    .server-card .header-right-section { margin-left: auto; }
 }

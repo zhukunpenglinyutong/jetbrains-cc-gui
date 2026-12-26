@@ -19,7 +19,11 @@ test('MCP save keeps the original profile and a delayed success preserves newer 
   await page.goto('/', { waitUntil: 'domcontentloaded' });
   await page.getByRole('button', { name: 'Settings', exact: true }).click();
   await page.getByRole('button', { name: 'MCP Servers', exact: true }).click();
-  await page.locator('.mcp-settings-section button:has(.codicon-edit)').first().click();
+  await page.locator('[data-preview=mcp]').first().click();
+  await expect(page.locator('dialog[data-sample=mcp]')).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(page.locator('.server-card .expand-icon').first()).toHaveAttribute('aria-expanded', 'false');
+  await page.locator('.mcp-settings-section .edit-btn').first().click();
   const editor = page.locator('.mcp-server-dialog textarea');
   await expect(editor).toHaveValue(/Pretty/);
   const initial = await editor.inputValue();

@@ -856,9 +856,8 @@
   }
 }
 
-/* Attribute part matches codicon.css's `.codicon[class*='codicon-']` specificity. */
 @container (max-width: 479px) {
-  .primaryBtn :global(.codicon[class*='codicon-']) {
+  .primaryBtn svg {
     display: none;
   }
 }
@@ -870,7 +869,7 @@
     padding: 0;
     justify-content: center;
 
-    :global(.codicon[class*='codicon-']) {
+    svg {
       display: inline-block;
     }
   }
@@ -983,7 +982,7 @@
 }
 
 .menuCheckItem {
-  display: flex;
+  display: block;
   align-items: center;
   gap: 8px;
   width: 100%;
@@ -1022,10 +1021,7 @@
   gap: 6px 8px;
 }
 
-.idleReapLabel {
-  font-size: 12px;
-  color: var(--text-secondary);
-}
+.idleReapRow [data-preview] { min-width: 110px; }
 
 .idleReapHelp {
   margin: 0;
@@ -1057,38 +1053,5 @@
 
   &:disabled {
     opacity: 0.6;
-  }
-}
-
-.autoChecks {
-  display: flex;
-  justify-content: space-between;
-  gap: 10px;
-  align-items: center;
-  color: var(--text-secondary);
-  font-size: 12px;
-  cursor: pointer;
-  padding: 8px 0;
-  border-block: 1px solid var(--border-primary);
-
-  input {
-    appearance: none;
-    flex: 0 0 32px;
-    height: 18px;
-    margin: 0;
-    border-radius: 12px;
-    background: var(--text-tertiary);
-    cursor: pointer;
-    &::after {
-      content: '';
-      display: block;
-      height: 12px;
-      width: 12px;
-      border-radius: 50%;
-      background: white;
-      margin: 3px;
-    }
-    &:checked { background: #2b65c8; }
-    &:checked::after { transform: translateX(14px); }
   }
 }

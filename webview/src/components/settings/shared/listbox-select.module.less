@@ -119,7 +119,7 @@
     color: var(--accent-primary);
   }
 
-  .codicon {
+  svg {
     flex-shrink: 0;
     font-size: 14px;
   }
@@ -127,7 +127,7 @@
 
 .optionLabel {
   min-width: 0;
-  /* Diff-theme labels carry a long "— description" suffix; wrap instead of clipping. */
+  overflow-wrap: anywhere;
   white-space: normal;
 }
 

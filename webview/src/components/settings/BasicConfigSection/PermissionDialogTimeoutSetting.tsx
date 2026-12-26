@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import styles from './style.module.less';
+import styles from '../preview/rows.module.less';
+import { SettingRow } from '../preview/SettingRow';
 import {
   DEFAULT_PERMISSION_DIALOG_TIMEOUT_SECONDS,
   MAX_PERMISSION_DIALOG_TIMEOUT_SECONDS,
@@ -26,20 +27,15 @@ export function PermissionDialogTimeoutSetting({
 
   const commitTimeout = () => {
     const clamped = clampPermissionDialogTimeoutSeconds(timeoutInputValue);
-    onPermissionDialogTimeoutChange(clamped);
+    if (timeoutInputValue !== String(permissionDialogTimeoutSeconds)) onPermissionDialogTimeoutChange(clamped);
     setTimeoutInputValue(String(clamped));
   };
 
   return (
-    <div className={styles.streamingSection}>
-      <div className={styles.fieldHeader}>
-        <span className="codicon codicon-clock" />
-        <span className={styles.fieldLabel}>{t('settings.basic.permissionDialogTimeout.label')}</span>
-      </div>
-      <div className={`${styles.nodePathInputWrapper} ${styles.timeoutInputWrapper}`}>
+    <SettingRow id="permission" seconds={permissionDialogTimeoutSeconds} hint={t('preview.permission.hint')}>
+      <label className={styles.seconds}>
         <input
           type="number"
-          className={styles.nodePathInput}
           aria-label={t('settings.basic.permissionDialogTimeout.label')}
           min={MIN_PERMISSION_DIALOG_TIMEOUT_SECONDS}
           max={MAX_PERMISSION_DIALOG_TIMEOUT_SECONDS}
@@ -55,12 +51,8 @@ export function PermissionDialogTimeoutSetting({
             }
           }}
         />
-        <span className={styles.formHint}>{t('settings.basic.permissionDialogTimeout.unit')}</span>
-      </div>
-      <small className={styles.formHint}>
-        <span className="codicon codicon-info" />
-        <span>{t('settings.basic.permissionDialogTimeout.hint')}</span>
-      </small>
-    </div>
+        <span>{t('settings.basic.permissionDialogTimeout.unit')}</span>
+      </label>
+    </SettingRow>
   );
 }

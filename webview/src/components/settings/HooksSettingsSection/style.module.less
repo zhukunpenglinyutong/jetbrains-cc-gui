@@ -262,6 +262,7 @@
 }
 
 .hookCardMain {
+  position: relative;
   display: flex;
   min-width: 0;
   min-height: 66px;
@@ -279,16 +280,12 @@
   text-align: left;
 }
 
-.hookCardMainWithToggle {
-  padding-left: 12px;
-}
-
-.hookCardMain:disabled {
-  cursor: default;
-}
-
-.hookCardMain:focus-visible {
-  box-shadow: inset 0 0 0 2px var(--accent-primary);
+.rowTitleLine [data-preview] {
+  z-index: 1;
+  flex: 0 1 auto;
+  min-height: 24px;
+  padding: 0;
+  font-weight: 600;
 }
 
 .providerIcon {
@@ -380,6 +377,14 @@
 }
 
 .rowIndicator {
+  background: none;
+  border: none;
+  cursor: pointer;
+  padding: 0;
+  // The edit action covers the card except the independent preview and toggle.
+  &::before { content: ''; position: absolute; inset: 0; }
+  &:disabled { cursor: default; }
+  &:focus-visible::before { box-shadow: inset 0 0 0 2px var(--accent-primary); }
   flex: 0 0 auto;
   color: var(--text-tertiary);
   font-size: 13px;
@@ -966,4 +971,9 @@
   .toggleButton {
     transition: none;
   }
+}
+
+@container settings (max-width: 480px) {
+  .providerFilter { flex-wrap: wrap; overflow: visible; }
+  .providerFilterButton { padding-inline: 5px; font-size: 12px; }
 }

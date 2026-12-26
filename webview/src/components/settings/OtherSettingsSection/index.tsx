@@ -1,3 +1,13 @@
+import TriangleAlertIcon from 'kubai-icons-react/line/icons/triangle-alert';
+import InboxIcon from 'kubai-icons-react/line/icons/inbox';
+import PlusIcon from 'kubai-icons-react/line/icons/plus';
+import FilterIcon from 'kubai-icons-react/line/icons/filter';
+import TrashIcon from 'kubai-icons-react/line/icons/trash';
+import PencilLineIcon from 'kubai-icons-react/line/icons/pencil-line';
+import XIcon from 'kubai-icons-react/line/icons/x';
+import ChevronDownIcon from 'kubai-icons-react/line/icons/chevron-down';
+import ChevronRightIcon from 'kubai-icons-react/line/icons/chevron-right';
+import { ToggleSetting } from '../preview/SettingRow';
 import { useState, useEffect, useCallback, Component, type ReactNode } from 'react';
 import styles from './style.module.less';
 import { useTranslation } from 'react-i18next';
@@ -42,7 +52,7 @@ class OtherSettingsErrorBoundary extends Component<
     if (this.state.hasError) {
       return (
         <div className={styles.errorFallback}>
-          <span className="codicon codicon-warning" />
+          <TriangleAlertIcon size={15} aria-hidden />
           <span>{this.props.fallbackMessage}</span>
         </div>
       );
@@ -194,28 +204,7 @@ const OtherSettingsSection = ({
 
       {/* History input completion toggle */}
       <div className={styles.historyCompletionSection}>
-        <div className={styles.fieldHeader}>
-          <span className="codicon codicon-history" />
-          <span className={styles.fieldLabel}>{t('settings.other.historyCompletion.label')}</span>
-        </div>
-        <label className={styles.toggleWrapper}>
-          <input
-            type="checkbox"
-            className={styles.toggleInput}
-            checked={historyCompletionEnabled}
-            onChange={(e) => onHistoryCompletionEnabledChange(e.target.checked)}
-          />
-          <span className={styles.toggleSlider} />
-          <span className={styles.toggleLabel}>
-            {historyCompletionEnabled
-              ? t('settings.other.historyCompletion.enabled')
-              : t('settings.other.historyCompletion.disabled')}
-          </span>
-        </label>
-        <small className={styles.formHint}>
-          <span className="codicon codicon-info" />
-          <span>{t('settings.other.historyCompletion.hint')}</span>
-        </small>
+        <ToggleSetting id="suggest" checked={historyCompletionEnabled} onChange={onHistoryCompletionEnabledChange} />
 
         {/* History management */}
         <div className={styles.historyManagement}>
@@ -224,7 +213,7 @@ const OtherSettingsSection = ({
             className={styles.expandButton}
             onClick={() => setShowHistoryList(!showHistoryList)}
           >
-            <span className={`codicon codicon-chevron-${showHistoryList ? 'down' : 'right'}`} />
+            {showHistoryList ? <ChevronDownIcon trigger="parent" size={14} /> : <ChevronRightIcon trigger="parent" size={14} />}
             <span>{t('settings.other.historyCompletion.manageHistory')}</span>
             {historyItems.length > 0 && showHistoryList && (
               <span className={styles.historyCount}>({historyItems.length})</span>
@@ -235,7 +224,7 @@ const OtherSettingsSection = ({
             <div className={styles.historyListContainer}>
               {historyItems.length === 0 ? (
                 <div className={styles.emptyHistory}>
-                  <span className="codicon codicon-inbox" />
+                  <InboxIcon size={15} aria-hidden />
                   <span>{t('settings.other.historyCompletion.empty')}</span>
                 </div>
               ) : (
@@ -246,7 +235,7 @@ const OtherSettingsSection = ({
                       className={styles.addButton}
                       onClick={handleOpenAddEditor}
                     >
-                      <span className="codicon codicon-add" />
+                      <PlusIcon size={15} trigger="parent" aria-hidden />
                       <span>{t('settings.other.historyCompletion.add')}</span>
                     </button>
                     <div className={styles.actionsSpacer} />
@@ -257,7 +246,7 @@ const OtherSettingsSection = ({
                         onClick={handleClearLowImportance}
                         title={t('settings.other.historyCompletion.clearLowHint')}
                       >
-                        <span className="codicon codicon-filter" />
+                        <FilterIcon size={15} trigger="parent" aria-hidden />
                         <span>
                           {t('settings.other.historyCompletion.clearLow')} ({lowImportanceCount})
                         </span>
@@ -268,7 +257,7 @@ const OtherSettingsSection = ({
                       className={styles.clearAllButton}
                       onClick={handleClearAll}
                     >
-                      <span className="codicon codicon-trash" />
+                      <TrashIcon size={15} trigger="parent" aria-hidden />
                       <span>{t('settings.other.historyCompletion.clearAll')}</span>
                     </button>
                   </div>
@@ -293,7 +282,7 @@ const OtherSettingsSection = ({
                             onClick={() => handleOpenEditEditor(item)}
                             title={t('settings.other.historyCompletion.edit')}
                           >
-                            <span className="codicon codicon-edit" />
+                            <PencilLineIcon size={15} trigger="parent" aria-hidden />
                           </button>
                           <button
                             type="button"
@@ -301,7 +290,7 @@ const OtherSettingsSection = ({
                             onClick={() => handleDeleteItem(item)}
                             title={t('settings.other.historyCompletion.delete')}
                           >
-                            <span className="codicon codicon-close" />
+                            <XIcon size={15} trigger="parent" aria-hidden />
                           </button>
                         </div>
                       </li>
@@ -318,7 +307,7 @@ const OtherSettingsSection = ({
                     className={styles.addButton}
                     onClick={handleOpenAddEditor}
                   >
-                    <span className="codicon codicon-add" />
+                    <PlusIcon size={15} trigger="parent" aria-hidden />
                     <span>{t('settings.other.historyCompletion.add')}</span>
                   </button>
                 </div>

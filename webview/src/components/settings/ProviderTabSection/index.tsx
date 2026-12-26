@@ -109,7 +109,6 @@ const ProviderTabSection = ({
           className={`${styles.tabBtn} ${activeTab === 'claude' ? styles.active : ''}`}
           onClick={() => setActiveTab('claude')}
         >
-          <span className="codicon codicon-vm-connect" aria-hidden="true" />
           {t('settings.providerTab.claude')}
         </button>
         <button
@@ -119,7 +118,6 @@ const ProviderTabSection = ({
           className={`${styles.tabBtn} ${activeTab === 'codex' ? styles.active : ''}`}
           onClick={() => setActiveTab('codex')}
         >
-          <span className="codicon codicon-terminal" aria-hidden="true" />
           {t('settings.providerTab.codex')}
         </button>
         <button
@@ -129,7 +127,6 @@ const ProviderTabSection = ({
           className={`${styles.tabBtn} ${activeTab === 'cli' ? styles.active : ''}`}
           onClick={() => setActiveTab('cli')}
         >
-          <span className="codicon codicon-terminal-bash" aria-hidden="true" />
           {t('settings.providerTab.cli')}
         </button>
       </div>

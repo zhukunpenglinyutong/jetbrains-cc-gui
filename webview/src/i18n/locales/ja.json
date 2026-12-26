@@ -1,4 +1,214 @@
 {
+  "preview": {
+    "skill": {
+      "name": "スキルを有効化"
+    },
+    "hook": {
+      "name": "フックを有効化"
+    },
+    "stream": {
+      "name": "応答を順次表示"
+    },
+    "files": {
+      "name": "エディター情報を添付",
+      "hint": "パスや選択したコードを送る場合があります"
+    },
+    "usage": {
+      "name": "料金とキャッシュヒットを表示"
+    },
+    "title": {
+      "name": "AI でセッションに名前を付ける",
+      "hint": "初回応答後のモデル呼び出しで料金が発生する場合があります"
+    },
+    "confirm": {
+      "name": "新規セッションの開始を確認"
+    },
+    "restore": {
+      "name": "起動時に会話を復元"
+    },
+    "repo": {
+      "name": "フォルダー間でセッションを検索",
+      "hint": "同じ Git リモートのみ"
+    },
+    "suggest": {
+      "name": "履歴から入力を補完"
+    },
+    "status": {
+      "name": "ステータスバーにモデルを表示"
+    },
+    "wall": {
+      "name": "IDE の背景を使用"
+    },
+    "ask": {
+      "name": "質問時に通知",
+      "event": "Claude の質問"
+    },
+    "askSound": {
+      "name": "質問時に音を鳴らす"
+    },
+    "done": {
+      "name": "完了時に通知",
+      "event": "タスク完了"
+    },
+    "doneSound": {
+      "name": "完了時に音を鳴らす"
+    },
+    "focus": {
+      "name": "IDE 外でのみ通知",
+      "event": "IDE が非アクティブ"
+    },
+    "quiet": {
+      "name": "IDE 外でのみ音を鳴らす"
+    },
+    "diff": {
+      "name": "差分を展開"
+    },
+    "expand": {
+      "name": "ツールグループを展開",
+      "hint": "下の折りたたみ設定が優先"
+    },
+    "tools": {
+      "name": "ツール概要を折りたたむ"
+    },
+    "batch": {
+      "name": "一括編集を折りたたむ"
+    },
+    "commit": {
+      "name": "AI でコミットメッセージを生成",
+      "hint": "コミット画面に生成ボタンを表示"
+    },
+    "review": {
+      "name": "プレビューでコメント",
+      "hint": "有効にしたらプレビューを開き直してください"
+    },
+    "draft": {
+      "name": "下書きにコメントを追加"
+    },
+    "orphan": {
+      "name": "参照先を失ったコメントを削除",
+      "hint": "参照箇所がすべて消えた場合のみ"
+    },
+    "keep": {
+      "name": "再起動後もコメントを保持",
+      "hint": "未送信の下書きも含みます"
+    },
+    "context": {
+      "name": "1M コンテキスト",
+      "hint": "対応モデルのみ"
+    },
+    "thinking": {
+      "name": "思考モード"
+    },
+    "ultra": {
+      "name": "サブタスクの自動委任",
+      "hint": "Claude が分割方法を選びます"
+    },
+    "sandbox": {
+      "name": "Gemini サンドボックス",
+      "hint": "次のターンから有効"
+    },
+    "updates": {
+      "name": "CLI 更新通知",
+      "hint": "6 時間ごとに確認、自動インストールなし"
+    },
+    "visible": {
+      "name": "メニューに CLI を表示"
+    },
+    "dsh": {
+      "name": "必要時に DSH を起動"
+    },
+    "mcp": {
+      "name": "MCP サーバーを有効化",
+      "hint": "接続したサーバーのツールを使用可能"
+    },
+    "pet": {
+      "name": "ペットを表示"
+    },
+    "dot": {
+      "name": "状態を表示"
+    },
+    "bubble": {
+      "name": "吹き出しを表示"
+    },
+    "background": {
+      "name": "バックグラウンドでも表示"
+    },
+    "remove": {
+      "name": "ペットの削除前に確認",
+      "hint": "削除は取り消せません"
+    },
+    "idle": {
+      "name": "Gemini 無操作タイムアウト"
+    },
+    "fast": {
+      "name": "Codex 高速モード"
+    },
+    "enhance": {
+      "name": "プロンプトの改善"
+    },
+    "plaintext": {
+      "name": "平文でのエクスポートを許可"
+    },
+    "scope": {
+      "name": "Codex のアクセス範囲"
+    },
+    "permission": {
+      "name": "質問と許可",
+      "hint": "時間切れで質問を取り消し、許可はスキップ"
+    },
+    "history": {
+      "name": "履歴の読み込み",
+      "hint": "時間切れ後に再試行できます"
+    },
+    "shortcut": {
+      "name": "送信キー"
+    },
+    "reviewKey": {
+      "name": "コメント保存"
+    },
+    "groups": {
+      "skills": "Skills",
+      "hooks": "Hooks",
+      "replies": "送信と応答",
+      "sessions": "セッションと履歴",
+      "alerts": "通知とサウンド",
+      "time": "タイムアウト",
+      "tools": "コードとツール",
+      "markdown": "Markdown コメント",
+      "appearance": "外観",
+      "model": "モデル設定",
+      "cli": "CLI 設定",
+      "mcp": "MCP サーバー",
+      "other": "その他の設定",
+      "pets": "ペット",
+      "permissions": "権限",
+      "promptEnhancer": "プロンプトの改善",
+      "providers": "プロバイダー"
+    },
+    "show": "{{name}}のプレビュー",
+    "tip": "名前でプレビュー",
+    "search": "設定を検索",
+    "clear": "検索をクリア",
+    "results": "検索結果 · {{count}}",
+    "empty": "設定が見つかりません",
+    "when": "タイミング",
+    "notification": "通知",
+    "audio": "サウンド",
+    "close": "プレビューを閉じる",
+    "ok": "閉じる",
+    "safe": "プレビューのみ。設定は変わりません。",
+    "off": "オフ",
+    "on": "オン",
+    "state": "プレビュー状態",
+    "replay": "再生",
+    "reset": "リセット",
+    "listen": "試聴",
+    "soundError": "音声を再生できません",
+    "shiftBreak": "Shift + Enter で改行",
+    "enterBreak": "Enter で改行",
+    "timeout": "タイムアウトを試す",
+    "retry": "再試行"
+  },
   "startupHistory": {
     "unloaded": "復元したセッションの履歴はまだ読み込まれていません。",
     "loading": "セッション履歴を読み込み中…",

@@ -232,9 +232,13 @@ test('a confirmed disable after the Skills panel remounts drops the chosen path'
   await skills.click();
   await page.mouse.move(0, 0);
   const row = page.locator('.skill-card').filter({ hasText: '/user/review/SKILL.md' });
+  await row.locator('[data-preview=skill]').click();
+  await expect(page.locator('dialog[data-sample=skill]')).toBeVisible();
+  await page.keyboard.press('Escape');
+  expect(await page.evaluate(() => !!(window as SkillWindow).toggle)).toBe(false);
   await row.getByTitle('Click to disable').click();
   await page.waitForFunction(() => !!(window as SkillWindow).toggle);
-  await page.locator('[role="button"]:has(.codicon-notebook)').first().click();
+  await page.locator('[data-settings-tab=prompts]').click();
   const replies = await page.evaluate(() => (window as SkillWindow).replies);
   await skills.click();
   await page.mouse.move(0, 0);

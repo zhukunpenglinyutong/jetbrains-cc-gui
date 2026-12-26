@@ -1,4 +1,5 @@
-import { useMemo } from 'react';
+import { SearchContext, type SearchDestination } from './preview/SearchResults';
+import { useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { CodexProviderConfig } from '../../types/provider';
 import { ToastContainer } from '../Toast';
@@ -83,6 +84,13 @@ const SettingsView = ({
 
   // Page state: tabs, toasts, sidebar collapse, alert dialog
   const pageState = useSettingsPageState({ initialTab, isCodexMode, disabledTabs });
+  const [query, setQuery] = useState<string | null>(null);
+  const [destination, setDestination] = useState<SearchDestination>();
+  const navigate = (tab: SettingsTab, target?: SearchDestination) => {
+    setQuery(null);
+    setDestination(target);
+    pageState.handleTabChange(tab);
+  };
   const isUsage = pageState.currentTab === 'usage';
 
   // Theme sync: theme preference, IDE theme, font size, chat colors
@@ -171,6 +179,8 @@ const SettingsView = ({
       {/* Top header bar */}
       <SettingsHeader
         usage={isUsage}
+        query={query}
+        onQuery={setQuery}
         onClose={isUsage ? () => pageState.handleTabChange(pageState.usageReturnTab) : onClose}
       />
 
@@ -179,25 +189,28 @@ const SettingsView = ({
         {/* Sidebar */}
         <SettingsSidebar
           currentTab={pageState.currentTab}
-          onTabChange={pageState.handleTabChange}
-          isCollapsed={isUsage || pageState.isCollapsed}
+          onTabChange={navigate}
+          isCollapsed={pageState.isCollapsed}
           onToggleCollapse={pageState.toggleManualCollapse}
           disabledTabs={disabledTabs}
           onDisabledTabClick={() => pageState.addToast(t('settings.codexFeatureUnavailable'), 'warning')}
         />
 
-        <SettingsContent
-          currentTab={pageState.currentTab}
-          currentProvider={currentProvider}
-          initialProviderSubTab={initialProviderSubTab}
-          addToast={pageState.addToast}
-          themeSync={themeSync}
-          basicActions={basicActions}
-          providerManagement={providerManagement}
-          codexProviderManagement={codexProviderManagement}
-          agentManagement={agentManagement}
-          hooksManagement={hooksManagement}
-        />
+        <SearchContext.Provider value={{ query: query?.trim() ?? '', navigate, destination, isCodex: isCodexMode }}>
+          <SettingsContent
+            key={destination}
+            currentTab={query?.trim() ? 'basic' : pageState.currentTab}
+            currentProvider={currentProvider}
+            initialProviderSubTab={destination === 'cli' ? 'cli' : initialProviderSubTab}
+            addToast={pageState.addToast}
+            themeSync={themeSync}
+            basicActions={basicActions}
+            providerManagement={providerManagement}
+            codexProviderManagement={codexProviderManagement}
+            agentManagement={agentManagement}
+            hooksManagement={hooksManagement}
+          />
+        </SearchContext.Provider>
       </div>
 
       <SettingsDialogsHost

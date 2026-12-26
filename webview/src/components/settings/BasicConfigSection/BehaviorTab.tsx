@@ -1,8 +1,10 @@
-import styles from './style.module.less';
-import { useTranslation } from 'react-i18next';
 import { DEFAULT_PERMISSION_DIALOG_TIMEOUT_SECONDS } from '../../../utils/permissionDialogTimeout';
 import { PermissionDialogTimeoutSetting } from './PermissionDialogTimeoutSetting';
-import { ToggleSettingSection } from './ToggleSettingSection';
+import { SettingsGroup, ToggleSetting } from '../preview/SettingRow';
+import Send from 'kubai-icons-react/line/icons/send';
+import History from 'kubai-icons-react/line/icons/history';
+import Timer from 'kubai-icons-react/line/icons/timer';
+import Code from 'kubai-icons-react/line/icons/code';
 import { SendShortcutSection } from './SendShortcutSection';
 import { NotificationSettingsGroup } from './NotificationSettingsGroup';
 import { HistoryLoadTimeoutSetting } from './HistoryLoadTimeoutSetting';
@@ -122,160 +124,23 @@ const BehaviorTab = ({
   permissionDialogTimeoutSeconds = DEFAULT_PERMISSION_DIALOG_TIMEOUT_SECONDS,
   onPermissionDialogTimeoutChange = () => {},
 }: BehaviorTabProps) => {
-  const { t } = useTranslation();
 
   return (
-    <div className={styles.tabContent}>
-      {/* Send shortcut configuration */}
-      <SendShortcutSection
-        sendShortcut={sendShortcut}
-        onSendShortcutChange={onSendShortcutChange}
-      />
+    <>
+      <SettingsGroup group="replies" icon={Send}>
+        <SendShortcutSection sendShortcut={sendShortcut} onSendShortcutChange={onSendShortcutChange} />
+        <ToggleSetting id="stream" checked={streamingEnabled} onChange={onStreamingEnabledChange} />
+        <ToggleSetting id="files" checked={autoOpenFileEnabled} onChange={onAutoOpenFileEnabledChange} />
+        <ToggleSetting id="usage" checked={detailedOutputEnabled} onChange={onDetailedOutputEnabledChange} />
+      </SettingsGroup>
 
-      <PermissionDialogTimeoutSetting
-        permissionDialogTimeoutSeconds={permissionDialogTimeoutSeconds}
-        onPermissionDialogTimeoutChange={onPermissionDialogTimeoutChange}
-      />
+      <SettingsGroup group="sessions" icon={History}>
+        <ToggleSetting id="title" checked={aiTitleGenerationEnabled} onChange={onAiTitleGenerationEnabledChange} />
+        <ToggleSetting id="confirm" checked={newSessionConfirmEnabled} onChange={onNewSessionConfirmEnabledChange} />
+        <ToggleSetting id="restore" checked={loadHistoryOnStartup} onChange={onLoadHistoryOnStartupChange} />
+        <ToggleSetting id="repo" checked={sessionGitRepositoryMatchingEnabled} onChange={onSessionGitRepositoryMatchingEnabledChange} />
+      </SettingsGroup>
 
-      {/* Streaming configuration */}
-      <ToggleSettingSection
-        icon="codicon-sync"
-        label={t('settings.basic.streaming.label')}
-        checked={streamingEnabled}
-        onChange={onStreamingEnabledChange}
-        enabledLabel={t('settings.basic.streaming.enabled')}
-        disabledLabel={t('settings.basic.streaming.disabled')}
-        hint={t('settings.basic.streaming.hint')}
-      />
-
-      {/* Auto open file configuration */}
-      <ToggleSettingSection
-        icon="codicon-file"
-        label={t('settings.basic.autoOpenFile.label')}
-        checked={autoOpenFileEnabled}
-        onChange={onAutoOpenFileEnabledChange}
-        enabledLabel={t('settings.basic.autoOpenFile.enabled')}
-        disabledLabel={t('settings.basic.autoOpenFile.disabled')}
-        hint={t('settings.basic.autoOpenFile.hint')}
-      />
-
-      {/* Persisted session history loading configuration */}
-      <ToggleSettingSection
-        icon="codicon-history"
-        label={t('settings.basic.loadHistoryOnStartup.label')}
-        checked={loadHistoryOnStartup}
-        onChange={onLoadHistoryOnStartupChange}
-        enabledLabel={t('settings.basic.loadHistoryOnStartup.enabled')}
-        disabledLabel={t('settings.basic.loadHistoryOnStartup.disabled')}
-        hint={t('settings.basic.loadHistoryOnStartup.hint')}
-      />
-
-      <HistoryLoadTimeoutSetting
-        seconds={historyLoadTimeoutSeconds}
-        onChange={onHistoryLoadTimeoutChange}
-      />
-
-      {/* Diff expanded by default configuration */}
-      <MarkdownReviewSettings />
-
-      <ToggleSettingSection
-        icon="codicon-diff"
-        label={t('settings.basic.diffExpanded.label')}
-        checked={diffExpandedByDefault}
-        onChange={onDiffExpandedByDefaultChange}
-        enabledLabel={t('settings.basic.diffExpanded.enabled')}
-        disabledLabel={t('settings.basic.diffExpanded.disabled')}
-        hint={t('settings.basic.diffExpanded.hint')}
-      />
-
-      <ToggleSettingSection
-        icon="codicon-list-unordered"
-        label={t('settings.basic.toolActivityExpanded.label')}
-        checked={toolActivityExpandedByDefault}
-        onChange={onToolActivityExpandedByDefaultChange}
-        enabledLabel={t('settings.basic.toolActivityExpanded.enabled')}
-        disabledLabel={t('settings.basic.toolActivityExpanded.disabled')}
-        hint={t('settings.basic.toolActivityExpanded.hint')}
-      />
-
-      <ToggleSettingSection
-        icon="codicon-terminal"
-        label={t('settings.basic.bashGroupCollapsed.label')}
-        checked={bashGroupCollapsedByDefault}
-        onChange={onBashGroupCollapsedByDefaultChange}
-        enabledLabel={t('settings.basic.bashGroupCollapsed.enabled')}
-        disabledLabel={t('settings.basic.bashGroupCollapsed.disabled')}
-        hint={t('settings.basic.bashGroupCollapsed.hint')}
-      />
-
-      <ToggleSettingSection
-        icon="codicon-edit"
-        label={t('settings.basic.editGroupCollapsed.label')}
-        checked={editGroupCollapsedByDefault}
-        onChange={onEditGroupCollapsedByDefaultChange}
-        enabledLabel={t('settings.basic.editGroupCollapsed.enabled')}
-        disabledLabel={t('settings.basic.editGroupCollapsed.disabled')}
-        hint={t('settings.basic.editGroupCollapsed.hint')}
-      />
-
-      {/* AI commit generation toggle */}
-      <ToggleSettingSection
-        icon="codicon-git-commit"
-        label={t('settings.basic.commitGeneration.label')}
-        checked={commitGenerationEnabled}
-        onChange={onCommitGenerationEnabledChange}
-        enabledLabel={t('settings.basic.commitGeneration.enabled')}
-        disabledLabel={t('settings.basic.commitGeneration.disabled')}
-        hint={t('settings.basic.commitGeneration.hint')}
-      />
-
-      {/* Status bar widget toggle */}
-      <ToggleSettingSection
-        icon="codicon-layout-statusbar"
-        label={t('settings.basic.statusBarWidget.label')}
-        checked={statusBarWidgetEnabled}
-        onChange={onStatusBarWidgetEnabledChange}
-        enabledLabel={t('settings.basic.statusBarWidget.enabled')}
-        disabledLabel={t('settings.basic.statusBarWidget.disabled')}
-        hint={t('settings.basic.statusBarWidget.hint')}
-      />
-
-      {/* AI session title generation toggle */}
-      <ToggleSettingSection
-        icon="codicon-sparkle"
-        label={t('settings.other.aiTitleGeneration.label')}
-        checked={aiTitleGenerationEnabled}
-        onChange={onAiTitleGenerationEnabledChange}
-        enabledLabel={t('settings.other.aiTitleGeneration.enabled')}
-        disabledLabel={t('settings.other.aiTitleGeneration.disabled')}
-        hint={t('settings.other.aiTitleGeneration.hint')}
-      />
-
-      {/* New-session confirm dialog toggle.
-          Positive semantics throughout (no inversions in JSX) — the storage
-          layer in utils/skipNewSessionConfirm.ts owns the negation. */}
-      <ToggleSettingSection
-        icon="codicon-comment-discussion"
-        label={t('settings.basic.newSessionConfirm.label')}
-        checked={newSessionConfirmEnabled}
-        onChange={onNewSessionConfirmEnabledChange}
-        enabledLabel={t('settings.basic.newSessionConfirm.enabled')}
-        disabledLabel={t('settings.basic.newSessionConfirm.disabled')}
-        hint={t('settings.basic.newSessionConfirm.hint')}
-      />
-
-      {/* Detailed output information toggle */}
-      <ToggleSettingSection
-        icon="codicon-output"
-        label={t('settings.basic.detailedOutput.label')}
-        checked={detailedOutputEnabled}
-        onChange={onDetailedOutputEnabledChange}
-        enabledLabel={t('settings.basic.detailedOutput.enabled')}
-        disabledLabel={t('settings.basic.detailedOutput.disabled')}
-        hint={t('settings.basic.detailedOutput.hint')}
-      />
-
-      {/* ===== Message notification settings (grouped) ===== */}
       <NotificationSettingsGroup
         soundNotificationEnabled={soundNotificationEnabled}
         onSoundNotificationEnabledChange={onSoundNotificationEnabledChange}
@@ -298,16 +163,25 @@ const BehaviorTab = ({
         onAskUserQuestionSoundNotificationEnabledChange={onAskUserQuestionSoundNotificationEnabledChange}
       />
 
-      <ToggleSettingSection
-        icon="codicon-repo"
-        label={t('settings.basic.sessionGitRepositoryMatching.label')}
-        checked={sessionGitRepositoryMatchingEnabled}
-        onChange={onSessionGitRepositoryMatchingEnabledChange}
-        enabledLabel={t('settings.basic.sessionGitRepositoryMatching.enabled')}
-        disabledLabel={t('settings.basic.sessionGitRepositoryMatching.disabled')}
-        hint={t('settings.basic.sessionGitRepositoryMatching.hint')}
-      />
-    </div>
+      <SettingsGroup group="time" icon={Timer}>
+        <PermissionDialogTimeoutSetting
+          permissionDialogTimeoutSeconds={permissionDialogTimeoutSeconds}
+          onPermissionDialogTimeoutChange={onPermissionDialogTimeoutChange}
+        />
+        <HistoryLoadTimeoutSetting seconds={historyLoadTimeoutSeconds} onChange={onHistoryLoadTimeoutChange} />
+      </SettingsGroup>
+
+      <SettingsGroup group="tools" icon={Code}>
+        <ToggleSetting id="diff" checked={diffExpandedByDefault} onChange={onDiffExpandedByDefaultChange} />
+        <ToggleSetting id="expand" checked={toolActivityExpandedByDefault} onChange={onToolActivityExpandedByDefaultChange} />
+        <ToggleSetting id="tools" checked={bashGroupCollapsedByDefault} onChange={onBashGroupCollapsedByDefaultChange} />
+        <ToggleSetting id="batch" checked={editGroupCollapsedByDefault} onChange={onEditGroupCollapsedByDefaultChange} />
+        <ToggleSetting id="commit" checked={commitGenerationEnabled} onChange={onCommitGenerationEnabledChange} />
+        <ToggleSetting id="status" checked={statusBarWidgetEnabled} onChange={onStatusBarWidgetEnabledChange} />
+      </SettingsGroup>
+
+      <MarkdownReviewSettings />
+    </>
   );
 };
 
