@@ -1,4 +1,6 @@
 import type { CommandItem, DropdownItemData } from '../types';
+import { selectedNativeSkills } from './codexSkillSelection';
+export { rememberNativeCodexSkill, selectedCodexSkillInputs } from './codexSkillSelection';
 import { debugLog, debugWarn } from '../../../utils/debug.js';
 import i18n from '../../../i18n/config';
 
@@ -25,7 +27,6 @@ let cachedCommands: CommandItem[] = [];
 let loadingState: LoadingState = 'idle';
 let callbackRegistered = false;
 let nativeCatalogActive = false;
-const selectedNativeSkills = new Map<string, { name: string; path: string }>();
 let pendingWaiters: Array<() => void> = [];
 // Match slash-command wait: Codex skill scan is local but can hitch on large trees,
 // and the merged picker would otherwise return commands while skills are still in flight.
@@ -256,19 +257,4 @@ export function publishNativeCodexSkills(skills: Record<string, unknown>[]): voi
   }
   loadingState = 'success';
   notifyDollarWaiters();
-}
-
-/** Remembers the chosen path when several native skills share a display name. */
-export function rememberNativeCodexSkill(command: CommandItem): void {
-  if (!command.nativeSkillPath) return;
-  const name = command.label.replace(/^\$/, '');
-  selectedNativeSkills.set(name, { name, path: command.nativeSkillPath });
-}
-
-/** Passes selected skill identities as metadata without expanding file contents. */
-export function selectedCodexSkillInputs(text: string): Array<{ name: string; path: string }> {
-  return Array.from(selectedNativeSkills.values()).filter((skill) => {
-    const escaped = skill.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    return new RegExp(`\\$${escaped}(?=$|\\s|[.,;:!?])`, 'u').test(text);
-  });
 }

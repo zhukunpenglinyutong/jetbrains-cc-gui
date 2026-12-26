@@ -306,7 +306,17 @@ public class SessionHandlerSteerMessageTest {
      */
     @Test
     public void handlerOrdersSteersByArrival() throws Exception {
-        List<String> order = new ArrayList<>();
+        checkQueuedSteers(false);
+    }
+
+    @Test
+    public void pendingSteersStopBeforeDispatchAfterSessionDisposal() throws Exception {
+        checkQueuedSteers(true);
+    }
+
+    private void checkQueuedSteers(boolean dispose) throws Exception {
+        List<String> order = new java.util.concurrent.CopyOnWriteArrayList<>();
+        CountDownLatch refused = new CountDownLatch(4);
         CountDownLatch firstEntered = new CountDownLatch(1);
         CountDownLatch releaseFirst = new CountDownLatch(1);
         ClaudeSDKBridge bridge = new ClaudeSDKBridge() {
@@ -330,7 +340,9 @@ public class SessionHandlerSteerMessageTest {
         };
         HandlerContext context = new HandlerContext(null, bridge, null, null, new HandlerContext.JsCallback() {
             @Override
-            public void callJavaScript(String functionName, String... args) { }
+            public void callJavaScript(String functionName, String... args) {
+                if ("onSteerReceipt".equals(functionName)) refused.countDown();
+            }
             @Override
             public String escapeJs(String str) { return str; }
         });
@@ -349,8 +361,13 @@ public class SessionHandlerSteerMessageTest {
         Thread.sleep(200);
         assertEquals("later steers must not overtake a still-preparing first steer",
                 List.of("steer-0"), new ArrayList<>(order));
+        if (dispose) context.setSession(null);
         releaseFirst.countDown();
-
+        if (dispose) {
+            assertTrue(refused.await(5, TimeUnit.SECONDS));
+            assertEquals(List.of("steer-0"), order);
+            return;
+        }
         long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
         while (order.size() < 5 && System.nanoTime() < deadline) {
             Thread.sleep(10);

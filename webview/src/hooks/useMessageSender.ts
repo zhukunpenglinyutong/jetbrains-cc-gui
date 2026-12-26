@@ -1,4 +1,5 @@
 import { useCallback, useMemo, useSyncExternalStore, type RefObject } from 'react';
+import type { QueueMessageMetadata } from '../components/ChatInputBox/types';
 import type { MessageDispatchResult, QueuedMessage } from './useMessageQueue';
 import { hasNativeSideQuestionCommand } from '../components/ChatInputBox/providers/slashCommandProvider';
 import { getSessionTransitionPending } from '../utils/sessionTransitionState';
@@ -64,9 +65,9 @@ function createContextUsageRequestId(): string {
  */
 export interface SteerMessageOptions {
   steerId: string;
-  /** Current session id; empty lets Java fill it from the bound session. */
+  /** Codex requires the session id supplied by the current capability reply. */
   sessionId?: string;
-  /** Epoch of the turn the steer targets; empty lets Java fill it in. */
+  /** Required for Codex and captured from the current turn's capability reply. */
   runtimeSessionEpoch?: string;
   /**
    * Native thread/turn captured from the capability probe at click time. A
@@ -418,7 +419,8 @@ export function useMessageSender({
     agentInfo: { id: string; name: string; prompt?: string } | null,
     fileTagsInfo: { displayPath: string; absolutePath: string }[] | null,
     requestedPermissionMode: PermissionMode,
-    clientMessageId: string
+    clientMessageId: string,
+    skills?: QueueMessageMetadata['skills'],
   ) => {
     const hasAttachments = Array.isArray(attachments) && attachments.length > 0;
     const effectivePermissionMode: PermissionMode = requestedPermissionMode;
@@ -466,7 +468,7 @@ export function useMessageSender({
             collaborationMode: effectivePermissionMode === 'plan' ? 'plan' : codexCollaborationMode,
             approvalPreset: savedCodexPreset,
             sandboxSelection: codexSandboxSelection,
-            skills: selectedCodexSkillInputs(text),
+            skills: skills ?? selectedCodexSkillInputs(text),
           },
         } : {}),
       });
@@ -491,6 +493,7 @@ export function useMessageSender({
     attachments?: Attachment[],
     fileReferences?: Record<string, string>,
     permissionModeOverride?: PermissionMode,
+    metadata?: QueueMessageMetadata,
   ): MessageDispatchResult => {
     if (getSessionTransitionPending()) return 'blocked';
     // Expand inline quote chips (tokens) into their full Markdown blockquotes.
@@ -591,9 +594,9 @@ export function useMessageSender({
       prompt: selectedAgent.prompt,
     } : null;
 
-    const fileTags = fileReferences === undefined
+    const fileTags = metadata?.fileTags ?? (fileReferences === undefined
       ? (chatInputRef.current?.getFileTags() ?? []).map(({ displayPath, absolutePath }) => ({ displayPath, absolutePath }))
-      : Object.entries(fileReferences).map(([displayPath, absolutePath]) => ({ displayPath, absolutePath }));
+      : Object.entries(fileReferences).map(([displayPath, absolutePath]) => ({ displayPath, absolutePath })));
 
     // Send message to backend
     const sent = providerSynced && sendMessageToBackend(
@@ -603,6 +606,7 @@ export function useMessageSender({
       fileTags.length ? fileTags : null,
       turnMode,
       (userMessage.raw as { clientMessageId: string }).clientMessageId,
+      metadata?.skills,
     );
     if (!sent) {
       clearPendingStreamStart();
@@ -656,7 +660,7 @@ export function useMessageSender({
     // tokens are expanded or the quote text becomes an empty string (R2-4).
     restoreQuotes(item.quotes);
     // Same text construction as executeMessage (see above).
-    const text = messageText(item.content, item.fileReferences);
+    const text = messageText(item.content, currentProvider === 'claude' ? item.fileReferences : undefined);
     if (text.length > MAX_STEER_TEXT_CHARS) {
       addToast(t('chat.steer.rejected.message_too_large'), 'warning');
       return 'blocked';
@@ -666,14 +670,14 @@ export function useMessageSender({
 
     if (!text && !hasAttachments) return 'handled';
 
-    // Contract 2.1: these fields travel on the bridge. Java fills a blank
-    // sessionId / runtimeSessionEpoch from the bound session, so an unknown
-    // value stays an empty string rather than a guessed one. The click-time
-    // native turn identity and the selected Codex skills ride along so the
-    // daemon can refuse a stale steer and keep the skill inputs (opinions 1, 9).
-    const skills = currentProvider === 'codex' ? selectedCodexSkillInputs(text) : [];
+    // Use the file and skill selections captured before the composer was cleared.
+    const skills = currentProvider === 'codex' ? item.skills ?? [] : [];
+    const fileTags = item.fileTags ?? Object.entries(item.fileReferences ?? {})
+      .map(([displayPath, absolutePath]) => ({ displayPath, absolutePath }));
     const payload = JSON.stringify({
       steerId: opts.steerId,
+      ...(currentProvider === 'codex' ? { provider: currentProvider } : {}),
+      ...(currentProvider === 'codex' && fileTags.length ? { fileTags } : {}),
       text,
       ...(hasAttachments ? {
         attachments: attachments!.map(attachment => ({
@@ -695,12 +699,12 @@ export function useMessageSender({
       return 'blocked';
     }
     return 'started';
-  }, [addToast, t]);
+  }, [addToast, t, currentProvider]);
 
   /**
    * Handle message submission (from ChatInputBox)
    */
-  const handleSubmit = useCallback((content: string, attachments?: Attachment[], fileReferences?: Record<string, string>): MessageDispatchResult => {
+  const handleSubmit = useCallback((content: string, attachments?: Attachment[], fileReferences?: Record<string, string>, metadata?: QueueMessageMetadata): MessageDispatchResult => {
     // Native commands such as /review bypass executeMessage, so guard their
     // dispatch too while Java is deciding whether a session swap can commit.
     if (getSessionTransitionPending()) return 'blocked';
@@ -721,7 +725,7 @@ export function useMessageSender({
       const body = parsedCommand.body;
       if (body && handleModeSelect) {
         handleModeSelect('plan');
-        return executeMessage(body, attachments, fileReferences, 'plan');
+        return executeMessage(body, attachments, fileReferences, 'plan', metadata);
       }
       return 'blocked';
     }
@@ -729,7 +733,7 @@ export function useMessageSender({
     if (currentProvider === 'codex' && parsedCommand?.kind === 'init') {
       const initPrompt = 'Inspect this repository and create or update AGENTS.md with concise instructions for working in it.'
         + (parsedCommand.body ? `\n\nAdditional instructions: ${parsedCommand.body}` : '');
-      return executeMessage(initPrompt, attachments, fileReferences);
+      return executeMessage(initPrompt, attachments, fileReferences, undefined, metadata);
     }
 
     const controlResult = checkCodexControlCommand(text);
@@ -745,7 +749,7 @@ export function useMessageSender({
     if (checkUnimplementedCommand(text)) return 'handled';
 
     // Execute message
-    return executeMessage(content, attachments, fileReferences);
+    return executeMessage(content, attachments, fileReferences, undefined, metadata);
   }, [checkNewSessionCommand, checkLocalCommand, checkContextCommand, checkSideQuestionCommand, checkCodexControlCommand, checkUnimplementedCommand, executeMessage, currentProvider, handleModeSelect]);
 
   /**

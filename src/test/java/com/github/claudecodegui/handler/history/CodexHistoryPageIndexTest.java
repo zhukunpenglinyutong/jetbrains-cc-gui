@@ -880,6 +880,35 @@ public class CodexHistoryPageIndexTest {
         assertTrue(selected.directory.isEmpty());
     }
 
+    @Test
+    public void appendedCorrectionKeepsOneDirectoryEntryAndPreviewAcrossPages() throws Exception {
+        Path ledger = Files.createDirectories(directory.resolve("steer-ledger")).resolve("codex-fixture.jsonl");
+        CodexSteerLedger.setBaseDir(directory);
+        try {
+            Files.writeString(session, """
+                    {"type":"event_msg","payload":{"type":"user_message","message":"question","client_id":"ordinary"}}
+                    """);
+            assertEquals(1, index.read(reader, "fixture", null, 1, () -> true).totalTurns);
+            Files.writeString(ledger, """
+                    {"steerId":"steer-1"}
+                    """);
+            Files.writeString(session, """
+                    {"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"correction"}]}}
+                    {"type":"event_msg","payload":{"type":"item_completed","thread_id":"fixture","item":{"type":"UserMessage","client_id":"steer-1","content":[{"type":"text","text":"correction"}]}}}
+                    """ + assistant("answer") + user("next"), StandardOpenOption.APPEND);
+            var page = index.read(reader, "fixture", null, 1, () -> true);
+            assertEquals(2, page.totalTurns);
+            assertEquals(1, page.directory.size());
+            var preview = index.read(reader, "fixture", 1, 1, () -> true);
+            assertEquals(3, preview.messages.size());
+            assertEquals("steer-1", preview.messages.get(1).getAsJsonObject("raw").get("steerId").getAsString());
+            assertEquals(preview.messages, HistoryMessageInjector.scanCodexHistoryPageUncached(
+                    reader, "fixture", 1, 1, () -> true).messages);
+        } finally {
+            CodexSteerLedger.setBaseDir(null);
+        }
+    }
+
     static String user(String text) {
         return "{\"type\":\"event_msg\",\"payload\":{\"type\":\"user_message\",\"message\":\"" + text + "\"}}\n";
     }

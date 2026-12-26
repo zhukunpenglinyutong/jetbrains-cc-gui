@@ -3373,15 +3373,15 @@ test('queue steering injects into the active turn and emits a terminal receipt',
     assert.equal(steers[0].input[0].text, 'Use B');
     assert.equal(steers[0].clientUserMessageId, 'steer-attempt-1',
       'the attempt id must reach Codex so the persisted row carries it back');
-    assert.equal((await readCodexSteerIds(operation.threadId)).has('steer-attempt-1'), true,
-      'the dispatched attempt must be recorded for the thread');
+    assert.equal((await readCodexSteerIds(operation.threadId)).has('steer-attempt-1'), false,
+      'acceptance alone must not be recorded as delivery');
     assert.equal(eventsOf(events, 'steerResult').length, 0);
 
     peer.notify({ method: 'turn/completed', params: { threadId: operation.threadId,
       turn: { id: operation.nativeTurnId, status: 'completed' } } });
     await waitFor(() => eventsOf(events, 'steerResult').length === 1, 1000, 'steer receipt');
     assert.equal(eventsOf(events, 'steerResult')[0].payload.steerId, 'steer-attempt-1');
-    assert.equal(eventsOf(events, 'steerResult')[0].payload.status, 'folded');
+    assert.equal(eventsOf(events, 'steerResult')[0].payload.reason, 'delivery_unknown');
     assert.equal((await operation.promise).outcome, 'completed');
   } finally {
     await fixture.service.resetRuntime();
@@ -3534,6 +3534,10 @@ test('queue steering refuses stale turn identities without sending turn/steer', 
       text: 'Use B',
       steerUuid: 'steer-stale',
     }), null);
+    for (const target of [{}, { threadId: operation.threadId }, { turnId: operation.nativeTurnId },
+      { threadId: operation.threadId, turnId: operation.nativeTurnId, sessionId: 'other' }]) {
+      assert.equal(await service.steerActiveTurn({ ...target, text: 'Use B', steerUuid: 'missing' }), null);
+    }
     assert.equal(steers.length, 0);
     await service.stopOperation(operation.clientOperationId);
     await operation.promise;
@@ -3566,7 +3570,7 @@ test('queue steering carries images into the native input', async () => {
   }
 });
 
-test('an accepted steer stays folded when its turn later fails', async () => {
+test('an ack without a native row remains unconfirmed when its turn fails', async () => {
   const fixture = makeService({ scenario: 'never-respond' });
   try {
     const { service, events, getPeer } = fixture;
@@ -3585,17 +3589,14 @@ test('an accepted steer stays folded when its turn later fails', async () => {
     await waitFor(() => eventsOf(events, 'steerResult').length === 1, 1000, 'steer receipt');
     const receipt = eventsOf(events, 'steerResult')[0];
     assert.equal(receipt.payload.steerId, 'steer-failed-1');
-    // The turn/steer reply was accepted, which proves the runtime took the
-    // message even though the turn then failed: delivery is tracked apart
-    // from the turn's outcome.
-    assert.equal(receipt.payload.status, 'folded');
+    assert.equal(receipt.payload.status, 'undelivered');
     await operation.promise;
   } finally {
     await fixture.service.resetRuntime();
   }
 });
 
-test('a steer whose response names a different turn is refused and leaves no attempt', async () => {
+test('a reply naming a different turn keeps the attempt open for scoped proof', async () => {
   const fixture = makeService({ scenario: 'never-respond' });
   try {
     const { service, getPeer } = fixture;
@@ -3603,12 +3604,12 @@ test('a steer whose response names a different turn is refused and leaves no att
       markerPayload: { input: [{ type: 'text', text: 'keep working' }] } });
     await waitFor(() => operation.nativeTurnId, 1000, 'active turn');
     const steers = interceptSteer(getPeer(), (params, id) => getPeer().reply(id, { turnId: 'turn-someone-elses' }));
-    const steered = await service.steerActiveTurn({ threadId: operation.threadId,
-      turnId: operation.nativeTurnId, text: 'Use B', steerUuid: 'steer-mismatch' });
-    assert.equal(steered, null, 'a response naming another turn must not be credited');
+    await assert.rejects(service.steerActiveTurn({ threadId: operation.threadId,
+      turnId: operation.nativeTurnId, text: 'Use B', steerUuid: 'steer-mismatch' }),
+      { code: 'DELIVERY_UNCONFIRMED' });
     assert.equal(steers.length, 1);
     const key = `${operation.threadId}:${operation.nativeTurnId}`;
-    assert.equal((service.activeSteers.get(key) ?? []).length, 0, 'the refused attempt is removed');
+    assert.equal(service.activeSteers.get(key).length, 1);
     await service.stopOperation(operation.clientOperationId);
     await operation.promise;
   } finally { await fixture.service.resetRuntime(); }
@@ -3637,33 +3638,44 @@ test('a steer already read by the model is folded even when the turn later fails
   } finally { await fixture.service.resetRuntime(); }
 });
 
-test('a terminal event that overtakes the ack still settles the steer exactly once', async () => {
-  const fixture = makeService({ scenario: 'never-respond' });
+test('a terminal event that overtakes the ack retires each pending steer exactly once across turns', async () => {
+  const { service, events, getClient } = makeService({ scenario: 'never-respond' });
   try {
-    const { service, events, getPeer } = fixture;
-    const operation = service.enqueueOperation({ kind: 'send',
-      markerPayload: { input: [{ type: 'text', text: 'keep working' }] } });
+    let operation = service.enqueueOperation({ kind: 'send', markerPayload: { input: [] } });
     await waitFor(() => operation.nativeTurnId, 1000, 'active turn');
-    const peer = getPeer();
-    let replySteer = null;
-    interceptSteer(peer, (params, id) => { replySteer = () => peer.reply(id, { turnId: params.expectedTurnId }); return null; });
-    const pending = service.steerActiveTurn({ threadId: operation.threadId, turnId: operation.nativeTurnId,
-      text: 'Use B', steerUuid: 'steer-race' });
-    peer.notify({ method: 'turn/completed', params: { threadId: operation.threadId,
-      turn: { id: operation.nativeTurnId, status: 'completed' } } });
-    // Completion alone is not proof: the receipt waits for the reply outcome.
-    await new Promise(r => setTimeout(r, 50));
-    assert.equal(eventsOf(events, 'steerResult').length, 0,
-      'a turn that ends before the reply leaves no receipt yet');
-    replySteer?.();
-    await pending;
-    await waitFor(() => eventsOf(events, 'steerResult').length === 1, 1000, 'steer receipt');
-    assert.equal(eventsOf(events, 'steerResult')[0].payload.status, 'folded',
-      'the awaited acknowledgement is the missing proof');
-    await new Promise(r => setTimeout(r, 50));
-    assert.equal(eventsOf(events, 'steerResult').length, 1, 'a late ack emits no second receipt');
-    await operation.promise;
-  } finally { await fixture.service.resetRuntime(); }
+    const client = getClient();
+    const request = client.request.bind(client);
+    let reply;
+    let turns = 0;
+    client.request = (method, params, options) => {
+      if (method === 'turn/steer') return reply.promise;
+      if (method === 'turn/start') {
+        const turn = { id: 'turn-' + ++turns, status: 'inProgress' };
+        client.emit('notification', { method: 'turn/started', params: { threadId: params.threadId, turn } });
+        return Promise.resolve({ turn });
+      }
+      return request(method, params, options);
+    };
+    for (let i = 0; i < 5; i++) {
+      if (i > 0) {
+        operation = service.enqueueOperation({ kind: 'send', threadId: operation.threadId, markerPayload: { input: [] } });
+        await waitFor(() => operation.nativeTurnId, 1000, 'next turn');
+      }
+      const { threadId, nativeTurnId: turnId } = operation;
+      reply = Promise.withResolvers();
+      const pending = service.steerActiveTurn({ threadId, turnId, text: 'Use B', steerUuid: 'race-' + i });
+      client.emit('notification', { method: 'turn/completed', params: { threadId, turn: { id: turnId, status: 'completed' } } });
+      await operation.promise;
+      assert.equal(service.pendingSteerReceipts.size, 1);
+      assert.equal(eventsOf(events, 'steerResult').length, i);
+      reply.resolve({ turnId });
+      await pending;
+      const receipts = eventsOf(events, 'steerResult');
+      assert.equal(receipts.length, i + 1);
+      assert.equal(receipts[i].payload.reason, 'delivery_unknown');
+      assert.equal(service.pendingSteerReceipts.size, 0);
+    }
+  } finally { await service.resetRuntime(); }
 });
 
 test('a rejection that lands after the turn ended stays the single final receipt', async () => {
@@ -3713,11 +3725,9 @@ test('a reply naming another turn is not credited and emits no folded receipt', 
       turn: { id: operation.nativeTurnId, status: 'completed' } } });
     await new Promise(r => setTimeout(r, 50));
     replySteer?.();
-    const steered = await pending;
-    assert.equal(steered, null, 'a reply naming another turn is refused');
-    await new Promise(r => setTimeout(r, 50));
-    assert.equal(eventsOf(events, 'steerResult').length, 0,
-      'a refused write never claims delivery');
+    await assert.rejects(pending, { code: 'DELIVERY_UNCONFIRMED' });
+    assert.deepEqual(eventsOf(events, 'steerResult').map(event => event.payload.reason), ['delivery_unknown']);
+    assert.equal(service.pendingSteerReceipts.size, 0);
     await operation.promise;
   } finally { await fixture.service.resetRuntime(); }
 });
@@ -3759,8 +3769,8 @@ test('a timed-out reply after the turn ended keeps the write recoverable', async
     await assert.rejects(pending, (error) => error.code === 'RPC_TIMEOUT',
       'the timeout propagates once as an uncertain write');
     await new Promise(r => setTimeout(r, 50));
-    assert.equal(eventsOf(events, 'steerResult').length, 0,
-      'an uncertain write emits no folded receipt');
+    assert.deepEqual(eventsOf(events, 'steerResult').map(e => e.payload.reason), ['delivery_unknown']);
+    assert.equal(service.pendingSteerReceipts.size, 0);
     await operation.promise;
   } finally { await fixture.service.resetRuntime(); }
 });
@@ -3797,15 +3807,50 @@ test('queue steering carries selected skills into the native input', async () =>
       markerPayload: { input: [{ type: 'text', text: 'keep working' }] } });
     await waitFor(() => operation.nativeTurnId, 1000, 'active turn');
     const steers = interceptSteer(getPeer(), (params, id) => getPeer().reply(id, { turnId: params.expectedTurnId }));
+    const text = ['$check @code.ts, then @code.ts.', '## Referenced File', '/one/code.ts',
+      '## Referenced File', '/two with spaces/code.ts'].join('\n\n');
     await service.steerActiveTurn({ threadId: operation.threadId, turnId: operation.nativeTurnId,
-      text: 'use the skill', steerUuid: 'steer-skill',
-      skills: [{ name: 'pdf', path: '/skills/pdf/SKILL.md' }] });
+      text, steerUuid: 'steer-skill',
+      skills: [{ name: 'check', path: '/one/SKILL.md' }] });
     assert.deepEqual(steers[0].input, [
-      { type: 'text', text: 'use the skill' },
-      { type: 'skill', name: 'pdf', path: '/skills/pdf/SKILL.md' },
+      { type: 'text', text },
+      { type: 'skill', name: 'check', path: '/one/SKILL.md' },
     ]);
     await service.stopOperation(operation.clientOperationId);
     await operation.promise;
   } finally { await fixture.service.resetRuntime(); }
 });
 
+for (const reply of ['timeout', 'wrong turn', 'refusal']) {
+  test(`scoped user item wins over late ${reply} and survives a ledger reload`, async () => {
+    const { service, events, getClient } = makeService({ scenario: 'never-respond' });
+    try {
+      const op = service.enqueueOperation({ kind: 'send', markerPayload: { input: [] } });
+      await waitFor(() => op.nativeTurnId, 1000, 'active turn');
+      const client = getClient();
+      const request = client.request.bind(client);
+      const rpc = Promise.withResolvers();
+      client.request = (method, ...args) => method === 'turn/steer' ? rpc.promise : request(method, ...args);
+      const target = { threadId: op.threadId, turnId: op.nativeTurnId };
+      const steerUuid = 'scope-' + reply;
+      const pending = service.steerActiveTurn({ ...target, text: 'Use B', steerUuid });
+      const notify = scope => client.emit('notification', { method: 'item/completed', params: {
+        ...scope, item: { id: 'user-steer', type: 'userMessage', clientId: steerUuid, content: [] },
+      } });
+      notify({ ...target, threadId: 'other' });
+      notify({ ...target, turnId: 'other' });
+      assert.equal(eventsOf(events, 'steerResult').length, 0);
+      notify(target);
+      if (reply === 'wrong turn') rpc.resolve({ turnId: 'other' });
+      else rpc.reject(Object.assign(new Error(reply), {
+        code: reply === 'timeout' ? 'RPC_TIMEOUT' : 'RPC_ERROR', phase: 'writtenUnconfirmed',
+      }));
+      assert.equal((await pending).steerUuid, steerUuid);
+      await service.stopOperation(op.clientOperationId);
+      await op.promise;
+      assert.deepEqual(eventsOf(events, 'steerResult').map(e => e.payload.status), ['folded']);
+      assert.ok((await readCodexSteerIds(op.threadId)).has(steerUuid));
+      assert.equal(service.pendingSteerReceipts.size, 0);
+    } finally { await service.resetRuntime(); }
+  });
+}

@@ -983,6 +983,7 @@ public class HistoryMessageInjector {
         private final Consumer<JsonObject> usageUpdated;
         private JsonObject pending;
         private JsonObject latestAssistant;
+        private long latestAssistantBytes;
         private final Map<String, List<CodexExecHistoryReplay.Command>> shellCalls = new HashMap<>();
         private final Set<String> planCalls = new HashSet<>();
         private final Map<String, List<String>> patchCalls = new HashMap<>();
@@ -1006,18 +1007,12 @@ public class HistoryMessageInjector {
         // The thread the caller loads; a page read by byte range may not carry session_meta,
         // and the steer ledger is keyed by the thread id.
         private String threadIdHint;
-        // The visible user rows of this thread, in file order. A legacy rollout writes a steered
-        // row twice: the visible response_item user message, and an item_completed UserMessage
-        // whose client id is the attempt id the plugin sent. The visible row comes FIRST, so the
-        // badge is stamped when the persisted item arrives and is bound to the row by its own
-        // text, never to a neighbouring row.
-        private final List<JsonObject> visibleUserRows = new ArrayList<>();
-        // How many persisted UserMessage items can still arrive for a visible row.
-        private static final int PERSISTED_USER_ITEM_WINDOW = 64;
-        // The persisted UserMessage items still able to stamp a visible row. Only the recent
-        // items can follow a row still waiting for its item, so the list is windowed instead of
-        // holding every item of a long thread (review round 2, item 9).
-        private final List<JsonObject> persistedUserItems = new ArrayList<>();
+        // Only the pending row can still change before the directory and spool consume it.
+        // Retain compact, bounded keys to rule out ambiguous text-only matches.
+        private record VisibleUser(String text, String turnId, long bytes) { }
+        private final Deque<VisibleUser> visibleUsers = new ArrayDeque<>();
+        private long visibleUserBytes;
+        private long pendingUserBytes;
 
         private CodexFrontendMessageAccumulator(Consumer<JsonObject> consumer) {
             this(consumer, message -> { });
@@ -1048,7 +1043,13 @@ public class HistoryMessageInjector {
             this.recordNumber++;
             if ("session_meta".equals(getStringProperty(rawMessage, "type"))
                     && rawMessage.has("payload") && rawMessage.get("payload").isJsonObject()) {
-                this.rootThreadId = getStringProperty(rawMessage.getAsJsonObject("payload"), "id");
+                String thread = getStringProperty(rawMessage.getAsJsonObject("payload"), "id");
+                if (!java.util.Objects.equals(thread, this.rootThreadId)) {
+                    this.steerIds = null;
+                    this.visibleUsers.clear();
+                    this.visibleUserBytes = 0;
+                }
+                this.rootThreadId = thread;
             }
             JsonObject payload = getResponseItemPayload(rawMessage);
             String recordType = getStringProperty(rawMessage, "type");
@@ -1235,84 +1236,76 @@ public class HistoryMessageInjector {
             }
         }
 
-        /**
-         * Record a persisted UserMessage item. A legacy rollout writes a steered row twice: the
-         * visible response_item user message, and an item_completed UserMessage whose client id
-         * is the attempt id the plugin sent. The item is kept whole so its own text and client id
-         * stay together.
-         */
-        private void rememberUserClientId(JsonObject rawMessage) {
-            if (rawMessage == null || !"event_msg".equals(getStringProperty(rawMessage, "type"))) {
-                return;
-            }
-            JsonObject payload = rawMessage.has("payload") && rawMessage.get("payload").isJsonObject()
-                    ? rawMessage.getAsJsonObject("payload") : null;
-            if (payload == null || !"item_completed".equals(getStringProperty(payload, "type"))) {
-                return;
-            }
-            JsonObject item = payload.has("item") && payload.get("item").isJsonObject()
-                    ? payload.getAsJsonObject("item") : null;
-            if (item == null || !"UserMessage".equals(getStringProperty(item, "type"))) {
-                return;
-            }
-            this.persistedUserItems.add(item);
-            while (this.persistedUserItems.size() > PERSISTED_USER_ITEM_WINDOW) {
-                this.persistedUserItems.remove(0);
-            }
-            this.stampSteerBadge(item);
+        void refreshSteerIds(String sessionId) {
+            this.threadIdHint = sessionId;
+            this.steerIds = null;
         }
 
-        /**
-         * Stamp the steer badge on the visible user row this persisted item belongs to.
-         *
-         * <p>The rollout writes the visible row before its persisted item, so the badge can
-         * only be decided once the item arrives. The row is bound by its own text, and only
-         * when exactly one visible row carries that text: two rows with the same text would
-         * otherwise let one row steal the other's attempt id.
-         */
-        private void stampSteerBadge(JsonObject item) {
-            String clientId = getStringProperty(item, "client_id");
-            if (clientId == null || clientId.isBlank()) {
-                return;
+        private static String clientId(JsonObject item) {
+            for (String field : List.of("client_id", "clientId", "client_message_id", "clientMessageId")) {
+                String id = getStringProperty(item, field);
+                if (id != null && !id.isBlank()) return id;
             }
-            String itemText = persistedUserItemText(item);
-            if (itemText == null) {
-                return;
-            }
-            JsonObject match = null;
-            int matches = 0;
-            for (JsonObject row : this.visibleUserRows) {
-                JsonObject rowRaw = row.getAsJsonObject("raw");
-                if (rowRaw != null && rowRaw.has("steered")) {
-                    continue;
-                }
-                String rowText = getStringProperty(row, "content");
-                if (rowText == null || !rowText.equals(itemText)) {
-                    continue;
-                }
-                matches++;
-                if (matches == 1) {
-                    match = row;
-                }
-            }
-            if (matches != 1 || match == null) {
-                return;
-            }
-            Set<String> recorded = this.recordedSteerIds();
-            if (recorded == null || !recorded.contains(clientId)) {
-                return;
-            }
-            JsonObject rowRaw = match.getAsJsonObject("raw");
-            if (rowRaw == null) {
-                return;
-            }
-            rowRaw.addProperty("steered", true);
-            rowRaw.addProperty("steerId", clientId);
+            return null;
         }
 
-        /**
-         * The text of a persisted UserMessage item, used to bind an item to its visible row.
-         */
+        private void stampSteer(JsonObject raw, String clientId) {
+            if (clientId == null || clientId.isBlank()) return;
+            String thread = getStringProperty(raw, "codexThreadId");
+            String expected = rootThreadId != null ? rootThreadId : threadIdHint;
+            if (thread != null && !thread.equals(expected)) return;
+            String previous = getStringProperty(raw, "clientMessageId");
+            if (previous != null && !previous.equals(clientId)) return;
+            Set<String> recorded = recordedSteerIds();
+            if (recorded != null && recorded.contains(clientId)) {
+                raw.addProperty("steered", true);
+                raw.addProperty("steerId", clientId);
+                raw.addProperty("clientMessageId", clientId);
+            }
+        }
+
+        private void rememberUserClientId(JsonObject record) {
+            if (pending == null || !"event_msg".equals(getStringProperty(record, "type"))
+                    || !isUserMessage(pending) || !record.has("payload") || !record.get("payload").isJsonObject()) return;
+            JsonObject event = record.getAsJsonObject("payload");
+            if (!"item_completed".equals(getStringProperty(event, "type"))
+                    || !event.has("item") || !event.get("item").isJsonObject()) return;
+            JsonObject item = event.getAsJsonObject("item");
+            if (!"UserMessage".equals(getStringProperty(item, "type"))) return;
+            String id = clientId(item);
+            JsonObject raw = pending.getAsJsonObject("raw");
+            if (id == null || raw == null || raw.has("steered")) return;
+            String thread = getStringProperty(event, "thread_id");
+            String turn = getStringProperty(event, "turn_id");
+            String expectedTurn = getStringProperty(raw, "codexTurnId");
+            if (thread != null && !thread.equals(rootThreadId != null ? rootThreadId : threadIdHint)) return;
+            if (turn != null && !turn.equals(expectedTurn)) return;
+            String text = persistedUserItemText(item);
+            if (!id.equals(getStringProperty(raw, "clientMessageId"))) {
+                if (text == null) {
+                    if (!hasImageInput(item) || !hasImageInput(raw) || !"".equals(getStringProperty(pending, "content"))) return;
+                    text = "";
+                }
+                if (!text.equals(getStringProperty(pending, "content"))) return;
+                for (VisibleUser prior : visibleUsers) {
+                    if ((expectedTurn == null || expectedTurn.equals(prior.turnId())) && text.equals(prior.text())) return;
+                }
+            }
+            stampSteer(raw, id);
+            chargePendingUser();
+        }
+
+        private static boolean hasImageInput(JsonObject item) {
+            if (!item.has("content") || !item.get("content").isJsonArray()) return false;
+            for (JsonElement block : item.getAsJsonArray("content")) {
+                if (!block.isJsonObject()) continue;
+                String type = getStringProperty(block.getAsJsonObject(), "type");
+                if ("image".equals(type) || "localImage".equals(type) || "local_image".equals(type)
+                        || "input_image".equals(type)) return true;
+            }
+            return false;
+        }
+
         private static String persistedUserItemText(JsonObject item) {
             if (item == null || !item.has("content") || !item.get("content").isJsonArray()) {
                 return null;
@@ -1348,7 +1341,8 @@ public class HistoryMessageInjector {
                 return null;
             }
             if (this.steerIds == null) {
-                this.steerIds = CodexSteerLedger.readSteerIds(threadId, this.steerLedgerRoot);
+                this.steerIds = this.steerLedgerRoot == null ? CodexSteerLedger.readSteerIds(threadId)
+                        : CodexSteerLedger.readSteerIds(threadId, this.steerLedgerRoot);
             }
             return this.steerIds;
         }
@@ -1524,16 +1518,6 @@ public class HistoryMessageInjector {
             if (incoming == null) {
                 return;
             }
-            // A visible user row is the half a steer is written as; its persisted item arrives
-            // later and stamps the badge on this very row.
-            if (isUserMessage(incoming)) {
-                this.visibleUserRows.add(incoming);
-                // A persisted item follows its own visible row, so only the recent rows can
-                // still be waiting for their item.
-                while (this.visibleUserRows.size() > VISIBLE_USER_ROW_WINDOW) {
-                    this.visibleUserRows.remove(0);
-                }
-            }
             if (callId != null && "function_call".equals(payloadType)) {
                 this.legacyFunctionCalls.put(callId, incoming);
             }
@@ -1572,15 +1556,29 @@ public class HistoryMessageInjector {
             }
             if (recordKind != null && isUserMessage(incoming)) {
                 incoming.addProperty(CODEX_RECORD_KIND, recordKind);
+                String client = clientId(rawMessage.getAsJsonObject("payload"));
+                if (client != null && !client.isBlank() && raw != null) {
+                    raw.addProperty("clientMessageId", client);
+                    stampSteer(raw, client);
+                }
             }
             if (pending != null && isDuplicateAdjacentCodexUserMessage(pending, incoming)) {
-                pending = preferRicherUserMessage(pending, incoming);
+                JsonObject richer = preferRicherUserMessage(pending, incoming);
+                JsonObject other = richer == pending ? incoming : pending;
+                JsonObject source = other.getAsJsonObject("raw");
+                JsonObject target = richer.getAsJsonObject("raw");
+                for (String field : List.of("clientMessageId", "steered", "steerId")) {
+                    if (source.has(field)) target.add(field, source.get(field));
+                }
+                pending = richer;
                 pending.addProperty(CODEX_RECORD_KIND, DUAL_USER_RECORD);
+                chargePendingUser();
                 return;
             }
 
             emitPending();
             pending = incoming;
+            if (isUserMessage(incoming)) chargePendingUser();
             rememberLatestAssistant(incoming);
         }
 
@@ -1645,7 +1643,8 @@ public class HistoryMessageInjector {
                     ? payload.getAsJsonObject("internal_chat_message_metadata_passthrough") : null;
             String turnId = getStringProperty(payload, "turn_id");
             if (turnId == null) {
-                turnId = this.nativeTurnId != null ? this.nativeTurnId : getStringProperty(metadata, "turn_id");
+                String recordedTurn = getStringProperty(metadata, "turn_id");
+                turnId = recordedTurn != null ? recordedTurn : this.nativeTurnId;
             }
             String threadId = getStringProperty(payload, "thread_id");
             if (threadId == null) {
@@ -1664,6 +1663,7 @@ public class HistoryMessageInjector {
         private void rememberLatestAssistant(JsonObject incoming) {
             if ("assistant".equals(getStringProperty(incoming, "type"))) {
                 latestAssistant = incoming;
+                latestAssistantBytes = 0;
             }
         }
 
@@ -1679,6 +1679,7 @@ public class HistoryMessageInjector {
                 latestAssistant.add("raw", raw);
             }
             raw.add("usage", usage.deepCopy());
+            latestAssistantBytes = 0;
             usageUpdated.accept(latestAssistant);
         }
 
@@ -1710,11 +1711,12 @@ public class HistoryMessageInjector {
                 preview.steerIds = this.steerIds;
                 preview.steerLedgerRoot = this.steerLedgerRoot;
                 preview.threadIdHint = this.threadIdHint;
-                preview.persistedUserItems.addAll(this.persistedUserItems);
-                preview.visibleUserRows.addAll(this.visibleUserRows);
+                preview.visibleUsers.addAll(this.visibleUsers);
+                preview.visibleUserBytes = this.visibleUserBytes;
                 preview.knownExec = this.knownExec;
                 preview.execContinuation = this.execContinuation;
                 preview.pending = this.pendingMessage();
+                preview.pendingUserBytes = this.pendingUserBytes;
                 preview.finish();
                 return messages;
             }
@@ -1722,26 +1724,39 @@ public class HistoryMessageInjector {
             return message == null ? List.of() : List.of(message);
         }
 
-        long retainedBytes() {
-            long size = this.retainedReplayBytes() + this.generatedImages.retainedBytes()
-                    + (pending == null ? 0 : pending.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8).length)
-                    // The windowed persisted items may still stamp a visible row, so
-                    // their bytes count against the replay budget (review round 2, item 9).
-                    + this.persistedUserItemsBytes();
-            if (latestAssistant != null && latestAssistant != pending) {
-                size += latestAssistant.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8).length;
+        private static long encodedSize(JsonObject row) {
+            return row.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8).length;
+        }
+
+        private void chargePendingUser() {
+            pendingUserBytes = encodedSize(pending);
+            if (trimVisibleUsers() > MAX_REPLAY_BYTES) emitPending();
+        }
+
+        private long trimVisibleUsers() {
+            long base = retainedOutsideWindow();
+            long available = MAX_REPLAY_BYTES - base;
+            while (!visibleUsers.isEmpty() && (visibleUsers.size() > VISIBLE_USER_ROW_WINDOW
+                    || visibleUserBytes > available)) {
+                visibleUserBytes -= visibleUsers.removeFirst().bytes();
+            }
+            return base + visibleUserBytes;
+        }
+
+        private long retainedOutsideWindow() {
+            long size = retainedReplayBytes() + generatedImages.retainedBytes();
+            if (pending != null && pending != latestAssistant) {
+                size += pendingUserBytes > 0 ? pendingUserBytes : encodedSize(pending);
+            }
+            if (latestAssistant != null) {
+                if (latestAssistantBytes == 0) latestAssistantBytes = encodedSize(latestAssistant);
+                size += latestAssistantBytes;
             }
             return size;
         }
 
-        private long persistedUserItemsBytes() {
-            long bytes = 0;
-            for (JsonObject item : this.persistedUserItems) {
-                if (item != null) {
-                    bytes += item.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8).length;
-                }
-            }
-            return bytes;
+        long retainedBytes() {
+            return trimVisibleUsers();
         }
 
         private long retainedReplayBytes() {
@@ -1804,8 +1819,21 @@ public class HistoryMessageInjector {
                 return;
             }
             pending.remove(CODEX_RECORD_KIND);
+            boolean rememberUser = pendingUserBytes > 0;
+            if (rememberUser) {
+                String text = getStringProperty(pending, "content");
+                String turn = getStringProperty(pending.getAsJsonObject("raw"), "codexTurnId");
+                if (text != null && pendingUserBytes <= MAX_REPLAY_BYTES) {
+                    long bytes = text.getBytes(java.nio.charset.StandardCharsets.UTF_8).length
+                            + (turn == null ? 0 : turn.getBytes(java.nio.charset.StandardCharsets.UTF_8).length);
+                    visibleUsers.addLast(new VisibleUser(text, turn, bytes));
+                    visibleUserBytes += bytes;
+                }
+            }
             consumer.accept(pending);
             pending = null;
+            pendingUserBytes = 0;
+            if (rememberUser && !visibleUsers.isEmpty()) trimVisibleUsers();
         }
     }
 
@@ -1832,6 +1860,11 @@ public class HistoryMessageInjector {
             return false;
         }
 
+        for (String key : List.of("clientMessageId", "codexThreadId", "codexTurnId")) {
+            String a = getStringProperty(previous.getAsJsonObject("raw"), key);
+            String b = getStringProperty(incoming.getAsJsonObject("raw"), key);
+            if (a != null && b != null && !a.equals(b)) return false;
+        }
         String previousRecordKind = getStringProperty(previous, CODEX_RECORD_KIND);
         String incomingRecordKind = getStringProperty(incoming, CODEX_RECORD_KIND);
         boolean dualRecordedPair = (EVENT_USER_RECORD.equals(previousRecordKind)
@@ -1912,11 +1945,17 @@ public class HistoryMessageInjector {
         if (!isUserMessage(message)) {
             return false;
         }
-        if (!message.has("raw") || !message.get("raw").isJsonObject()) {
+        JsonObject flags = message.has("raw") && message.get("raw").isJsonObject() ? message.getAsJsonObject("raw") : null;
+        boolean deferred = "true".equals(getStringProperty(message, "steerDeferred"))
+                || "true".equals(getStringProperty(flags, "steerDeferred")) || "false".equals(getStringProperty(flags, "steered"));
+        if (!deferred && ("true".equals(getStringProperty(flags, "steered"))
+                || "true".equals(getStringProperty(message, "steered")) || getStringProperty(flags, "steerId") != null
+                || getStringProperty(message, "steerId") != null)) return false;
+        if (flags == null) {
             return !"[tool_result]".equals(getStringProperty(message, "content"));
         }
 
-        JsonObject raw = message.getAsJsonObject("raw");
+        JsonObject raw = flags;
         if (raw.has("message") && raw.get("message").isJsonObject()) {
             raw = raw.getAsJsonObject("message");
         }

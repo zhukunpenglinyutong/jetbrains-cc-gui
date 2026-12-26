@@ -1,4 +1,5 @@
 import { updateClaudeModelCapabilities } from '../utils/claudeModelCapabilities';
+import { rememberNativeCodexSkill, selectedCodexSkillInputs } from '../components/ChatInputBox/providers/dollarCommandProvider';
 import { act, renderHook } from '@testing-library/react';
 import { useLayoutEffect, useState } from 'react';
 import { isLocalContextCommand, useMessageSender } from './useMessageSender';
@@ -873,6 +874,27 @@ describe('useMessageSender - steerMessage', () => {
     pruneQuoteRegistry(new Set());
     act(() => setSessionClaudeModelMappingPending(false));
     window.sendToJava = vi.fn();
+  });
+
+  it('keeps selected Codex files and skill through a provider switch, later selection and serialization', () => {
+    const options = createOptions();
+    const { result, rerender } = renderHook((currentProvider: string) => {
+      const sender = useMessageSender({ ...options, currentProvider });
+      const queue = useMessageQueue({ isLoading: true, onExecute: sender.handleSubmit });
+      return { sender, queue };
+    }, { initialProps: 'claude' });
+    rerender('codex');
+    const fileTags = ['/one/code.ts', '/two with spaces/code.ts'].map(absolutePath => ({ displayPath: 'code.ts', absolutePath }));
+    const select = (path: string) => rememberNativeCodexSkill({ id: path, label: '$check', nativeSkillPath: path,
+      description: '', contentType: 'skill', category: 'skill' });
+    select('/one/SKILL.md');
+    act(() => { result.current.queue.enqueue('$check @code.ts, then @code.ts.', undefined, {
+      fileTags, skills: selectedCodexSkillInputs('$check'),
+    }); });
+    select('/two/SKILL.md');
+    const restored = JSON.parse(JSON.stringify(result.current.queue.queue[0]));
+    act(() => { result.current.sender.steerMessage(restored, { steerId: 'chosen' }); });
+    expect(getBridgePayload('steer_message')).toMatchObject({ fileTags, skills: [{ name: 'check', path: '/one/SKILL.md' }] });
   });
 
   it('sends the quoted text of a queued message even after the input dropped its quotes', () => {

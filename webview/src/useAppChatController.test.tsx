@@ -1106,74 +1106,50 @@ describe('Claude queue steering through the registered bridge callbacks', () => 
     finish();
   });
 
-  it('lets a Codex turn steer when its live runtime advertises the capability', () => {
+  function lastProbe() {
+    return vi.mocked(window.sendToJava!).mock.calls.map(([line]) => line)
+      .filter(line => line.startsWith('steerCapabilitiesRequest:')).at(-1)?.split(':')[1];
+  }
+
+  it.each(['before', 'after'])('ignores a stale Codex probe arriving %s the current one', order => {
     const { result } = renderSessionController('codex');
-    act(() => { window.showLoading?.('true'); window.onStreamStart?.(); });
-    expect(vi.mocked(window.sendToJava!).mock.calls.map(([line]) => line)).toContain('steerCapabilitiesRequest:');
-    act(() => window.onSteerCapabilities!(JSON.stringify({ sessionId: 'old-session', steer: true })));
-    expect(result.current.controller.canSteer).toBe(true);
+    const answer = (requestId: string | undefined, turnId: string) => act(() => window.onSteerCapabilities!(JSON.stringify({
+      sessionId: 'old-session', steer: true, threadId: 'old-session', turnId, requestId, runtimeSessionEpoch: 'epoch',
+    })));
+    start();
+    const old = lastProbe();
+    act(() => window.onStreamStart?.());
+    const fresh = lastProbe();
+    expect(fresh).toBeTruthy();
+    expect(fresh).not.toBe(old);
     act(() => result.current.controller.handleSubmit('Use B'));
     const id = result.current.controller.messageQueue[0].id;
+    if (order === 'before') answer(old, 'turn-1');
+    expect(result.current.controller.canSteer).toBe(false);
+    expect(result.current.controller.handleSteerFromQueue(id)).toBe('blocked');
+    answer(fresh, 'turn-2');
+    if (order === 'after') answer(old, 'turn-1');
     act(() => { expect(result.current.controller.handleSteerFromQueue(id)).toBe('started'); });
-    expect(lastRequest('steer_message')).toMatchObject({ text: 'Use B', sessionId: 'old-session' });
-    const steerId = lastRequest('steer_message').steerId;
-    act(() => window.onSteerReceipt!(JSON.stringify({ steerId, sessionId: 'old-session', status: 'folded', atResult: false })));
-    expect(result.current.controller.messageQueue.find(item => item.id === id)).toBeUndefined();
+    const sent = lastRequest('steer_message');
+    expect(sent).toMatchObject({ text: 'Use B', threadId: 'old-session', turnId: 'turn-2', runtimeSessionEpoch: 'epoch' });
+    act(() => window.onSteerReceipt!(JSON.stringify({ ...sent, turnId: 'turn-1', status: 'folded' })));
+    expect(result.current.controller.messageQueue[0].status).toBe('steering');
+    act(() => window.onSteerReceipt!(JSON.stringify({ ...sent, status: 'folded' })));
+    expect(result.current.controller.messageQueue).toHaveLength(0);
     finish();
   });
 
-  it('dispatches a steer under the probed native turn and re-arms from empty on a new turn', () => {
-    // Opinion 2 end to end: the capability answer's threadId/turnId is what a
-    // click dispatches under, and every new stream start clears the binding so
-    // the next probe re-arms it — a steer clicked before the fresh answer
-    // carries no (stale) native identity for the daemon to be blamed for.
+  it('drops a Codex probe after a reset and refuses incomplete targets', () => {
     const { result } = renderSessionController('codex');
     start();
-    act(() => window.onSteerCapabilities!(JSON.stringify({
-      sessionId: 'old-session', steer: true, threadId: 'thread-1', turnId: 'turn-1',
-    })));
-    act(() => result.current.controller.handleSubmit('Use B'));
-    const first = result.current.controller.messageQueue[0].id;
-    act(() => { expect(result.current.controller.handleSteerFromQueue(first)).toBe('started'); });
-    expect(lastRequest('steer_message')).toMatchObject({ threadId: 'thread-1', turnId: 'turn-1' });
-
-    // A new turn: the binding dies with the old turn. Until the fresh probe
-    // answers, a steer dispatches with no native identity at all.
-    act(() => { window.onStreamStart?.(); });
-    act(() => window.onSteerCapabilities!(JSON.stringify({ sessionId: 'old-session', steer: true })));
-    act(() => result.current.controller.handleSubmit('Use C'));
-    // The first row stays pinned as `steering`; the new row is queued behind it.
-    const queued = result.current.controller.messageQueue;
-    const second = queued.find(row => row.content === 'Use C')!.id;
-    act(() => { expect(result.current.controller.handleSteerFromQueue(second)).toBe('started'); });
-    const later = lastRequest('steer_message');
-    expect(later.text).toBe('Use C');
-    expect(later).not.toHaveProperty('threadId');
-    expect(later).not.toHaveProperty('turnId');
-  });
-
-  it('drops the probed turn binding when the transient reset runs', () => {
-    // Opinion 2 item 2: a session/provider reset invalidates both the
-    // capability and the native binding. The next turn's probe re-arms from
-    // empty, so a steer clicked under an answer that names no turn dispatches
-    // with no stale thread/turn from the previous session.
-    const { result } = renderSessionController('codex');
+    const requestId = lastProbe();
+    act(() => window.__resetTransientUiState?.());
     start();
-    act(() => window.onSteerCapabilities!(JSON.stringify({
-      sessionId: 'old-session', steer: true, threadId: 'thread-9', turnId: 'turn-9',
-    })));
-    act(() => { window.__resetTransientUiState?.(); });
-
-    act(() => { window.showLoading?.('true'); });
-    act(() => { window.onStreamStart?.(); });
-    act(() => window.onSteerCapabilities!(JSON.stringify({ sessionId: 'old-session', steer: true })));
-    act(() => result.current.controller.handleSubmit('Use B'));
-    const id = result.current.controller.messageQueue[0].id;
-    act(() => { expect(result.current.controller.handleSteerFromQueue(id)).toBe('started'); });
-    const sent = lastRequest('steer_message');
-    expect(sent.text).toBe('Use B');
-    expect(sent).not.toHaveProperty('threadId');
-    expect(sent).not.toHaveProperty('turnId');
+    act(() => window.onSteerCapabilities!(JSON.stringify({ requestId, sessionId: 'old-session', steer: true,
+      threadId: 'old-session', turnId: 'turn-1', runtimeSessionEpoch: 'old' })));
+    act(() => window.onSteerCapabilities!(JSON.stringify({ requestId: lastProbe(), sessionId: 'old-session', steer: true })));
+    expect(result.current.controller.canSteer).toBe(false);
+    finish();
   });
 
   it('keeps Codex steer disabled when the probe reports no live turn', () => {
@@ -1579,12 +1555,20 @@ describe('Claude queue steering through the registered bridge callbacks', () => 
     expect(sentTurns()).toHaveLength(0);
   });
 
+  function startCodex() {
+    start();
+    act(() => window.onSteerCapabilities!(JSON.stringify({
+      requestId: lastProbe(), sessionId: 'old-session', threadId: 'old-session',
+      turnId: 'turn', runtimeSessionEpoch: 'epoch', steer: true,
+    })));
+  }
+
   it('keeps a Codex row as sent but unconfirmed after the TTL backstop', () => {
     // The rows the user steered under Codex follow Codex's retention rule:
     // the CLI never confirmed an insertion, so the row stays visible as sent
     // but unconfirmed instead of vanishing.
     const { result } = renderSessionController('codex');
-    start();
+    startCodex();
     act(() => result.current.controller.handleSubmit('Use B'));
     const id = result.current.controller.messageQueue[0].id;
     act(() => { expect(result.current.controller.handleSteerFromQueue(id)).toBe('started'); });
@@ -1598,7 +1582,7 @@ describe('Claude queue steering through the registered bridge callbacks', () => 
 
   it('keeps a Codex row as sent but unconfirmed when the turn ends without a receipt', () => {
     const { result } = renderSessionController('codex');
-    start();
+    startCodex();
     act(() => result.current.controller.handleSubmit('Use B'));
     const id = result.current.controller.messageQueue[0].id;
     act(() => { expect(result.current.controller.handleSteerFromQueue(id)).toBe('started'); });
@@ -1612,14 +1596,12 @@ describe('Claude queue steering through the registered bridge callbacks', () => 
 
   it('names an undelivered Codex steer failure on its queue row', () => {
     const { result } = renderSessionController('codex');
-    start();
+    startCodex();
     act(() => result.current.controller.handleSubmit('Use B'));
     const id = result.current.controller.messageQueue[0].id;
     act(() => { expect(result.current.controller.handleSteerFromQueue(id)).toBe('started'); });
-    const steerId = lastRequest('steer_message').steerId;
-
     act(() => window.onSteerReceipt!(JSON.stringify({
-      steerId, sessionId: 'old-session', status: 'undelivered', reason: 'turn_failed',
+      ...lastRequest('steer_message'), status: 'undelivered', reason: 'turn_failed',
     })));
 
     // The row stays visible and names why it was not inserted.

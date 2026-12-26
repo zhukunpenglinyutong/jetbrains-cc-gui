@@ -264,6 +264,7 @@ const carrySteerIdentity = (
 ): ClaudeMessage[] => {
   const steerId = getSteerIdOfMessage(bubble);
   if (!steerId) return list;
+  const origin = parseRawMessage(bubble.raw);
   const text = getUserMessageComparableContent(bubble);
   if (!text) return list;
   let matchIndex = -1;
@@ -272,6 +273,11 @@ const carrySteerIdentity = (
     if (row.type !== 'user' || isToolResultOnlyUserMessage(row) || isCompactionRow(row)) continue;
     // A row that already names a steer keeps its own provenance.
     if (getSteerIdOfMessage(row) || isSteeredUserMessage(row)) continue;
+    const candidate = parseRawMessage(row.raw);
+    if (candidate?.clientMessageId && candidate.clientMessageId !== steerId) continue;
+    if (candidate?.codexThreadId && candidate.codexThreadId !== origin?.codexThreadId) continue;
+    if (candidate?.codexTurnId && candidate.codexTurnId !== origin?.codexTurnId) continue;
+    if (sameUserIdentity(origin, candidate) === false) continue;
     if (getUserMessageComparableContent(row) !== text) continue;
     if (matchIndex >= 0) return list;
     matchIndex = i;

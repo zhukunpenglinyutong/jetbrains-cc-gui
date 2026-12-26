@@ -86,8 +86,8 @@ public final class SteerReceiptMapper {
         // A native RPC failure whose write state is unknown (RPC_ERROR without a
         // notWritten phase, or RPC_TIMEOUT) may already have written the steer,
         // so keep it as an unconfirmed accept rather than re-queuing it.
-        String errorCode = stringField(result, "errorCode", null);
-        if (RPC_ERROR.equals(errorCode) || RPC_TIMEOUT.equals(errorCode)) {
+        String errorCode = stringField(result, "errorCode", stringField(result, "reason", null));
+        if (boolField(result, "deliveryUnconfirmed") || RPC_ERROR.equals(errorCode) || RPC_TIMEOUT.equals(errorCode)) {
             return new Outcome(ACCEPTED, null, true);
         }
         if (boolField(result, "accepted")) {

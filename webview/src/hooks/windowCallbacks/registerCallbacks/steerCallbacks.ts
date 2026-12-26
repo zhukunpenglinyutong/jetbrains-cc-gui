@@ -30,7 +30,7 @@ import { findStreamingAssistantIndex } from '../../../utils/turnScope';
 import { getSessionTransitionPending } from '../../../utils/sessionTransitionState';
 import { parseCodexCommand } from '../../codexCommandDispatcher';
 
-/** A steer the CLI never confirms is settled as delivered after this long. */
+/** A steer without delivery evidence becomes unconfirmed after this long. */
 export const STEER_TTL_MS = 60_000;
 
 /** Bound on the attempt map; a session cannot have more live steers than this. */
@@ -44,7 +44,7 @@ export interface SteerQueueApi {
   /** Read a row without removing it. */
   peekQueuedMessage: (id: string) => QueuedMessage | undefined;
   /** Row is injected into the live turn and waits for a receipt. */
-  markSteering: (id: string) => void;
+  markSteering: (id: string, attemptId?: string) => void;
   /**
    * Row was confirmed inserted into the live turn; it never auto-sends.
    *
@@ -93,6 +93,14 @@ export interface SteerFoldedInfo {
   rowUuid?: string;
 }
 
+export interface SteerTurn {
+  threadId: string;
+  turnId: string;
+  runtimeSessionEpoch?: string;
+  requestId?: string;
+  sessionId?: string | null;
+}
+
 export interface SteerCallbacksOptions {
   addToast: (message: string, type?: 'info' | 'success' | 'warning' | 'error') => void;
   setMessages: Dispatch<SetStateAction<ClaudeMessage[]>>;
@@ -108,7 +116,7 @@ export interface SteerCallbacksOptions {
    * dispatched under this identity so a click that lags a turn change is
    * refused by the daemon instead of rewriting the next turn (opinion 1).
    */
-  steerTurnRef?: MutableRefObject<{ threadId: string; turnId: string }>;
+  steerTurnRef?: MutableRefObject<SteerTurn>;
   streamingTurnIdRef?: MutableRefObject<number>;
   captureStreamingAssistantPatch?: () => (assistant: ClaudeMessage) => ClaudeMessage;
   /** Queue API, resolved through a ref because callbacks register once. */
@@ -138,6 +146,10 @@ export interface SteerCallbacksApi {
 
 /** Wire-format receipt forwarded by Java (`onSteerReceipt`). */
 interface SteerReceiptPayload {
+  threadId?: string;
+  turnId?: string;
+  runtimeSessionEpoch?: string;
+  deliveryUnconfirmed?: boolean;
   steerId?: string;
   sessionId?: string;
   status?: string;
@@ -167,6 +179,7 @@ interface SteerAttempt {
   /** Native thread/turn captured from the capability probe at click time. */
   nativeThreadId: string;
   nativeTurnId: string;
+  runtimeSessionEpoch: string;
   timer: ReturnType<typeof setTimeout> | null;
   /** Recovery copy of the queued row; kept until the session switches. */
   backup: QueuedMessage;
@@ -368,6 +381,13 @@ export function registerSteerCallbacks(
   tRef: MutableRefObject<TFunction>,
 ): SteerCallbacksApi {
   const attempts = new Map<string, SteerAttempt>();
+  // Requeuing a row releases its old attempt, even before the next click.
+  const queueFor = (attempt: SteerAttempt) => {
+    const queue = options.steerQueueRef.current;
+    const row = queue?.peekQueuedMessage(attempt.rowId);
+    if (!row) return attempt.removedBySteer ? queue : null;
+    return row.steerAttemptId === attempt.steerId ? queue : null;
+  };
 
   const disarm = (attempt: SteerAttempt): void => {
     if (attempt.timer !== null) {
@@ -440,7 +460,7 @@ export function registerSteerCallbacks(
     if (attempt.status !== 'steering') return;
     attempt.status = 'steered';
     disarm(attempt);
-    const queue = options.steerQueueRef.current;
+    const queue = queueFor(attempt);
     if (keepsSettledRow(attempt)) {
       // The row stays visible: it names its own outcome instead of vanishing.
       // It was never removed, so a late authoritative receipt must not treat
@@ -496,7 +516,9 @@ export function registerSteerCallbacks(
     if (getSessionTransitionPending()) return 'blocked';
     const steerId = createAttemptId();
     const sessionId = options.currentSessionIdRef.current ?? '';
-    const nativeTurn = options.steerTurnRef?.current ?? { threadId: '', turnId: '' };
+    const nativeTurn: SteerTurn = options.steerTurnRef?.current ?? { threadId: '', turnId: '' };
+    if (options.currentProviderRef?.current === 'codex' && (!sessionId || sessionId !== nativeTurn.threadId
+        || !nativeTurn.turnId || !nativeTurn.runtimeSessionEpoch)) return 'blocked';
     const attempt: SteerAttempt = {
       steerId,
       rowId: id,
@@ -505,6 +527,7 @@ export function registerSteerCallbacks(
       turnId: options.streamingTurnIdRef?.current ?? -1,
       nativeThreadId: nativeTurn.threadId,
       nativeTurnId: nativeTurn.turnId,
+      runtimeSessionEpoch: nativeTurn.runtimeSessionEpoch ?? '',
       timer: null,
       backup: cloneQueuedMessage(item),
       status: 'steering',
@@ -514,15 +537,18 @@ export function registerSteerCallbacks(
     attempts.set(steerId, attempt);
     trimAttempts();
 
-    queue.markSteering(id);
+    queue.markSteering(id, steerId);
     const bubble = buildSteerBubble(item, steerId);
+    if (attempt.provider === 'codex') {
+      bubble.raw = { ...(bubble.raw as ClaudeRawMessage), codexThreadId: attempt.nativeThreadId, codexTurnId: attempt.nativeTurnId };
+    }
     options.setMessages(prev => [...prev, { ...bubble, steerBoundary: captureSteerBoundary(prev) }]);
 
     const outcome = sender.steerMessage(item, {
       steerId,
       sessionId,
       // The webview does not track the runtime epoch; Java fills it in.
-      runtimeSessionEpoch: '',
+      runtimeSessionEpoch: attempt.runtimeSessionEpoch,
       threadId: attempt.nativeThreadId,
       turnId: attempt.nativeTurnId,
     });
@@ -532,7 +558,7 @@ export function registerSteerCallbacks(
       disarm(attempt);
       attempts.delete(steerId);
       options.setMessages(prev => withoutSteerBubble(prev, steerId));
-      queue.restore(attempt.backup);
+      queueFor(attempt)?.restore(attempt.backup);
       return outcome;
     }
     armTtl(attempt);
@@ -545,8 +571,16 @@ export function registerSteerCallbacks(
     const attempt = attempts.get(steerId);
     if (!attempt) return;
     if (!isForAttemptSession(payload, attempt)) return;
-    const queue = options.steerQueueRef.current;
-
+    if (attempt.provider === 'codex') {
+      if (payload.sessionId !== attempt.sessionId) return;
+      if (payload.threadId !== attempt.nativeThreadId || payload.turnId !== attempt.nativeTurnId
+          || payload.runtimeSessionEpoch !== attempt.runtimeSessionEpoch) return;
+      if (payload.deliveryUnconfirmed || payload.reason === 'delivery_unknown') {
+        settleAttemptAsUnconfirmed(attempt);
+        return;
+      }
+    }
+    const queue = queueFor(attempt);
     if (payload.status === 'accepted') {
       // `accepted` (and the unconfirmed host timeout mapped to it) means the
       // CLI holds the message: keep the row steering and the TTL armed.
@@ -636,7 +670,9 @@ export function registerSteerCallbacks(
       if (attempt.removedBySteer || queue?.peekQueuedMessage(attempt.rowId)) {
         queue?.restore(attempt.backup);
       }
-      const reason = payload.reason || 'no_active_turn';
+      if (!queue) return;
+      const reason = attempt.provider === 'codex' && payload.reason === 'runtime_closed'
+        ? 'codex_runtime_closed' : payload.reason || 'no_active_turn';
       // The row itself names the refusal, so the user sees which message was
       // refused and why — the toast alone disappears with the next action.
       // Claude keeps its original behaviour: the row goes back to the queue
@@ -688,7 +724,8 @@ export function registerSteerCallbacks(
       // The reason names the failure on the row. Claude keeps its original
       // behaviour: the failed row stays visible without a reason and only the
       // toast explains it.
-      queue?.markSteeredFailed(
+      if (!queue) return;
+      queue.markSteeredFailed(
         attempt.rowId,
         keepsSettledRow(attempt) ? payload.reason : undefined,
       );

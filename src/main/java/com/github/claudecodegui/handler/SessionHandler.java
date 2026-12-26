@@ -27,8 +27,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -70,23 +68,8 @@ public class SessionHandler extends BaseMessageHandler {
      */
     private final AtomicInteger sendsBeforeTurnStart = new AtomicInteger();
 
-    /**
-     * Per-session ordering of steer requests: a request enters this queue
-     * before its reference resolution, so two concurrent steers for one
-     * session reach the daemon in arrival order even though each dispatch
-     * runs on its own thread (review round 2, item 6). The lock is released
-     * before the daemon's reply wait, so a slow steer never blocks the next.
-     */
-    private final Map<String, Object> steerOrderLocks = new ConcurrentHashMap<>();
-
-    /**
-     * One FIFO single-thread executor per session. A steer task is submitted to
-     * its session's executor, so tasks run in the order they arrived even
-     * though the handler dispatches them off the UI thread (review round 2,
-     * item 6). Using a FIFO executor (not the shared pool, which dequeues in
-     * LIFO order) is what makes 0,1,2,3,4 hold.
-     */
-    private final Map<String, ExecutorService> steerExecutors = new ConcurrentHashMap<>();
+    // Chain only dispatch calls. Waiting for receipts would block later steers.
+    private final Map<String, CompletableFuture<Void>> steerTails = new ConcurrentHashMap<>();
 
     private final Runnable clearPendingPermissions;
 
@@ -206,7 +189,7 @@ public class SessionHandler extends BaseMessageHandler {
                 handleSteerMessage(content);
                 return true;
             case "steerCapabilitiesRequest":
-                handleSteerCapabilitiesRequest();
+                handleSteerCapabilitiesRequest(content);
                 return true;
             case "interrupt_session":
                 LOG.debug("[SessionHandler] 处理: interrupt_session");
@@ -535,14 +518,14 @@ public class SessionHandler extends BaseMessageHandler {
      * than a cached flag. It runs off the JCEF UI thread: the probe reaches the
      * daemon and may wait for its reply.
      */
-    private void handleSteerCapabilitiesRequest() {
+    private void handleSteerCapabilitiesRequest(String requestId) {
         ClaudeSession session = context.getSession();
         if (session == null) {
             return;
         }
         CompletableFuture.runAsync(() -> {
             try {
-                session.requestSteerCapabilities();
+                session.requestSteerCapabilities(requestId);
             } catch (Throwable t) {
                 LOG.warn("[SessionHandler] steer capability probe failed: " + t.getMessage());
             }
@@ -591,7 +574,7 @@ public class SessionHandler extends BaseMessageHandler {
         // and refuse instead of injecting into the new turn.
         String payloadSessionId = stringOrEmpty(payload, "sessionId");
         String runtimeSessionEpoch = stringOrEmpty(payload, "runtimeSessionEpoch");
-        if (runtimeSessionEpoch.isBlank() && session != null) {
+        if (runtimeSessionEpoch.isBlank() && session != null && !"codex".equals(session.getProvider())) {
             runtimeSessionEpoch = session.getRuntimeSessionEpoch();
         }
 
@@ -599,12 +582,12 @@ public class SessionHandler extends BaseMessageHandler {
             // Never log the raw value: the pattern exists to keep log lines inert.
             LOG.warn("[SessionHandler] Rejecting steer with a malformed steerId ("
                     + steerId.length() + " chars)");
-            notifySteerRejected(steerId, sessionId, "invalid_steer_id");
+            notifySteerRejected(steerId, sessionId, "invalid_steer_id", payload);
             return;
         }
         if (text.length() > MAX_STEER_TEXT_CHARS) {
             LOG.warn("[SessionHandler] Rejecting oversized steer (" + text.length() + " chars)");
-            notifySteerRejected(steerId, sessionId, "message_too_large");
+            notifySteerRejected(steerId, sessionId, "message_too_large", payload);
             return;
         }
 
@@ -613,18 +596,18 @@ public class SessionHandler extends BaseMessageHandler {
             attachments = parseSteerAttachments(payload);
         } catch (Exception e) {
             LOG.warn("[SessionHandler] Failed to read steer attachments: " + e.getMessage());
-            notifySteerRejected(steerId, sessionId, "invalid_steer_id");
+            notifySteerRejected(steerId, sessionId, "invalid_steer_id", payload);
             return;
         }
         if (attachments.size() > MAX_STEER_ATTACHMENTS) {
             LOG.warn("[SessionHandler] Rejecting steer with " + attachments.size() + " attachments");
-            notifySteerRejected(steerId, sessionId, "attachment_limit");
+            notifySteerRejected(steerId, sessionId, "attachment_limit", payload);
             return;
         }
 
         if (session == null || sessionId == null || sessionId.isBlank()) {
             LOG.info("[SessionHandler] Rejecting steer without a bound session");
-            notifySteerRejected(steerId, sessionId, "invalid_session");
+            notifySteerRejected(steerId, sessionId, "invalid_session", payload);
             return;
         }
 
@@ -645,7 +628,7 @@ public class SessionHandler extends BaseMessageHandler {
                 text,
                 attachments.isEmpty() ? null : attachments,
                 fileTagPaths,
-                payloadSessionId.isBlank() ? sessionId : payloadSessionId,
+                payloadSessionId.isBlank() && !"codex".equals(session.getProvider()) ? sessionId : payloadSessionId,
                 runtimeSessionEpoch,
                 clickThreadId.isBlank() ? null : clickThreadId,
                 clickTurnId.isBlank() ? null : clickTurnId,
@@ -660,75 +643,51 @@ public class SessionHandler extends BaseMessageHandler {
         // round 2, item 6). The lock covers the session.steer call (reference
         // resolution + dispatch start) and is released before the daemon reply
         // wait, so a slow steer never blocks the next one from starting.
-        Object orderLock = orderLockFor(request.getSessionId());
-        steerExecutorFor(request.getSessionId()).execute(() -> {
+        String provider = stringOrEmpty(payload, "provider");
+        enqueueSteer(finalSessionId, () -> {
+            if (context.getSession() != finalSession || (!provider.isBlank() && !provider.equals(finalSession.getProvider()))) {
+                notifySteerRejected(finalSteerId, finalSessionId, "no_active_turn", payload);
+                return;
+            }
             CompletableFuture<Void> dispatch;
             try {
-                synchronized (orderLock) {
-                    dispatch = finalSession.steer(
-                            request.getSteerId(),
-                            request.getText(),
-                            request.getAttachments(),
-                            request.getFileTagPaths(),
-                            request.getSessionId(),
-                            request.getRuntimeSessionEpoch(),
-                            request.getThreadId(),
-                            request.getTurnId(),
-                            request.getSkills());
-                }
+                dispatch = finalSession.steer(
+                        request.getSteerId(),
+                        request.getText(),
+                        request.getAttachments(),
+                        request.getFileTagPaths(),
+                        request.getSessionId(),
+                        request.getRuntimeSessionEpoch(),
+                        request.getThreadId(),
+                        request.getTurnId(),
+                        request.getSkills());
             } catch (Throwable t) {
-                notifySteerRejected(finalSteerId, finalSessionId, "runtime_closed");
+                notifySteerRejected(finalSteerId, finalSessionId, "runtime_closed", payload);
                 LOG.warn("[SessionHandler] steer dispatch threw: " + t.getMessage());
                 return;
             }
             dispatch.exceptionally(error -> {
                 // The dispatcher failed before it could settle the steer;
                 // answer here so the row is not left steering forever.
-                notifySteerRejected(finalSteerId, finalSessionId, "runtime_closed");
+                notifySteerRejected(finalSteerId, finalSessionId, "runtime_closed", payload);
                 LOG.warn("[SessionHandler] steer dispatch failed: " + error.getMessage());
                 return null;
             });
         });
     }
 
-    /**
-     * The per-session monitor that orders steer dispatches by arrival.
-     *
-     * @param sessionId the session the steer is bound to
-     * @return a stable monitor for that session
-     */
-    private Object orderLockFor(String sessionId) {
-        return steerOrderLocks.computeIfAbsent(
-                sessionId != null ? sessionId : "", ignored -> new Object());
-    }
-
-    /**
-     * The per-session FIFO executor that runs steer dispatches in arrival
-     * order. Lazy creation keeps the common case (no steers) from paying for
-     * an executor; callers never shut these down, matching the handler's
-     * per-session lifetime.
-     */
-    private ExecutorService steerExecutorFor(String sessionId) {
-        String key = sessionId != null ? sessionId : "";
-        ExecutorService existing = steerExecutors.get(key);
-        if (existing != null) {
-            return existing;
-        }
-        ExecutorService created = Executors.newSingleThreadExecutor(runnable -> {
-            Thread thread = new Thread(runnable, "steer-order-" + key);
-            thread.setDaemon(true);
-            return thread;
+    /** Already queued calls recheck session ownership before starting on the shared pool. */
+    private void enqueueSteer(String sessionId, Runnable dispatch) {
+        CompletableFuture<Void> tail = steerTails.compute(sessionId, (key, previous) -> {
+            CompletableFuture<Void> ready = previous != null ? previous : CompletableFuture.completedFuture(null);
+            return ready.handleAsync((ignored, failure) -> {
+                dispatch.run();
+                return null;
+            });
         });
-        ExecutorService raced = steerExecutors.putIfAbsent(key, created);
-        return raced != null ? raced : created;
+        tail.whenComplete((ignored, failure) -> steerTails.remove(sessionId, tail));
     }
 
-    /**
-     * Read the optional Codex skill identities of a steer payload.
-     *
-     * @param payload steer payload
-     * @return skill identity entries, or null when none were selected
-     */
     private static JsonArray parseSteerSkills(JsonObject payload) {
         if (!payload.has("skills") || !payload.get("skills").isJsonArray()) {
             return null;
@@ -819,7 +778,7 @@ public class SessionHandler extends BaseMessageHandler {
      * @param reason  reject reason translated by the webview
      */
     private void notifySteerRejected(String steerId, String reason) {
-        notifySteerRejected(steerId, contextSessionId(), reason);
+        notifySteerRejected(steerId, contextSessionId(), reason, null);
     }
 
     private String contextSessionId() {
@@ -834,12 +793,18 @@ public class SessionHandler extends BaseMessageHandler {
      * @param sessionId session the request was captured under, may be null
      * @param reason    reject reason translated by the webview
      */
-    private void notifySteerRejected(String steerId, String sessionId, String reason) {
+    private void notifySteerRejected(String steerId, String sessionId, String reason, JsonObject payload) {
         JsonObject receipt = new JsonObject();
         receipt.addProperty("steerId", steerId != null ? steerId : "");
         receipt.addProperty("sessionId", sessionId != null ? sessionId : "");
         receipt.addProperty("status", "rejected");
         receipt.addProperty("reason", reason);
+        if (payload != null) {
+            for (String field : List.of("threadId", "turnId", "runtimeSessionEpoch")) {
+                if (payload.has(field)) receipt.addProperty(field, stringOrEmpty(payload, field));
+            }
+        }
+
         // Route the receipt through the bound session instead of writing to the
         // webview directly: the session owns the callback chain and can drop a
         // receipt for a session that is no longer bound.

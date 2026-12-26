@@ -2,6 +2,7 @@ import { useState, useCallback, useEffect, useRef } from 'react';
 import type { Attachment, FileTagSpan, QueueMessageMetadata } from '../components/ChatInputBox/types';
 import { makeQuoteToken, quoteTokenRegex, registerQuote, restoreQuotes, snapshotQuotes } from '../components/ChatInputBox/utils/quoteRegistry';
 import { checkPendingRows, setQueuePending } from './queueRecoveryPending';
+import { selectedCodexSkillInputs } from '../components/ChatInputBox/providers/codexSkillSelection';
 import { useQueueRecovery } from './useQueueRecovery';
 import type { QueueRecoveryScope } from './useQueueRecovery';
 import type { QueueBackup } from './queueRecoveryBridge';
@@ -29,6 +30,7 @@ export interface QueuedMessage extends QueueMessageMetadata {
   content: string;
   attachments?: Attachment[];
   dispatching?: boolean;
+  steerAttemptId?: string;
   queuedAt: number;
   /**
    * Absent means `queued`, so rows created before steering existed stay valid.
@@ -86,7 +88,7 @@ export interface UseMessageQueueOptions {
   /** Whether AI is currently processing */
   isLoading: boolean;
   /** Synchronous handoff: started a turn, handled locally, or refused the message. */
-  onExecute: (content: string, attachments?: Attachment[], fileReferences?: QueuedMessage['fileReferences']) => MessageDispatchResult;
+  onExecute: (content: string, attachments?: Attachment[], fileReferences?: QueuedMessage['fileReferences'], metadata?: QueueMessageMetadata) => MessageDispatchResult;
   /** Changes only when a condition that refused dispatch can have changed. */
   retryKey?: unknown;
   recoveryScope?: QueueRecoveryScope;
@@ -112,7 +114,7 @@ export interface UseMessageQueueReturn {
   /** Reorder the queue by an ordered list of ids (index 0 executes first) */
   reorder: (orderedIds: string[]) => void;
   /** Mark a row as injected into the live turn and waiting for a receipt */
-  markSteering: (id: string) => void;
+  markSteering: (id: string, attemptId?: string) => void;
   /**
    * Settle a row as confirmed inserted into the live turn; it never auto-sends.
    *
@@ -184,6 +186,7 @@ export interface UseMessageQueueReturn {
 function withoutStatus(item: QueuedMessage): QueuedMessage {
   const next = { ...item };
   delete next.status;
+  delete next.steerAttemptId;
   delete next.steerReason;
   return next;
 }
@@ -263,7 +266,7 @@ export function useMessageQueue({
   const [busy, setBusy] = useState(false);
   const restoringRef = useRef(false);
   const dispatchingRef = useRef(false);
-  const unresolvedRestoreRef = useRef<{ owner: string; requestedIds: Set<string> } | null>(null);
+  const unresolvedRestoreRef = useRef<{ owner: string; requestedIds: Set<string>; retryId?: string } | null>(null);
   const [queue, setQueue] = useState<QueuedMessage[]>([]);
   const paused = restoredIdsRef.current.size > 0;
   const latest = useRef({ isLoading, onExecute, paused, backend, retryKey });
@@ -348,7 +351,11 @@ export function useMessageQueue({
         ...(metadata.draftFileReferences ? { draftFileReferences: { ...metadata.draftFileReferences } } : {}),
       } : {}),
       ...(metadata?.draftFileSpans ? { draftFileSpans: metadata.draftFileSpans } : {}),
-      ...(metadata?.fileReferences ? { fileReferences: metadata.fileReferences } : {}),
+      ...(metadata?.fileReferences ? { fileReferences: { ...metadata.fileReferences } } : {}),
+      ...(metadata?.fileTags ? { fileTags: metadata.fileTags.map(tag => ({ ...tag })) } : {}),
+      ...(metadata?.skills || (recoveryScope?.provider === 'codex' && content.includes('$')) ? {
+        skills: (metadata?.skills ?? selectedCodexSkillInputs(content)).map(skill => ({ ...skill })),
+      } : {}),
       queuedAt: Date.now(),
     };
     if (refusal) {
@@ -359,7 +366,7 @@ export function useMessageQueue({
     }
     commitQueue([...queueRef.current, newItem]);
     return newItem.id;
-  }, [generateId, commitQueue]);
+  }, [generateId, commitQueue, recoveryScope?.provider]);
 
   // Remove a message for editing: the caller gets its payload back so the
   // draft can be restored in the same interaction (same semantics as dequeue
@@ -435,7 +442,7 @@ export function useMessageQueue({
         if (!requestedIds.size) return;
         selection = [...requestedIds];
       }
-      unresolvedRestoreRef.current = { owner: current.owner, requestedIds };
+      unresolvedRestoreRef.current = { owner: current.owner, requestedIds, retryId: itemId };
     }
     restoringRef.current = true;
     setBusy(true);
@@ -457,7 +464,8 @@ export function useMessageQueue({
           // the reason and the marker here so ONE retry returns a plain queued
           // row — attachments, quotes, ids and the append position are kept.
           // A bulk restore keeps the review state untouched.
-          if (itemId && action === 'retryItem') {
+          if (item.id === unresolvedRestoreRef.current?.retryId || (item.status === 'steering' && !item.dispatching)) {
+            delete item.steerAttemptId;
             delete item.status;
             delete item.steerReason;
             delete item.dispatching;
@@ -498,12 +506,13 @@ export function useMessageQueue({
    * `reason` records why a steer attempt ended the way it did; a status
    * without a reason clears the previous one.
    */
-  const setStatus = useCallback((id: string, status: QueuedMessageStatus, reason?: string) => {
+  const setStatus = useCallback((id: string, status: QueuedMessageStatus, reason?: string, attemptId?: string) => {
     let changed = false;
     const next = queueRef.current.map(item => {
       if (item.id !== id) return item;
       changed = true;
       const updated = { ...item, status };
+      if (attemptId) updated.steerAttemptId = attemptId;
       if (reason) updated.steerReason = reason;
       else delete updated.steerReason;
       return updated;
@@ -517,12 +526,12 @@ export function useMessageQueue({
    * The previous attempt's reason is dropped: the row is in flight again, so
    * the old outcome no longer describes it.
    */
-  const markSteering = useCallback((id: string) => {
+  const markSteering = useCallback((id: string, attemptId?: string) => {
     const current = latest.current.backend;
     if (current.ready && peekQueuedMessage(id)) {
       void current.request('markDispatch', undefined, undefined, id).catch(() => {});
     }
-    setStatus(id, 'steering');
+    setStatus(id, 'steering', undefined, attemptId);
   }, [peekQueuedMessage, setStatus]);
 
   /**
@@ -611,10 +620,7 @@ export function useMessageQueue({
         || (item.status === 'steering' && item.dispatching === true);
       if (!retryable) return item;
       changed = true;
-      const cleared = withoutStatus(item);
-      delete cleared.steerReason;
-      delete cleared.dispatching;
-      return cleared;
+      return requeuedCopy(item);
     });
     if (changed) commitQueue(next);
   }, [commitQueue]);
@@ -680,7 +686,8 @@ export function useMessageQueue({
     const execute = () => {
       restoreQuotes(nextMessage.quotes);
       if (backend.enabled) setQueuePending(nextMessage.id, false);
-      const result = latest.current.onExecute(nextMessage.content, nextMessage.attachments, nextMessage.fileReferences ?? {});
+      const result = latest.current.onExecute(nextMessage.content, nextMessage.attachments, nextMessage.fileReferences ?? {},
+        ...(nextMessage.skills || nextMessage.fileTags ? [nextMessage] : []));
       if (result !== 'started' && result !== 'handled') {
         if (backend.enabled) setQueuePending(nextMessage.id, true);
         if (result === 'refused') bridgeRefusals.current.add(nextMessage);

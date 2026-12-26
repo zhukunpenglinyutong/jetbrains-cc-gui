@@ -429,9 +429,7 @@ export const SCENARIOS = {
   /**
    * A turn that stays running so a queued message can be steered into it.
    *
-   * The turn keeps its terminal open until the peer is told to finish, so the
-   * test can steer first and then choose the outcome: the steer is folded into
-   * a completed turn, or the turn fails and the steer is never delivered.
+   * The test controls whether Codex acknowledges, inserts or holds the write.
    */
   'steer-turn': {
     async onTurnStart(_params, ctx) {
@@ -448,14 +446,17 @@ export const SCENARIOS = {
         return;
       }
       const text = params.input?.[0]?.text ?? '';
+      if (text === 'HOLD_REPLY') return;
       ctx.reply(ctx.currentId, { turnId: ctx.steerTurnId });
+      if (text === 'ACK_ONLY') return;
+      ctx.notify({ method: 'item/completed', params: { threadId: THREAD_ID, turnId: ctx.steerTurnId,
+        item: { id: 'steer-user', type: 'userMessage', clientId: params.clientUserMessageId, content: params.input } } });
       // The steered message is delivered back as an agent item, so the test can
       // prove the native turn really read it.
+      const skills = params.input.filter(item => item.type === 'skill').map(item => item.path);
       ctx.notify({ method: 'item/completed', params: { threadId: THREAD_ID, turnId: ctx.steerTurnId,
-        item: { id: 'steer-answer', type: 'agentMessage', text: `Steered: ${text}` } } });
+        item: { id: 'steer-answer', type: 'agentMessage', text: ['Steered: ' + text, ...skills].join('\n') } } });
       ctx.steerText = text;
-      // The script picks the turn outcome through the steered text, so one
-      // scenario covers a folded steer and a steer the turn never reads.
       ctx.notify(turnCompleted(ctx.steerTurnId,
         text.includes('FAIL_TURN') ? 'failed' : 'completed'));
     },

@@ -3,6 +3,7 @@ package com.github.claudecodegui.provider.codex;
 import com.github.claudecodegui.provider.common.CodexFixtureDaemon;
 import com.github.claudecodegui.provider.common.DaemonBridge;
 import com.github.claudecodegui.provider.common.SDKResult;
+import com.github.claudecodegui.session.ClaudeSession;
 import com.github.claudecodegui.settings.CodemossSettingsService;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
@@ -51,8 +52,7 @@ public class CodexSteerTransportIntegrationTest {
             fixture.awaitEvent("turnStarted");
             assertFalse(send.isDone());
 
-            JsonObject accepted = fixture.bridge.steerLive("steer-1", "Use B", null,
-                    "epoch-1", "th-test-root-0001").get(20, TimeUnit.SECONDS);
+            JsonObject accepted = fixture.steer("steer-1", "Use B").get(20, TimeUnit.SECONDS);
             assertTrue(accepted.toString(), accepted.get("accepted").getAsBoolean());
 
             JsonObject receipt = fixture.awaitSteerReceipt();
@@ -82,8 +82,7 @@ public class CodexSteerTransportIntegrationTest {
             CompletableFuture<SDKResult> send = fixture.send();
             fixture.awaitEvent("turnStarted");
 
-            JsonObject result = fixture.bridge.steerLive("steer-fail-1", "FAIL_TURN please", null,
-                    "epoch-1", "th-test-root-0001").get(20, TimeUnit.SECONDS);
+            JsonObject result = fixture.steer("steer-fail-1", "FAIL_TURN please").get(20, TimeUnit.SECONDS);
             assertTrue(result.toString(), result.get("accepted").getAsBoolean());
 
             JsonObject receipt = fixture.awaitSteerReceipt();
@@ -107,12 +106,64 @@ public class CodexSteerTransportIntegrationTest {
             fixture.bridge.abortCodexTurn("fixture", fixture.cwd.toString());
             send.get(20, TimeUnit.SECONDS);
 
-            JsonObject result = fixture.bridge.steerLive("steer-late-1", "too late", null,
-                    "epoch-1", "th-test-root-0001").get(20, TimeUnit.SECONDS);
+            JsonObject result = fixture.steer("steer-late-1", "too late").get(20, TimeUnit.SECONDS);
             assertFalse(result.toString(), result.get("accepted").getAsBoolean());
             assertEquals("no_active_turn", result.get("reason").getAsString());
             assertFalse(fixture.trace().stream()
                     .anyMatch(event -> "turn/steer".equals(string(event, "method"))));
+        }
+    }
+
+    @Test
+    public void selectedFilesAndSkillReachTheNativeInput() throws Exception {
+        try (Fixture fixture = this.fixture("steer-turn")) {
+            CompletableFuture<SDKResult> send = fixture.send();
+            fixture.awaitEvent("turnStarted");
+            String id = "th-test-root-0001";
+            JsonObject caps = fixture.bridge.getCapabilities(id).get(10, TimeUnit.SECONDS);
+            ClaudeSession session = new ClaudeSession(null, null, fixture.bridge, null);
+            session.getState().setProvider("codex");
+            session.getState().setSessionId(id);
+            session.steer("steer-files", "$check @code.ts, then @code.ts.", null,
+                    List.of("/one/code.ts", "/two with spaces/code.ts"), id, string(caps, "runtimeSessionEpoch"),
+                    id, string(caps, "turnId"), JsonParser.parseString("""
+                            [{"name":"check","path":"/one/SKILL.md"}]
+                            """).getAsJsonArray()).get(20, TimeUnit.SECONDS);
+            assertTrue(send.get(20, TimeUnit.SECONDS).success);
+            assertTrue(fixture.callback.messages.stream().anyMatch(message -> message.contains("Steered: $check")
+                    && message.contains("/one/code.ts") && message.contains("/two with spaces/code.ts")
+                    && message.contains("/one/SKILL.md")));
+        }
+    }
+
+    @Test
+    public void interruptedAcknowledgementHasNoInsertionProof() throws Exception {
+        try (Fixture fixture = fixture("steer-turn")) {
+            CompletableFuture<SDKResult> send = fixture.send();
+            fixture.awaitEvent("turnStarted");
+            assertTrue(fixture.steer("steer-ack", "ACK_ONLY").get(10, TimeUnit.SECONDS).get("accepted").getAsBoolean());
+            fixture.bridge.abortCodexTurn("fixture", fixture.cwd.toString());
+            send.get(20, TimeUnit.SECONDS);
+            assertEquals("delivery_unknown", string(fixture.awaitSteerReceipt(), "reason"));
+            assertEquals(1, fixture.receipts.size());
+        }
+    }
+
+    @Test
+    public void disconnectAfterPeerWriteLeavesDeliveryUnknown() throws Exception {
+        try (Fixture fixture = fixture("steer-turn")) {
+            fixture.send();
+            fixture.awaitEvent("turnStarted");
+            JsonObject stale = fixture.bridge.steerLive("stale", "old", null, "expired", "old", null, null)
+                    .get(5, TimeUnit.SECONDS);
+            assertFalse(stale.get("accepted").getAsBoolean());
+            CompletableFuture<JsonObject> pending = fixture.steer("steer-held", "HOLD_REPLY");
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+            while (fixture.trace().stream().noneMatch(event -> "turn/steer".equals(string(event, "method")))
+                    && System.nanoTime() < deadline) Thread.sleep(10);
+            assertEquals(1, fixture.trace().stream().filter(event -> "turn/steer".equals(string(event, "method"))).count());
+            fixture.daemon.stop();
+            assertTrue(pending.get(5, TimeUnit.SECONDS) == null);
         }
     }
 
@@ -195,6 +246,13 @@ public class CodexSteerTransportIntegrationTest {
             this.trace = trace;
             this.process = process;
             this.scope = scope;
+        }
+
+        private CompletableFuture<JsonObject> steer(String steerId, String text) throws Exception {
+            String id = "th-test-root-0001";
+            JsonObject caps = bridge.getCapabilities(id).get(10, TimeUnit.SECONDS);
+            return bridge.steerLive(steerId, text, null, string(caps, "runtimeSessionEpoch"), id,
+                    string(caps, "threadId"), string(caps, "turnId"));
         }
 
         private CompletableFuture<SDKResult> send() {

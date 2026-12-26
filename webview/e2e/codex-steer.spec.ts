@@ -19,6 +19,7 @@ import { APP_VERSION } from '../src/version/version';
 type SteerRequest = { steerId: string; sessionId: string; text: string };
 type SteerWindow = Window & typeof globalThis & {
   __steerRequests: SteerRequest[];
+  __probe: string;
   __sentMessages: string[];
   sendToJava?: (message: string) => void;
 };
@@ -42,7 +43,8 @@ async function startCodexTurn(page: Page, sessionId = 'codex-session') {
     window.updateMessages!(JSON.stringify([{ type: 'user', content: 'Question' }]));
     window.showLoading!('true');
     window.onStreamStart!();
-    window.onSteerCapabilities!(JSON.stringify({ sessionId: id, steer: true }));
+    window.onSteerCapabilities!(JSON.stringify({ sessionId: id, steer: true, requestId: (window as SteerWindow).__probe,
+      threadId: id, turnId: 'turn', runtimeSessionEpoch: 'epoch' }));
     window.onContentDelta!('Working');
   }, sessionId);
   await expect(page.locator('.message .message-content')).toHaveText(['Question', 'Working']);
@@ -78,6 +80,13 @@ test.beforeEach(async ({ page }) => {
     bridge.__steerRequests = [];
     bridge.__sentMessages = [];
     bridge.sendToJava = (message) => {
+      if (message.startsWith('steerCapabilitiesRequest:')) bridge.__probe = message.split(':')[1];
+      if (message.startsWith('queue_recovery:')) {
+        const request = JSON.parse(message.slice('queue_recovery:'.length));
+        const detail = { requestId: request.requestId, ok: true, owner: 'codex-test', candidates: [],
+          revision: request.revision ?? 0, blobHash: 'test-attachment' };
+        queueMicrotask(() => window.dispatchEvent(new CustomEvent('queue-recovery-response', { detail })));
+      }
       if (message.startsWith('steer_message:')) {
         bridge.__steerRequests.push(JSON.parse(message.slice('steer_message:'.length)));
       }
@@ -104,6 +113,28 @@ test.beforeEach(async ({ page }) => {
   await page.addStyleTag({ content: '#__vconsole { display: none !important; }' });
 });
 
+test('a queued Codex correction keeps both selected file paths with punctuation and spaces', async ({ page }) => {
+  await startCodexTurn(page);
+  const input = editable(page);
+  const paths = ['/one/code.ts', '/two with spaces/code.ts'];
+  await input.press('End');
+  await page.evaluate(path => window.insertFileReferencesAtCursor!([path]), paths[0]);
+  await expect(input.locator('.file-tag')).toHaveAttribute('data-file-path', paths[0]);
+  await input.fill('Check @code.ts ');
+  await expect(input.locator('.file-tag').first()).toHaveAttribute('data-absolute-path', paths[0]);
+  await input.press('End');
+  await input.press('Backspace');
+  await page.keyboard.insertText(', then ');
+  await page.evaluate(path => window.insertFileReferencesAtCursor!([path]), paths[1]);
+  await expect(input.locator('.file-tag')).toHaveCount(2);
+  await input.press('Enter');
+  const request = await steerRow(page, 'Check');
+  expect(request).toMatchObject({
+    text: expect.stringContaining('Check @code.ts,'),
+    fileTags: paths.map(absolutePath => ({ absolutePath })),
+  });
+});
+
 test('a steer the Codex runtime folds leaves the queue and marks the row as inserted', async ({ page }) => {
   await startCodexTurn(page);
   await queueMessage(page, 'Use B');
@@ -115,7 +146,7 @@ test('a steer the Codex runtime folds leaves the queue and marks the row as inse
   // The queue row is settled by the receipt, and the transcript shows it.
   await page.evaluate((steerId) => {
     window.onSteerReceipt!(JSON.stringify({
-      steerId, sessionId: 'codex-session', status: 'folded', atResult: false,
+      steerId, sessionId: 'codex-session', threadId: 'codex-session', turnId: 'turn', runtimeSessionEpoch: 'epoch', status: 'folded', atResult: false,
     }));
   }, request.steerId);
 
@@ -134,7 +165,7 @@ test('a steer the Codex runtime rejects returns the row to the queue so it can b
   const request = await steerRow(page, 'Rejected steer');
   await page.evaluate((steerId) => {
     window.onSteerReceipt!(JSON.stringify({
-      steerId, sessionId: 'codex-session', status: 'rejected', reason: 'no_active_turn',
+      steerId, sessionId: 'codex-session', threadId: 'codex-session', turnId: 'turn', runtimeSessionEpoch: 'epoch', status: 'rejected', reason: 'no_active_turn',
     }));
   }, request.steerId);
 
@@ -157,7 +188,7 @@ test('a turn that fails leaves the steered row undelivered and requeueable', asy
   const request = await steerRow(page, 'Doomed steer');
   await page.evaluate((steerId) => {
     window.onSteerReceipt!(JSON.stringify({
-      steerId, sessionId: 'codex-session', status: 'undelivered', reason: 'turn_failed',
+      steerId, sessionId: 'codex-session', threadId: 'codex-session', turnId: 'turn', runtimeSessionEpoch: 'epoch', status: 'undelivered', reason: 'turn_failed',
     }));
   }, request.steerId);
 
@@ -184,7 +215,7 @@ test('a cancelled turn leaves the steered row undelivered as well', async ({ pag
   const request = await steerRow(page, 'Cancelled steer');
   await page.evaluate((steerId) => {
     window.onSteerReceipt!(JSON.stringify({
-      steerId, sessionId: 'codex-session', status: 'undelivered', reason: 'cancelled',
+      steerId, sessionId: 'codex-session', threadId: 'codex-session', turnId: 'turn', runtimeSessionEpoch: 'epoch', status: 'undelivered', reason: 'cancelled',
     }));
   }, request.steerId);
 
@@ -192,6 +223,30 @@ test('a cancelled turn leaves the steered row undelivered as well', async ({ pag
   await expect(page.locator('.message-queue-item-steered-failed')).toHaveCount(1);
   await expect(page.locator('.message-queue-requeue')).toHaveCount(1);
 });
+
+for (const outcome of [
+  { status: 'accepted', deliveryUnconfirmed: true },
+  { status: 'undelivered', reason: 'delivery_unknown' },
+]) {
+  test(`${outcome.status} without proof stays paused through idle and replay until explicit retry`, async ({ page }) => {
+    await startCodexTurn(page);
+    await queueMessage(page, 'Only once');
+    const request = await steerRow(page, 'Only once');
+    await page.evaluate(({ request, outcome }) => {
+      const lost = JSON.stringify({ ...request, ...outcome });
+      window.onSteerReceipt!(lost);
+      window.onStreamEnd!();
+      window.showLoading!('false');
+      window.onSteerReceipt!(lost);
+    }, { request, outcome });
+    await expect(page.locator('.message-queue-item-steered-unconfirmed')).toHaveCount(1);
+    expect(await page.evaluate(() => (window as SteerWindow).__sentMessages)).toEqual([]);
+    await page.locator('.message-queue-requeue').click();
+    await page.locator('.confirm-dialog button.confirm-button, .confirm-dialog .btn-primary').first().click();
+    await expect.poll(() => page.evaluate(() => (window as SteerWindow).__sentMessages)).toEqual(['Only once']);
+    expect(await page.evaluate(() => (window as SteerWindow).__steerRequests)).toHaveLength(1);
+  });
+}
 
 test('several queued messages are steered one after another and settle independently', async ({ page }) => {
   await startCodexTurn(page);
@@ -213,17 +268,17 @@ test('several queued messages are steered one after another and settle independe
   // Each attempt settles on its own receipt.
   await page.evaluate((steerId) => {
     window.onSteerReceipt!(JSON.stringify({
-      steerId, sessionId: 'codex-session', status: 'folded', atResult: false,
+      steerId, sessionId: 'codex-session', threadId: 'codex-session', turnId: 'turn', runtimeSessionEpoch: 'epoch', status: 'folded', atResult: false,
     }));
   }, first.steerId);
   await page.evaluate((steerId) => {
     window.onSteerReceipt!(JSON.stringify({
-      steerId, sessionId: 'codex-session', status: 'rejected', reason: 'no_active_turn',
+      steerId, sessionId: 'codex-session', threadId: 'codex-session', turnId: 'turn', runtimeSessionEpoch: 'epoch', status: 'rejected', reason: 'no_active_turn',
     }));
   }, second.steerId);
   await page.evaluate((steerId) => {
     window.onSteerReceipt!(JSON.stringify({
-      steerId, sessionId: 'codex-session', status: 'undelivered', reason: 'turn_failed',
+      steerId, sessionId: 'codex-session', threadId: 'codex-session', turnId: 'turn', runtimeSessionEpoch: 'epoch', status: 'undelivered', reason: 'turn_failed',
     }));
   }, third.steerId);
 
@@ -259,7 +314,7 @@ test('every steered row shows its own state in the queue', async ({ page }) => {
   // One receipt settles exactly one row; the others keep their own state.
   await page.evaluate((steerId) => {
     window.onSteerReceipt!(JSON.stringify({
-      steerId, sessionId: 'codex-session', status: 'folded', atResult: false,
+      steerId, sessionId: 'codex-session', threadId: 'codex-session', turnId: 'turn', runtimeSessionEpoch: 'epoch', status: 'folded', atResult: false,
     }));
   }, alpha.steerId);
 

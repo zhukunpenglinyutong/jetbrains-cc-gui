@@ -1507,6 +1507,20 @@ public class ClaudeSession {
             callbackFacade.notifySteerReceipt(receipt);
             return CompletableFuture.completedFuture(null);
         }
+        if ("codex".equals(provider) && (payloadSessionId == null || !payloadSessionId.equals(state.getSessionId())
+                || !payloadSessionId.equals(threadId) || turnId == null || turnId.isBlank()
+                || payloadEpoch == null || payloadEpoch.isBlank())) {
+            JsonObject receipt = new JsonObject();
+            receipt.addProperty("sessionId", payloadSessionId);
+            receipt.addProperty("threadId", threadId);
+            receipt.addProperty("turnId", turnId);
+            receipt.addProperty("runtimeSessionEpoch", payloadEpoch);
+            receipt.addProperty("steerId", steerId);
+            receipt.addProperty("status", SteerReceiptMapper.REJECTED);
+            receipt.addProperty("reason", "no_active_turn");
+            callbackFacade.notifySteerReceipt(receipt);
+            return CompletableFuture.completedFuture(null);
+        }
         String sessionId = payloadSessionId != null && !payloadSessionId.isBlank()
                 ? payloadSessionId : state.getSessionId();
         String runtimeSessionEpoch = payloadEpoch != null && !payloadEpoch.isBlank()
@@ -1578,10 +1592,14 @@ public class ClaudeSession {
      * @return completion of the probe
      */
     public CompletableFuture<Void> requestSteerCapabilities() {
+        return requestSteerCapabilities("");
+    }
+
+    public CompletableFuture<Void> requestSteerCapabilities(String requestId) {
         String sessionId = state.getSessionId();
         String provider = state.getProvider();
         if (!"claude".equals(provider) && !"codex".equals(provider)) {
-            publishSteerCapabilities(sessionId, false);
+            publishSteerCapabilities(sessionId, provider, requestId, false, null);
             return CompletableFuture.completedFuture(null);
         }
         CompletableFuture<JsonObject> probe = "claude".equals(provider)
@@ -1592,23 +1610,11 @@ public class ClaudeSession {
                     ? codexSDKBridge.getCapabilities(sessionId)
                     : CompletableFuture.completedFuture(null));
         return probe.handle((caps, error) -> {
-            // Read the field off the {"steer": ...} object: getAsJsonPrimitive()
-            // on the object itself throws IllegalStateException, which silently
-            // killed publishSteerCapabilities so an explicit steer:false never
-            // reached the webview (review round 2, item 3).
-            boolean steer = false;
-            if (error == null && caps != null && caps.has("steer")) {
-                com.google.gson.JsonElement field = caps.get("steer");
-                if (field != null && field.isJsonPrimitive() && field.getAsJsonPrimitive().isBoolean()) {
-                    steer = field.getAsBoolean();
-                }
+            if (!Objects.equals(sessionId, state.getSessionId()) || !Objects.equals(provider, state.getProvider())) {
+                return null;
             }
-            // Echo the active turn identity the daemon reported so the webview
-            // can stamp it on the steer it clicks, and validate a probe answer
-            // against the turn it is currently showing.
-            publishSteerCapabilities(sessionId, steer,
-                    caps != null ? primitiveField(caps, "threadId") : null,
-                    caps != null ? primitiveField(caps, "turnId") : null);
+            boolean steer = error == null && "true".equals(primitiveField(caps, "steer"));
+            publishSteerCapabilities(sessionId, provider, requestId, steer, caps);
             return null;
         });
     }
@@ -1621,19 +1627,16 @@ public class ClaudeSession {
         return object.get(name).getAsString();
     }
 
-    private void publishSteerCapabilities(String sessionId, boolean steer) {
-        publishSteerCapabilities(sessionId, steer, null, null);
-    }
-
-    private void publishSteerCapabilities(String sessionId, boolean steer, String threadId, String turnId) {
+    private void publishSteerCapabilities(String sessionId, String provider, String requestId,
+                                          boolean steer, JsonObject caps) {
         JsonObject capabilities = new JsonObject();
         capabilities.addProperty("sessionId", sessionId != null ? sessionId : "");
+        capabilities.addProperty("provider", provider);
+        capabilities.addProperty("requestId", requestId);
         capabilities.addProperty("steer", steer);
-        if (threadId != null && !threadId.isEmpty()) {
-            capabilities.addProperty("threadId", threadId);
-        }
-        if (turnId != null && !turnId.isEmpty()) {
-            capabilities.addProperty("turnId", turnId);
+        for (String field : List.of("threadId", "turnId", "runtimeSessionEpoch")) {
+            String value = primitiveField(caps, field);
+            if (value != null && !value.isBlank()) capabilities.addProperty(field, value);
         }
         callbackFacade.notifySteerCapabilities(capabilities);
     }
@@ -1652,10 +1655,15 @@ public class ClaudeSession {
         steerService.onTerminalReceipt(steerId);
     }
 
+    public boolean settleCodexSteer(JsonObject receipt) {
+        return steerService.settleCodexSteer(receipt);
+    }
+
     /**
      * Rotate the runtime session epoch.
      */
     public String rotateRuntimeSessionEpoch() {
+        steerService.onSessionReplaced(null);
         String epoch = state.rotateRuntimeSessionEpoch();
         LOG.info("[Lifecycle] Rotated runtime session epoch to: " + epoch);
         return epoch;

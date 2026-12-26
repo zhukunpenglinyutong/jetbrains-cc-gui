@@ -82,6 +82,7 @@ final class CodexHistoryPageIndex implements AutoCloseable {
             if (entry.snapshot == null || !entry.snapshot.equals(snapshot)) {
                 indexingStarted = true;
                 Entry target = entry;
+                target.accumulator.refreshSteerIds(sessionId);
                 Entry.SourceCapture capture = entry.new SourceCapture(snapshot, active);
                 parsed = reader.forEachSessionMessage(sessionId, source, start, snapshot.size, active, raw -> {
                     HistoryMessageInjector.extractSessionMeta(raw, target.metadata);

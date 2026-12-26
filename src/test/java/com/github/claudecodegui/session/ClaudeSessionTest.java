@@ -507,7 +507,7 @@ public class ClaudeSessionTest {
         session.getState().setRuntimeSessionEpoch("epoch-steer");
 
         session.steer("steer-1", "Use this file", null, List.of("C:/repo/Notes.md"),
-                "session-steer", "epoch-steer")
+                "session-steer", "epoch-steer", "session-steer", "turn-steer")
                 .get(5, TimeUnit.SECONDS);
 
         assertEquals("steer-1", bridge.lastSteerId);
@@ -537,7 +537,7 @@ public class ClaudeSessionTest {
         skill.addProperty("path", "/repo/SKILL.md");
         skills.add(skill);
         session.steer("steer-skills", "Use this file", null, List.of("C:/repo/Notes.md"),
-                "session-steer", "epoch-steer", null, null, skills)
+                "session-steer", "epoch-steer", "session-steer", "turn-steer", skills)
                 .get(5, TimeUnit.SECONDS);
 
         assertTrue("the steered text keeps the user sentence", bridge.lastText.contains("Use this file"));
@@ -577,31 +577,6 @@ public class ClaudeSessionTest {
         String lastThreadId;
         String lastTurnId;
         com.google.gson.JsonArray lastSkills;
-
-        @Override
-        public java.util.concurrent.CompletableFuture<JsonObject> steerLive(
-                String steerId,
-                String text,
-                List<ClaudeSession.Attachment> attachments,
-                String sessionEpoch,
-                String sessionId
-        ) {
-            return steerLive(steerId, text, attachments, sessionEpoch, sessionId, null, null, null);
-        }
-
-        @Override
-        public java.util.concurrent.CompletableFuture<JsonObject> steerLive(
-                String steerId,
-                String text,
-                List<ClaudeSession.Attachment> attachments,
-                String sessionEpoch,
-                String sessionId,
-                String threadId,
-                String turnId
-        ) {
-            return steerLive(steerId, text, attachments, sessionEpoch, sessionId, threadId, turnId,
-                    null);
-        }
 
         @Override
         public java.util.concurrent.CompletableFuture<JsonObject> steerLive(

@@ -4297,43 +4297,14 @@ describe('useWindowCallbacks integration', () => {
       window.removeEventListener('steer-capabilities', dispatched);
     });
 
-    it("binds the probe answer's native turn and drops an out-of-order answer for another turn", () => {
-      // The probe answer is the only source of the native thread/turn a steer
-      // is dispatched under. A late reply from turn A must not overwrite the
-      // binding turn B already established: the stale identity would bind the
-      // live turn to a dead one (opinion 2).
-      const steerTurnRef = { current: { threadId: '', turnId: '' } };
+    it('clears a stale target before probing a new Codex stream', () => {
+      const steerTurnRef = { current: { threadId: 'old', turnId: 'turn' } };
       const applySteerCapabilities = vi.fn();
-      renderHook(() => useWindowCallbacks(steerOptions({ steerTurnRef, applySteerCapabilities })));
-
-      act(() => { window.onSteerCapabilities?.(JSON.stringify({ sessionId: 's', steer: true, threadId: 't-1', turnId: 'r-1' })); });
-      expect(steerTurnRef.current).toEqual({ threadId: 't-1', turnId: 'r-1' });
-
-      // A late out-of-order reply for the previous turn: neither the binding
-      // nor the capability state may move.
-      act(() => { window.onSteerCapabilities?.(JSON.stringify({ sessionId: 's', steer: false, threadId: 't-0', turnId: 'r-0' })); });
-      expect(steerTurnRef.current).toEqual({ threadId: 't-1', turnId: 'r-1' });
-      expect(applySteerCapabilities).toHaveBeenLastCalledWith({ steer: true });
-
-      // The same answer re-arrives (retry / duplicate replay): harmless.
-      act(() => { window.onSteerCapabilities?.(JSON.stringify({ sessionId: 's', steer: false, threadId: 't-1', turnId: 'r-1' })); });
-      expect(steerTurnRef.current).toEqual({ threadId: 't-1', turnId: 'r-1' });
+      renderHook(() => useWindowCallbacks(steerOptions({ currentProviderRef: { current: 'codex' },
+        steerTurnRef, applySteerCapabilities })));
+      act(() => window.onStreamStart?.());
+      expect(steerTurnRef.current).toMatchObject({ threadId: '', turnId: '', requestId: expect.any(String) });
       expect(applySteerCapabilities).toHaveBeenLastCalledWith({ steer: false });
-    });
-
-    it('accepts the first answer after the turn reset and an identity-free answer', () => {
-      const steerTurnRef = { current: { threadId: 'old-thread', turnId: 'old-turn' } };
-      renderHook(() => useWindowCallbacks(steerOptions({ steerTurnRef })));
-
-      // A new stream start invalidates the previous turn's binding so the
-      // probe is re-armed from empty (opinion 2 item 2).
-      act(() => { window.onStreamStart?.(); });
-      expect(steerTurnRef.current).toEqual({ threadId: '', turnId: '' });
-
-      // With no stored identity the first answer wins, even when it names a
-      // brand-new turn.
-      act(() => { window.onSteerCapabilities?.(JSON.stringify({ sessionId: 's', steer: true, threadId: 't-2', turnId: 'r-2' })); });
-      expect(steerTurnRef.current).toEqual({ threadId: 't-2', turnId: 'r-2' });
     });
 
     it('keeps the optimistic steer button until the probe answers (capability is not gated on a fresh answer)', () => {

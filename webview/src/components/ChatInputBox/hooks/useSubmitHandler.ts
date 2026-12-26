@@ -1,4 +1,5 @@
 import { useCallback, useLayoutEffect, useRef } from 'react';
+import { selectedCodexSkillInputs } from '../providers/dollarCommandProvider';
 import { expandQuoteTokens, restoreQuotes, snapshotQuotes } from '../utils/quoteRegistry';
 import type { Attachment, ChatInputBoxProps, ReasoningEffort, QueueMessageMetadata, FileTagInfo, FileTagSpan } from '../types.js';
 import type { Dispatch, SetStateAction } from 'react';
@@ -198,7 +199,8 @@ export function useSubmitHandler({
     // Review history outlives the in-memory quote registry.
     if (!isClaudeSideQuestion && (!reviews || input.trim())) recordInputHistory(reviews ? expandQuoteTokens(rawInput) : rawInput);
 
-    const references = Object.fromEntries((extractFileTags?.() ?? []).map(tag => [tag.displayPath, tag.absolutePath]));
+    const tags = extractFileTags?.() ?? [];
+    const references = Object.fromEntries(tags.map(tag => [tag.displayPath, tag.absolutePath]));
     const resolved = currentProvider === 'claude' && taggedInput !== rawInput;
     const quotes = snapshotQuotes(rawInput);
     const prefix = reviews && input.trim() ? reviews + '\n\n' : '';
@@ -206,6 +208,10 @@ export function useSubmitHandler({
     const metadata: QueueMessageMetadata = {
       quotes: reviews && !keepDraft ? undefined : quotes,
       fileReferences: resolved ? {} : references,
+      ...(currentProvider === 'codex' ? {
+        skills: selectedCodexSkillInputs(content),
+        fileTags: (spans.length ? spans : tags).map(({ displayPath, absolutePath }) => ({ displayPath, absolutePath })),
+      } : {}),
       ...(keepDraft ? { draftContent: prefix + rawInput } : {}),
       ...(currentProvider === 'claude' && spans.length ? {
         draftFileSpans: spans.map(span => ({ ...span, offset: span.offset + prefix.length })),
@@ -248,8 +254,12 @@ export function useSubmitHandler({
         if (!reviews) submit(content, attachmentsToSend, metadata, 'outgoing');
         return;
       }
-      if (metadata.draftContent || metadata.quotes || Object.keys(metadata.fileReferences ?? {}).length) submit(content, attachmentsToSend, metadata);
-      else submit(content, attachmentsToSend);
+      if (metadata.draftContent || metadata.quotes || metadata.fileTags?.length
+          || (currentProvider === 'codex' && content.includes('$')) || Object.keys(metadata.fileReferences ?? {}).length) {
+        submit(content, attachmentsToSend, metadata);
+      } else {
+        submit(content, attachmentsToSend);
+      }
       reviewSubmission?.onSubmitted();
       if (reviews) clearSubmittedDraft();
     }, 10);

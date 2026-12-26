@@ -39,7 +39,7 @@ public class CodexSDKBridgeSteerLiveTest {
         // gate itself is covered by steerAndCapabilitiesAreGatedByRuntimeAccess.
         bridge.setTestSettingsService(new CodexSDKBridgeTestSettings());
 
-        JsonObject result = bridge.steerLive("steer-1", "Use B", null, "epoch-1", "session-1")
+        JsonObject result = bridge.steerLive("steer-1", "Use B", null, "epoch-1", "session-1", "session-1", "turn-1")
                 .get(5, TimeUnit.SECONDS);
 
         assertEquals("no_active_turn", result.get("reason").getAsString());
@@ -57,7 +57,7 @@ public class CodexSDKBridgeSteerLiveTest {
         install(bridge, daemon);
         bridge.setSteerChannelIdResolver(() -> "channel-1");
 
-        JsonObject result = bridge.steerLive("steer-2", "Use B", null, "epoch-1", "session-1")
+        JsonObject result = bridge.steerLive("steer-2", "Use B", null, "epoch-1", "session-1", "session-1", "turn-1")
                 .get(5, TimeUnit.SECONDS);
 
         assertEquals("codex.steer", daemon.method.get());
@@ -70,7 +70,7 @@ public class CodexSDKBridgeSteerLiveTest {
     }
 
     @Test
-    public void steerUsesTheEpochRegisteredByCodexSend() throws Exception {
+    public void steerRejectsAnExpiredEpochInsteadOfSubstitutingTheCurrentOne() throws Exception {
         CodexSDKBridge bridge = new CodexSDKBridge();
         RecordingDaemon daemon = new RecordingDaemon();
         JsonObject answer = new JsonObject();
@@ -80,12 +80,11 @@ public class CodexSDKBridgeSteerLiveTest {
         bridge.setSteerChannelIdResolver(() -> "channel-1");
         registerBridgeEpoch(bridge, "channel-1", "epoch-registered-by-send");
 
-        JsonObject result = bridge.steerLive("steer-3", "Use B", null, "epoch-from-session-state", "session-1")
+        JsonObject result = bridge.steerLive("steer-3", "Use B", null, "epoch-from-session-state", "session-1", "session-1", "turn-1")
                 .get(5, TimeUnit.SECONDS);
 
-        assertEquals("epoch-registered-by-send",
-                daemon.params.get().get("sessionEpoch").getAsString());
-        assertTrue(result.get("accepted").getAsBoolean());
+        assertFalse(result.get("accepted").getAsBoolean());
+        assertNull(daemon.method.get());
     }
 
     @Test
@@ -102,6 +101,8 @@ public class CodexSDKBridgeSteerLiveTest {
         RecordingDaemon daemon = new RecordingDaemon();
         JsonObject answer = new JsonObject();
         answer.addProperty("steer", true);
+        answer.addProperty("threadId", "session-1");
+        answer.addProperty("turnId", "turn-1");
         daemon.answer = answer;
         install(bridge, daemon);
         bridge.setSteerChannelIdResolver(() -> "channel-1");
@@ -129,85 +130,21 @@ public class CodexSDKBridgeSteerLiveTest {
     }
 
     @Test
-    public void codexSteerResultEventIsNormalizedForSteerListeners() {
+    public void unscopedEventsCannotBorrowTheCurrentSession() {
         CodexSDKBridge bridge = new CodexSDKBridge();
-        AtomicReference<String> receivedEvent = new AtomicReference<>();
+        bridge.setSteerSessionIdResolver(() -> "session-1");
         AtomicReference<JsonObject> received = new AtomicReference<>();
-        bridge.addSteerEventListener((event, data) -> {
-            receivedEvent.set(event);
-            received.set(data);
-        });
-
-        JsonObject codexEvent = new JsonObject();
-        codexEvent.addProperty("event", "codex_event");
-        codexEvent.addProperty("kind", "steerResult");
-        codexEvent.addProperty("sessionId", "session-1");
+        bridge.addSteerEventListener((event, data) -> received.set(data));
+        JsonObject event = new JsonObject();
+        event.addProperty("kind", "steerResult");
         JsonObject payload = new JsonObject();
         payload.addProperty("steerId", "steer-9");
         payload.addProperty("status", "folded");
-        payload.addProperty("atResult", false);
-        codexEvent.add("payload", payload);
-        bridge.handleCodexDaemonEvent("codex_event", codexEvent);
-
-        assertEquals("steer_result", receivedEvent.get());
-        assertEquals("session-1", received.get().get("sessionId").getAsString());
-        assertEquals("steer-9", received.get().get("steerId").getAsString());
-        assertEquals("folded", received.get().get("status").getAsString());
+        event.add("payload", payload);
+        bridge.handleCodexDaemonEvent("codex_event", event);
+        assertNull(received.get());
     }
 
-    /**
-     * A steer dispatched without a session id still reaches the window: the
-     * bridge fills the gap from the same resolver the dispatch used, so the
-     * receipt is attributable instead of being dropped as a stray event.
-     */
-    @Test
-    public void steerResultWithoutSessionIdIsAttributedThroughTheResolver() {
-        CodexSDKBridge bridge = new CodexSDKBridge();
-        bridge.setSteerSessionIdResolver(() -> "session-from-resolver");
-        AtomicReference<String> receivedEvent = new AtomicReference<>();
-        AtomicReference<JsonObject> received = new AtomicReference<>();
-        bridge.addSteerEventListener((event, data) -> {
-            receivedEvent.set(event);
-            received.set(data);
-        });
-
-        JsonObject codexEvent = new JsonObject();
-        codexEvent.addProperty("event", "codex_event");
-        codexEvent.addProperty("kind", "steerResult");
-        JsonObject payload = new JsonObject();
-        payload.addProperty("steerId", "steer-10");
-        payload.addProperty("status", "folded");
-        codexEvent.add("payload", payload);
-        bridge.handleCodexDaemonEvent("codex_event", codexEvent);
-
-        assertEquals("steer_result", receivedEvent.get());
-        assertEquals("session-from-resolver", received.get().get("sessionId").getAsString());
-        assertEquals("steer-10", received.get().get("steerId").getAsString());
-    }
-
-    /** Without any session id the receipt stays unattributed rather than guessed. */
-    @Test
-    public void steerResultWithoutAnySessionIdStaysUnattributed() {
-        CodexSDKBridge bridge = new CodexSDKBridge();
-        AtomicReference<JsonObject> received = new AtomicReference<>();
-        bridge.addSteerEventListener((event, data) -> received.set(data));
-
-        JsonObject codexEvent = new JsonObject();
-        codexEvent.addProperty("event", "codex_event");
-        codexEvent.addProperty("kind", "steerResult");
-        JsonObject payload = new JsonObject();
-        payload.addProperty("steerId", "steer-11");
-        payload.addProperty("status", "folded");
-        codexEvent.add("payload", payload);
-        bridge.handleCodexDaemonEvent("codex_event", codexEvent);
-
-        assertFalse(received.get().has("sessionId"));
-    }
-
-
-    /** A steer whose daemon answer arrives after the 10 s timeout is reported
-     *  as an unconfirmed accept, and a late explicit reject still settles the
-     *  webview row through a synthetic steer_result event. */
     @Test
     public void timeoutPublishesUnconfirmedAcceptAndKeepsTheRecord() throws Exception {
         CodexSDKBridge bridge = new CodexSDKBridge();
@@ -222,7 +159,7 @@ public class CodexSDKBridgeSteerLiveTest {
         daemon.delayAnswerMs = 500;
         daemon.syntheticListener = (event, data) -> bridge.handleCodexDaemonEvent(event, data);
         JsonObject result = bridge.steerLive("steer-timeout", "Use B", null, "epoch-1", "session-1",
-                null, null, 100)
+                "session-1", "turn-1", null, 100)
                 .get(5, TimeUnit.SECONDS);
 
         assertNull("a timeout is not a reject", result);
@@ -261,7 +198,7 @@ public class CodexSDKBridgeSteerLiveTest {
                 java.util.Base64.getEncoder().encodeToString("ok".getBytes())));
         attachments.add(new ClaudeSession.Attachment("bad.png", "image/png", "!!!not-base64!!!"));
 
-        JsonObject result = bridge.steerLive("steer-attach", "Use it", attachments, "epoch-1", "session-1")
+        JsonObject result = bridge.steerLive("steer-attach", "Use it", attachments, "epoch-1", "session-1", "session-1", "turn-1")
                 .get(5, TimeUnit.SECONDS);
 
         assertEquals("attachment_failed", result.get("reason").getAsString());
@@ -286,7 +223,7 @@ public class CodexSDKBridgeSteerLiveTest {
 
         // Inactive runtime access: both a steer and a capability probe are
         // refused before any daemon command is written.
-        JsonObject refused = bridge.steerLive("steer-gate", "Use B", null, "epoch-1", "session-1")
+        JsonObject refused = bridge.steerLive("steer-gate", "Use B", null, "epoch-1", "session-1", "session-1", "turn-1")
                 .get(5, TimeUnit.SECONDS);
         assertEquals("steer is refused while access is inactive", "runtime_closed",
                 refused.get("reason").getAsString());
@@ -298,12 +235,16 @@ public class CodexSDKBridgeSteerLiveTest {
         bridge.setTestSettingsService(new CodexSDKBridgeTestSettings());
         daemon.answer = new JsonObject();
         daemon.answer.addProperty("steer", true);
+        daemon.answer.addProperty("threadId", "session-1");
+        daemon.answer.addProperty("turnId", "turn-1");
         JsonObject granted = bridge.getCapabilities("session-1").get(5, TimeUnit.SECONDS);
         assertTrue("capability answers once access is re-granted", granted.get("steer").getAsBoolean());
         assertEquals("codex.getCapabilities", daemon.method.get());
     }
 
     private static void installDaemonOnly(CodexSDKBridge bridge, DaemonBridge daemon) throws Exception {
+        bridge.setSteerSessionIdResolver(() -> "session-1");
+        registerBridgeEpoch(bridge, "channel-1", "epoch-1");
         Field coordinatorField = CodexSDKBridge.class.getDeclaredField("daemonCoordinator");
         coordinatorField.setAccessible(true);
         Object coordinator = coordinatorField.get(bridge);
@@ -333,7 +274,7 @@ public class CodexSDKBridgeSteerLiveTest {
         skill.addProperty("path", "/repo/SKILL.md");
         skills.add(skill);
         bridge.steerLive("steer-skills", "Use B", null, "epoch-1", "session-1",
-                null, null, skills)
+                "session-1", "turn-1", skills)
                 .get(5, TimeUnit.SECONDS);
 
         assertTrue("the steer params must carry the skills array",
@@ -353,7 +294,7 @@ public class CodexSDKBridgeSteerLiveTest {
         install(bridge, daemon);
         bridge.setSteerChannelIdResolver(() -> "channel-1");
 
-        bridge.steerLive("steer-noskills", "Use B", null, "epoch-1", "session-1")
+        bridge.steerLive("steer-noskills", "Use B", null, "epoch-1", "session-1", "session-1", "turn-1")
                 .get(5, TimeUnit.SECONDS);
 
         assertFalse("no skills means no skills param", daemon.params.get().has("skills"));
@@ -379,7 +320,7 @@ public class CodexSDKBridgeSteerLiveTest {
                 java.util.Base64.getEncoder().encodeToString("png-bytes".getBytes()));
         for (int attempt = 0; attempt < 2; attempt++) {
             JsonObject result = bridge.steerLive("steer-cleanup-" + attempt, "Use B",
-                    java.util.List.of(image), "epoch-1", "session-1")
+                    java.util.List.of(image), "epoch-1", "session-1", "session-1", "turn-1")
                     .get(5, TimeUnit.SECONDS);
             assertEquals("no_active_turn", result.get("reason").getAsString());
         }
@@ -401,12 +342,33 @@ public class CodexSDKBridgeSteerLiveTest {
         ClaudeSession.Attachment image = new ClaudeSession.Attachment("img.png", "image/png",
                 java.util.Base64.getEncoder().encodeToString("png-bytes".getBytes()));
         JsonObject result = bridge.steerLive("steer-keep", "Use B",
-                java.util.List.of(image), "epoch-1", "session-1", null, null, 100)
+                java.util.List.of(image), "epoch-1", "session-1", "session-1", "turn-1", null, 100)
                 .get(5, TimeUnit.SECONDS);
 
         assertNull("a timeout is not a reject", result);
         assertEquals("an unconfirmed steer keeps its images",
                 1, java.nio.file.Files.list(imageFolder.getRoot().toPath()).count());
+    }
+
+    @Test
+    public void lateImageCleanupDependsOnDefiniteRefusal() throws Exception {
+        for (boolean accepted : List.of(false, true)) {
+            CodexSDKBridge bridge = new CodexSDKBridge();
+            RecordingDaemon daemon = new RecordingDaemon();
+            install(bridge, daemon, imageFolder.getRoot().toPath());
+            bridge.setSteerChannelIdResolver(() -> "channel-1");
+            daemon.delayAnswerMs = 500;
+            ClaudeSession.Attachment image = new ClaudeSession.Attachment("img.png", "image/png", "YWJj");
+            assertNull(bridge.steerLive("steer-late", "Use B", List.of(image), "epoch-1", "session-1",
+                    "session-1", "turn-1", null, 50).get(5, TimeUnit.SECONDS));
+            daemon.answer = new JsonObject();
+            daemon.answer.addProperty("accepted", accepted);
+            if (!accepted) daemon.answer.addProperty("reason", "no_active_turn");
+            daemon.completeAnswer(daemon.steerCallback);
+            try (var copies = java.nio.file.Files.list(imageFolder.getRoot().toPath())) {
+                assertEquals(accepted ? 1 : 0, copies.count());
+            }
+        }
     }
 
     /** buildCodexAttachments must not silently skip a failed image. */
@@ -435,20 +397,20 @@ public class CodexSDKBridgeSteerLiveTest {
         bridge.setSteerChannelIdResolver(() -> "channel-1");
         registerBridgeEpoch(bridge, "channel-1", "epoch-registered-by-send");
 
-        bridge.steerLive("steer-turn", "Use B", null, "epoch-from-session-state", "session-1",
-                "thread-click", "turn-click")
+        bridge.steerLive("steer-turn", "Use B", null, "epoch-registered-by-send", "session-1",
+                "session-1", "turn-click")
                 .get(5, TimeUnit.SECONDS);
 
-        assertEquals("thread-click", daemon.params.get().get("threadId").getAsString());
+        assertEquals("session-1", daemon.params.get().get("threadId").getAsString());
         assertEquals("turn-click", daemon.params.get().get("turnId").getAsString());
         // Routing still uses the bridge epoch; turn validation stays on the click values.
         assertEquals("epoch-registered-by-send",
                 daemon.params.get().get("sessionEpoch").getAsString());
     }
 
-    /** Without a recorded turn identity the steer omits the fields entirely. */
+    /** An incomplete target must never reach the daemon. */
     @Test
-    public void steerWithoutTurnIdentityOmitsTurnFields() throws Exception {
+    public void steerWithoutTurnIdentityRejectsBeforeWriting() throws Exception {
         CodexSDKBridge bridge = new CodexSDKBridge();
         RecordingDaemon daemon = new RecordingDaemon();
         JsonObject answer = new JsonObject();
@@ -460,8 +422,7 @@ public class CodexSDKBridgeSteerLiveTest {
         bridge.steerLive("steer-noturn", "Use B", null, "epoch-1", "session-1", null, "  ")
                 .get(5, TimeUnit.SECONDS);
 
-        assertFalse(daemon.params.get().has("threadId"));
-        assertFalse(daemon.params.get().has("turnId"));
+        assertNull(daemon.params.get());
     }
 
     /** The capability probe echoes the daemon's active turn identity. */
@@ -471,7 +432,7 @@ public class CodexSDKBridgeSteerLiveTest {
         RecordingDaemon daemon = new RecordingDaemon();
         JsonObject answer = new JsonObject();
         answer.addProperty("steer", true);
-        answer.addProperty("threadId", "thread-live");
+        answer.addProperty("threadId", "session-1");
         answer.addProperty("turnId", "turn-live");
         daemon.answer = answer;
         install(bridge, daemon);
@@ -480,7 +441,7 @@ public class CodexSDKBridgeSteerLiveTest {
         JsonObject result = bridge.getCapabilities("session-1").get(5, TimeUnit.SECONDS);
 
         assertTrue(result.get("steer").getAsBoolean());
-        assertEquals("thread-live", result.get("threadId").getAsString());
+        assertEquals("session-1", result.get("threadId").getAsString());
         assertEquals("turn-live", result.get("turnId").getAsString());
     }
 
@@ -516,6 +477,8 @@ public class CodexSDKBridgeSteerLiveTest {
         // The steer/capability paths now go through the same runtime access gate
         // as an ordinary send (review item 3), so grant access for these tests.
         bridge.setTestSettingsService(new CodexSDKBridgeTestSettings());
+        bridge.setSteerSessionIdResolver(() -> "session-1");
+        registerBridgeEpoch(bridge, "channel-1", "epoch-1");
         bridge.setTestImageStorageDir(imageDir);
     }
 

@@ -1033,7 +1033,7 @@ test('steer and capability commands route to the service registered by codex.sen
     await codexSendPersistent(data, { titleDependencies: { enabled: async () => false } });
     assert.equal(codexGetCapabilities(data).steer, true);
     const result = await codexSteerPersistent({ ...data, steerId: 'steer-routed-1',
-      message: 'Use B', sessionId: 'session-routed' });
+      message: 'Use B', sessionId: 'session-routed', threadId: 'session-routed', turnId: 'turn-routed' });
     assert.equal(result.accepted, true);
     assert.equal(result.steerUuid, 'steer-routed-1');
     assert.equal(calls.length, 1);

@@ -750,6 +750,40 @@ it.each(['claude', 'codex'] as const)('re-queues an orphan steering row with one
   await waitFor(() => expect(execute).toHaveBeenCalledExactlyOnceWith('steered before restart', [file], {}));
 });
 
+it.each(['claude', 'codex'])('keeps a committed retry actionable after a lost %s reply', async provider => {
+  const orphan = { id: 'orphan', content: 'before restart', queuedAt: 1, status: 'steering' as const,
+    steerAttemptId: 'old', dispatching: true, attachments: [file], quotes: { q: 'quote' },
+    skills: [{ name: 'check', path: '/one/SKILL.md' }],
+    fileTags: ['/one/code.ts', '/two with spaces/code.ts'].map(absolutePath => ({ absolutePath, displayPath: 'code.ts' })) };
+  mockOrphanHost(orphan);
+  const original = request.getMockImplementation()!;
+  request.mockImplementation(async value => {
+    if (value.action === 'retryItem') {
+      const reply = await original(value);
+      stored = reply.items!.map(row => ({ ...row, dispatching: false }));
+      throw new Error('QUEUE_RESTORE_UNCONFIRMED');
+    }
+    return original(value);
+  });
+  const execute = vi.fn(() => 'started' as const);
+  const { result } = renderHook(() => useMessageQueue({ isLoading: false, onExecute: execute,
+    recoveryScope: { ...scope, provider } }));
+  await waitFor(() => expect(result.current.recovery.candidates).toHaveLength(1));
+  await act(async () => result.current.recovery.restore('closed', 'orphan'));
+  expect(result.current.recovery.unconfirmed).toBe(true);
+  await act(async () => result.current.recovery.retry());
+  const row = result.current.queue[0];
+  expect(row).toMatchObject({ id: 'orphan', attachments: [file], content: 'before restart' });
+  expect(Object.values(row.quotes!)).toEqual(['quote']);
+  expect(row.steerAttemptId).toBeUndefined();
+  expect(row.status).toBeUndefined();
+  expect(result.current.recovery.paused).toBe(true);
+  expect(execute).not.toHaveBeenCalled();
+  act(() => result.current.recovery.resume());
+  await waitFor(() => expect(execute).toHaveBeenCalledExactlyOnceWith('before restart', [file], {},
+    expect.objectContaining({ skills: orphan.skills, fileTags: orphan.fileTags })));
+});
+
 it('discards an orphan steering row instead of leaving it stranded', async () => {
   const orphan = { id: 'orphan', content: 'steered before restart', queuedAt: 1,
     status: 'steering', dispatching: true } as QueuedMessage & Record<string, unknown>;

@@ -15,6 +15,7 @@ import com.github.claudecodegui.util.PlatformUtils;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
 import com.google.gson.JsonPrimitive;
 import com.intellij.openapi.project.Project;
 import org.junit.Test;
@@ -591,28 +592,48 @@ public class HistoryMessageInjectorTest {
         assertTrue(tool.getAsJsonObject("input").get("patch").getAsString().contains("${name}"));
     }
 
-    /**
-     * Persisted UserMessage items that may still stamp a visible row count
-     * against the replay budget, and the windowed list does not hold every
-     * item of a long thread (review item 9).
-     */
     @Test
-    public void accountsForPersistedUserItemsAndDoesNotAccumulateThem() {
+    public void boundsVisibleTextByBytesAndRowCountWithoutRetainingCompletedItems() {
         var accumulator = new HistoryMessageInjector.CodexFrontendMessageAccumulator(message -> { }, message -> { });
-        for (int i = 0; i < 80; i++) {
-            accumulator.accept(sessionMetaRecord());
-            accumulator.accept(responseItemUserRecord("row-" + i));
-            accumulator.accept(userItemRecord("row-" + i, "steer-" + i));
+        for (int i = 0; i < 80; i++) accumulator.accept(responseItemUserRecord("中".repeat(1000)));
+        long retained = accumulator.retainedBytes();
+        assertTrue(retained > 60L * 3000 && retained < 70L * 3000);
+        accumulator.accept(userItemRecord("unrelated".repeat(20_000), "ignored"));
+        assertEquals(retained, accumulator.retainedBytes());
+        long budget = 8L * 1024 * 1024;
+        for (int i = 0; i < 65; i++) {
+            accumulator.accept(responseItemUserRecord("x".repeat(200_000)));
+            assertTrue(accumulator.retainedBytes() <= budget);
         }
-        String large = "x".repeat(16_000);
-        accumulator.accept(sessionMetaRecord());
-        accumulator.accept(responseItemUserRecord(large));
-        accumulator.accept(userItemRecord(large, "steer-large"));
+        assertTrue(accumulator.retainedBytes() > budget - 500_000);
+        accumulator.accept(responseItemUserRecord("中".repeat(1_500_000)));
+        assertTrue(accumulator.retainedBytes() <= budget);
+        assertNull(accumulator.pendingMessage());
+    }
 
-        assertTrue("persisted items must charge the replay budget",
-                accumulator.retainedBytes() > 0);
-        assertTrue("the windowed list must not hold every persisted item",
-                accumulator.retainedBytes() < 80 * large.length());
+    @Test
+    public void legacyUserEventsRespectClientIdentityAndTurnScope() throws Exception {
+        Path root = steerLedgerRoot("steer-1", "steer-2");
+        JsonArray records = new JsonArray();
+        records.add(sessionMetaRecord());
+        records.add(JsonParser.parseString("""
+                {"type":"event_msg","payload":{"type":"user_message","message":"continue","client_id":"ordinary","turn_id":"a"}}
+                """));
+        records.add(userItemRecord("continue", "steer-1"));
+        JsonObject response = responseItemUserRecord("continue");
+        response.getAsJsonObject("payload").addProperty("turn_id", "b");
+        records.add(response);
+        JsonObject event = userItemRecord("continue", "steer-1");
+        event.getAsJsonObject("payload").addProperty("turn_id", "b");
+        records.add(event);
+        records.add(JsonParser.parseString("""
+                {"type":"event_msg","payload":{"type":"user_message","message":"","local_images":["/tmp/pic.png"],"client_id":"steer-2"}}
+                """));
+        List<JsonObject> rows = HistoryMessageInjector.convertCodexMessagesToFrontendBatch(records, root);
+        assertEquals(3, rows.size());
+        assertFalse(rows.get(0).getAsJsonObject("raw").has("steered"));
+        assertEquals("steer-1", rows.get(1).getAsJsonObject("raw").get("steerId").getAsString());
+        assertEquals("steer-2", rows.get(2).getAsJsonObject("raw").get("steerId").getAsString());
     }
 
     /** Running and completed process owners must charge their command text to the replay budget. */

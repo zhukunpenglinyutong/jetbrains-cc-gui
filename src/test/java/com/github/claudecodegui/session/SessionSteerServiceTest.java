@@ -227,7 +227,7 @@ public class SessionSteerServiceTest {
         List<ClaudeSession.Attachment> attachments = List.of(
                 new ClaudeSession.Attachment("diagram.png", "image/png", "AAAA"));
         service.steer("codex", SESSION_ID, "codex-epoch-1", "codex-steer-1", "Use the diagram",
-                attachments, null, null)
+                attachments, SESSION_ID, "turn-1")
                 .get(5, TimeUnit.SECONDS);
 
         assertEquals(1, bridge.dispatchCount);
@@ -238,6 +238,15 @@ public class SessionSteerServiceTest {
         assertEquals(1, bridge.attachments.size());
         assertEquals(SteerReceiptMapper.ACCEPTED, receipts.get(0).get("status").getAsString());
         assertEquals("codex-uuid-1", receipts.get(0).get("steerUuid").getAsString());
+        JsonObject terminal = receipts.get(0).deepCopy();
+        terminal.addProperty("status", "folded");
+        terminal.addProperty("turnId", "another-turn");
+        assertFalse(service.settleCodexSteer(terminal));
+        assertEquals(1, service.pendingCount());
+        terminal.addProperty("turnId", "turn-1");
+        assertTrue(service.settleCodexSteer(terminal));
+        assertFalse(service.settleCodexSteer(terminal));
+        assertEquals(0, service.pendingCount());
     }
 
     /** Without a session id there is nothing to steer into. */
@@ -458,32 +467,6 @@ public class SessionSteerServiceTest {
 
         volatile String lastThreadId;
         volatile String lastTurnId;
-
-        @Override
-        public CompletableFuture<JsonObject> steerLive(
-                String steerId,
-                String text,
-                List<ClaudeSession.Attachment> attachments,
-                String sessionEpoch,
-                String sessionId
-        ) {
-            return steerLive(steerId, text, attachments, sessionEpoch, sessionId, null, null,
-                    null);
-        }
-
-        @Override
-        public CompletableFuture<JsonObject> steerLive(
-                String steerId,
-                String text,
-                List<ClaudeSession.Attachment> attachments,
-                String sessionEpoch,
-                String sessionId,
-                String threadId,
-                String turnId
-        ) {
-            return steerLive(steerId, text, attachments, sessionEpoch, sessionId, threadId, turnId,
-                    null);
-        }
 
         @Override
         public CompletableFuture<JsonObject> steerLive(

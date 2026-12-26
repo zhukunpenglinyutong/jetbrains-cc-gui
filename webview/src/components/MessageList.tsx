@@ -44,10 +44,9 @@ function isHumanUserMessage(message: ClaudeMessage): boolean {
   // false beside the attempt id) ran as its own turn, exactly like the live
   // steerDeferred flag.
   const steerDeferredRow = message.steerDeferred === true || raw?.steered === false;
-  const steerContinuesTurn = message.steered === true
+  const steerContinuesTurn = !steerDeferredRow && (message.steered === true
     || raw?.steered === true
-    || (!steerDeferredRow
-      && (!!message.steerId || !!raw?.steerId || message.steerPending === true || message.steerUnconfirmed === true));
+    || !!message.steerId || !!raw?.steerId || message.steerPending === true || message.steerUnconfirmed === true);
   if (steerContinuesTurn || raw?.isCompactSummary || raw?.isMeta || raw?.toolUseResult) return false;
   if (Array.isArray(rawContent)) {
     return rawContent.some((block) => block

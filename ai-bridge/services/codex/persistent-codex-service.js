@@ -951,10 +951,11 @@ export async function codexSteerPersistent(stdinData) {
   if (!service) {
     throw steerRejected('runtime_closed', 'codex runtime is not connected for this session');
   }
-  const steerUuid = typeof stdinData?.steerUuid === 'string' && stdinData.steerUuid.trim()
-    ? stdinData.steerUuid.trim() : `steer-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
-  const steerKey = typeof stdinData?.steerId === 'string' && stdinData.steerId.trim()
-    ? stdinData.steerId.trim() : steerUuid;
+  const steerKey = stdinData.steerId?.trim();
+  if (!steerKey || !stdinData.sessionEpoch || !stdinData.sessionId || stdinData.sessionId !== stdinData.threadId
+      || !stdinData.turnId || stdinData.sessionEpoch !== service.sessionEpoch) {
+    throw steerRejected('no_active_turn', 'Incomplete or stale Codex steer target');
+  }
   const attachments = Array.isArray(stdinData?.attachments)
     ? stdinData.attachments.filter(attachment => attachment?.path).map(attachment => ({
         type: 'localImage',
@@ -973,33 +974,24 @@ export async function codexSteerPersistent(stdinData) {
       skills: Array.isArray(stdinData?.skills) ? stdinData.skills : [],
     });
   } catch (error) {
-    // A written-but-unconfirmed turn/steer may still be accepted. Like Claude,
-    // report a conservative accept so the row stays pending instead of being
-    // requeued and possibly running twice.
-    if (error?.code === 'RPC_TIMEOUT' && error.phase !== 'notWritten') {
-      return {
-        accepted: true,
-        steerId: stdinData?.steerId || '',
-        steerUuid: steerKey,
-        deliveryUnconfirmed: true,
-      };
+    if (error?.phase === 'notWritten' || error?.code === 'RPC_ERROR') {
+      throw steerRejected('no_active_turn', 'Codex refused the steer');
     }
-    throw error;
+    // A lost response may follow a successful write. Never retry it automatically.
+    return { accepted: true, steerId: steerKey, steerUuid: steerKey, deliveryUnconfirmed: true };
   }
   if (!steered) {
     throw steerRejected('no_active_turn', 'Codex has no active turn that can accept a steer');
   }
-  // Terminal delivery is reported by the native turn's operationDone event;
-  // the accepted done line only means `turn/steer` took the message. The
-  // returned id is the receipt key actually stored for this attempt.
-  return { accepted: true, steerId: stdinData?.steerId || '', steerUuid: steerKey };
+  // Delivery is reported separately by the scoped native item or the turn terminal.
+  return { accepted: true, steerId: steerKey, steerUuid: steerKey };
 }
 
 /** Capability probe (bypasses queue): only an active native turn can steer. */
 export function codexGetCapabilities(stdinData) {
   const service = getServiceOrNull(stdinData);
   const active = !!(service && service.canSteerActiveTurn({
-    threadId: typeof stdinData?.threadId === 'string' ? stdinData.threadId.trim() : '',
+    threadId: stdinData?.sessionId || stdinData?.threadId || '',
     turnId: typeof stdinData?.turnId === 'string' ? stdinData.turnId.trim() : '',
   }));
   // The probe answers name the active turn, so the webview can tell a fresh

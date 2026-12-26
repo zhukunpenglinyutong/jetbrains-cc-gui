@@ -19,6 +19,7 @@ import type { UseWindowCallbacksOptions, UseMessageSenderOptions } from './hooks
 import type {
   SteerCallbacksApi,
   SteerQueueApi,
+  SteerTurn,
   SteerSenderApi,
 } from './hooks/useWindowCallbacks';
 import { isLocalContextCommand } from './hooks/useMessageSender';
@@ -258,7 +259,16 @@ export const useAppChatController = ({
   // Native thread/turn the latest capability probe answered for. A steer is
   // dispatched under this identity so a click that lags a turn change is
   // refused by the daemon instead of rewriting the next turn (opinion 1).
-  const steerTurnRef = useRef<{ threadId: string; turnId: string }>({ threadId: '', turnId: '' });
+  const steerTurnRef = useRef<SteerTurn>({ threadId: '', turnId: '' });
+  useEffect(() => {
+    const target = steerTurnRef.current;
+    if ((target.threadId && target.threadId !== currentSessionId)
+        || (target.sessionId && target.sessionId !== currentSessionId)
+        || (currentProvider !== 'codex' && (target.requestId || target.runtimeSessionEpoch))) {
+      steerTurnRef.current = { threadId: '', turnId: '' };
+      setSteerCapabilities({ steer: false });
+    }
+  }, [currentSessionId, currentProvider]);
 
   // ── Session management ──
   const {
@@ -436,7 +446,7 @@ export const useAppChatController = ({
   // The steer action is only offered during a live turn the runtime can accept
   // it into (design §2.1: the daemon owns the capability, nothing is cached).
   const canSteer = !queueRecovery.paused && !queueRecovery.busy
-    && (currentProvider === 'claude' || currentProvider === 'codex') && loading && !claudeFollowUpActive
+    && (currentProvider === 'claude' || (currentProvider === 'codex' && !!steerTurnRef.current.runtimeSessionEpoch)) && loading && !claudeFollowUpActive
     && !sessionTransitionPending && steerCapabilities.steer;
   const handleSteerFromQueue = useCallback(
     (id: string) => canSteer ? steerCallbacksRef.current?.handleSteerFromQueue(id) ?? 'blocked' : 'blocked',
@@ -579,7 +589,7 @@ export const useAppChatController = ({
       enqueueMessage(content, attachments, metadata);
       return;
     }
-    const dispatch = hookHandleSubmit(content, attachments, metadata?.fileReferences);
+    const dispatch = hookHandleSubmit(content, attachments, metadata?.fileReferences, metadata);
     if (dispatch === 'blocked' || dispatch === 'refused') {
       enqueueMessage(content, attachments, metadata, dispatch === 'refused' ? 'refused' : { retryKey: queueRetryKey });
     } else if (dispatch === 'started') {

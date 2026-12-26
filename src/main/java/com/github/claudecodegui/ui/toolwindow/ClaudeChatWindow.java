@@ -2773,17 +2773,13 @@ public class ClaudeChatWindow {
         }
         if (this.codexSteerEventListener == null && this.codexSDKBridge != null) {
             this.codexSteerEventListener = (event, data) -> {
-                if (!"steer_result".equals(event) || !isSteerResultForSession(this.session, data)) {
+                ClaudeSession target = this.session;
+                if (!"steer_result".equals(event) || !isSteerResultForSession(target, data)
+                        || !isTerminalSteerStatus(data) || !target.settleCodexSteer(data)) {
                     return;
                 }
-                if (isTerminalSteerStatus(data)) {
-                    ClaudeSession settled = this.session;
-                    if (settled != null && data.has("steerId") && data.get("steerId").isJsonPrimitive()) {
-                        settled.onSteerTerminalReceipt(data.get("steerId").getAsString());
-                    }
-                }
                 ApplicationManager.getApplication().invokeLater(() -> {
-                    if (!disposed) {
+                    if (!disposed && this.session == target && isSteerResultForSession(target, data)) {
                         callJavaScript("onSteerReceipt", JsUtils.escapeJs(data.toString()));
                     }
                 });

@@ -131,6 +131,23 @@ public class HistoryDeleteServiceTest {
     }
 
     @Test
+    public void deletingRolloutPrunesOnlyTheConfirmedCodexLedger() throws Exception {
+        Path home = temporaryFolder.newFolder().toPath();
+        String id = "019f6999-a450-7bb3-8589-59de68b6bb4d";
+        Path sessions = Files.createDirectories(home.resolve(".codex/sessions"));
+        Path rollout = Files.writeString(sessions.resolve("rollout-test-" + id + ".jsonl"), "{}");
+        Path ledgers = Files.createDirectories(home.resolve(".codemoss/steer-ledger"));
+        Path codex = Files.createFile(ledgers.resolve("codex-" + id + ".jsonl"));
+        Path claude = Files.createFile(ledgers.resolve(id + ".jsonl"));
+        Path unrelated = Files.createFile(ledgers.resolve("codex-other.jsonl"));
+        HistoryDeleteService.deleteCodexSessions(List.of(id, "other"), home);
+        assertFalse(Files.exists(rollout));
+        assertFalse(Files.exists(codex));
+        assertTrue(Files.exists(claude));
+        assertTrue(Files.exists(unrelated));
+    }
+
+    @Test
     public void codexDeletionCompletesOnlyWhenEveryMatchedFileSucceeds() {
         Path parent = Paths.get("parent.jsonl");
         Path child = Paths.get("child.jsonl");

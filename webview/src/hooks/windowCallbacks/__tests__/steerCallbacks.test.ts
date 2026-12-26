@@ -68,6 +68,7 @@ function renderSteer(options: {
     setMessages: hook.result.current.setMessages,
     currentSessionIdRef: sessionRef,
     currentProviderRef: providerRef,
+    steerTurnRef: ref({ threadId: 'session-a', turnId: 'turn', runtimeSessionEpoch: 'epoch' }),
     steerQueueRef: queueRef,
     steerSenderRef: senderRef,
     onSteerFolded: info => folded.push(info),
@@ -86,7 +87,9 @@ function renderSteer(options: {
 }
 
 const receipt = (payload: Record<string, unknown>) => {
-  act(() => { window.onSteerReceipt?.(JSON.stringify(payload)); });
+  act(() => { window.onSteerReceipt?.(JSON.stringify({
+    threadId: 'session-a', turnId: 'turn', runtimeSessionEpoch: 'epoch', ...payload,
+  })); });
 };
 
 const statusOf = (queue: ReturnType<typeof useMessageQueue>, id: string) =>
@@ -594,6 +597,34 @@ describe('steerCallbacks state machine', () => {
     expect(hook.result.current.queue.queue).toHaveLength(0);
     expect(hook.result.current.messages[0]).toMatchObject({ steerDeferred: true, steerPending: false });
   });
+  it.each(['folded', 'rejected'])('keeps a new attempt on the same row through a late %s', status => {
+    const { harness, hook } = renderSteer({ provider: 'codex' });
+    let id = '';
+    act(() => { id = hook.result.current.queue.enqueue('correction'); });
+    act(() => { harness.steer.handleSteerFromQueue(id); });
+    const first = harness.sender.steerMessage.mock.calls[0][1];
+    receipt({ ...first, status: 'undelivered', reason: 'delivery_unknown' });
+    expect(statusOf(hook.result.current.queue, id)).toBe('steered-unconfirmed');
+    act(() => hook.result.current.queue.requeue(id));
+    act(() => { harness.steer.handleSteerFromQueue(id); });
+    const second = harness.sender.steerMessage.mock.calls[1][1];
+    receipt({ ...first, status });
+    expect(hook.result.current.queue.queue[0]).toMatchObject({ id, status: 'steering', steerAttemptId: second.steerId });
+    receipt({ ...second, status: 'folded' });
+    expect(hook.result.current.queue.queue).toHaveLength(0);
+  });
+
+  it('uses the originating Codex provider to explain a closed runtime', () => {
+    const { harness, hook } = renderSteer({ provider: 'codex', translate: ((key: string) => key) as TFunction });
+    let id = '';
+    act(() => { id = hook.result.current.queue.enqueue('correction'); });
+    act(() => { harness.steer.handleSteerFromQueue(id); });
+    harness.providerRef.current = 'claude';
+    receipt({ ...harness.sender.steerMessage.mock.calls[0][1], status: 'rejected', reason: 'runtime_closed' });
+    expect(hook.result.current.queue.queue[0].steerReason).toBe('codex_runtime_closed');
+    expect(harness.addToast).toHaveBeenCalledWith('chat.steer.rejected.codex_runtime_closed', 'warning');
+  });
+
   it('names the reason a steer was refused on the row', () => {
     // The toast alone disappears with the next action; the row names it.
     const { harness, hook } = renderSteer({ provider: 'codex' });

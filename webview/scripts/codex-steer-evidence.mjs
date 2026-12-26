@@ -14,6 +14,7 @@ await page.addInitScript(() => {
   }));
   window.__steerRequests = [];
   window.sendToJava = (message) => {
+    if (message.startsWith('steerCapabilitiesRequest:')) window.__probe = message.split(':')[1];
     if (message.startsWith('steer_message:')) {
       window.__steerRequests.push(JSON.parse(message.slice('steer_message:'.length)));
     }
@@ -36,7 +37,7 @@ async function startTurn() {
     window.updateMessages(JSON.stringify([{ type: 'user', content: 'Question' }]));
     window.showLoading('true');
     window.onStreamStart();
-    window.onSteerCapabilities(JSON.stringify({ sessionId: 'codex-session', steer: true }));
+    window.onSteerCapabilities(JSON.stringify({ sessionId: 'codex-session', steer: true, requestId: window.__probe, threadId: 'codex-session', turnId: 'turn', runtimeSessionEpoch: 'epoch' }));
     window.onContentDelta('Working');
   });
 }
@@ -51,7 +52,7 @@ async function steer(text) {
 }
 async function receipt(id, status, reason) {
   await page.evaluate(([steerId, st, rs]) => {
-    window.onSteerReceipt(JSON.stringify({ steerId, sessionId: 'codex-session', status: st, atResult: false, reason: rs }));
+    window.onSteerReceipt(JSON.stringify({ steerId, sessionId: 'codex-session', threadId: 'codex-session', turnId: 'turn', runtimeSessionEpoch: 'epoch', status: st, atResult: false, reason: rs }));
   }, [id, status, reason ?? null]);
 }
 

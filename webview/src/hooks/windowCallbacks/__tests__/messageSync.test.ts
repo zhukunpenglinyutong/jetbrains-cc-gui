@@ -979,6 +979,14 @@ describe('appendOptimisticMessageIfMissing steer bubble ordering', () => {
     expect(badged[0]).toMatchObject({ content: 'fix the tests', steered: true });
   });
 
+  it.each([{ clientMessageId: 'ordinary-Y' }, { codexTurnId: 'another-turn' }, { codexThreadId: 'other' }])(
+    'keeps a same-text prompt with conflicting identity %o ordinary', identity => {
+      const bubble = makeUserMsg('continue', { steered: true, steerId: 'steer-X', steerUnconfirmed: true,
+        raw: { steerId: 'steer-X', codexThreadId: 'thread', codexTurnId: 'turn' } });
+      const ordinary = makeUserMsg('continue', { raw: identity });
+      expect(appendOptimisticMessageIfMissing([bubble], [ordinary])).toEqual([ordinary]);
+    });
+
   it('does not guess an identity when two plain reload rows share the steered text', () => {
     // Ambiguous match: the steer text also repeats an older prompt. Stamping
     // either copy could credit the wrong row, so the plain copies stay plain.
