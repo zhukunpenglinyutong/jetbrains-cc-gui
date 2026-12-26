@@ -14,8 +14,12 @@ const session = vi.hoisted(() => ({
 }));
 vi.mock('../utils/bridge', () => ({ sendBridgeEvent: bridge }));
 vi.mock('../contexts/SessionContext', () => ({ useSession: () => session }));
-vi.mock('../contexts/UIStateContext', () => ({ useUIState: () => ({ currentView: 'chat' }) }));
-vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (_key: string, fallback: string) => fallback }) }));
+const { addToast, translate } = vi.hoisted(() => ({
+  addToast: vi.fn(),
+  translate: (key: string, fallback?: string) => fallback ?? key,
+}));
+vi.mock('../contexts/UIStateContext', () => ({ useUIState: () => ({ currentView: 'chat', addToast }) }));
+vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: translate }) }));
 
 const suppliers = [
   { id: 'a', name: 'Supplier A', available: true },

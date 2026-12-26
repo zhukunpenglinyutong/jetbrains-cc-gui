@@ -3,6 +3,7 @@ package com.github.claudecodegui.provider.codex;
 import com.github.claudecodegui.bridge.NodeDetector;
 import com.github.claudecodegui.cache.SessionIndexManager;
 import com.github.claudecodegui.settings.CodemossSettingsService;
+import com.github.claudecodegui.provider.common.SessionLiteReader;
 import com.github.claudecodegui.util.PathUtils;
 import com.github.claudecodegui.util.SessionPathUtils;
 import com.google.gson.Gson;
@@ -249,6 +250,14 @@ public class CodexHistoryReader {
             JsonObject raw = this.gson.toJsonTree(message).getAsJsonObject();
             consumer.accept(privacy.protect(raw));
         });
+    }
+
+    String recordedModelProvider(String sessionId) throws IOException {
+        var file = new SessionLiteReader().readSessionLite(resolveSessionFile(sessionId));
+        JsonObject meta = file == null ? null : CodexSessionMetadata.findSessionMetaPayload(file.head);
+        var provider = meta == null ? null : meta.get("model_provider");
+        return provider != null && provider.isJsonPrimitive() && provider.getAsJsonPrimitive().isString()
+                ? provider.getAsString() : null;
     }
 
     public Path resolveSessionFile(String sessionId) throws IOException {

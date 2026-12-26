@@ -175,7 +175,7 @@ function createPrivacyIndex(home) {
  * Get (or create) the persistent service for this chat host. A launch-config
  * fingerprint change rebuilds the service at the service's idle boundary.
  */
-function ensureSessionService(stdinData, { nativeEnvironmentDependencies = {}, forReview = false } = {}) {
+function ensureSessionService(stdinData, { nativeEnvironmentDependencies = {}, forReview = false, checkRouteOnly = false, forSend = false } = {}) {
   const sessionKey = sessionKeyOf(stdinData);
   const existing = sessionServices.get(sessionKey);
   // Controls and catalog reads carry only routing data. Preserve the launch
@@ -235,6 +235,12 @@ function ensureSessionService(stdinData, { nativeEnvironmentDependencies = {}, f
   const routingFingerprint = computeCodexRuntimeFingerprint({ ...launchInputs, developerInstructions: null,
     projectDocFallbackFilenames: null });
   const routeChanged = existing && existing.routingFingerprint !== routingFingerprint;
+  if (checkRouteOnly) {
+    if (!existing || routeChanged || (supplierId ?? null) !== (existing.launchData.supplierId ?? null)) {
+      throw new ClassifiedError('CODEX_ROUTE_BUSY', 'Wait for the current Codex operation before changing the supplier.');
+    }
+    return;
+  }
   // A conversation override must not pick up review_model from the active global
   // profile. Native CLI login and managed profiles using their own native config
   // continue to honor that config. The override is never written back to disk.
@@ -258,8 +264,20 @@ function ensureSessionService(stdinData, { nativeEnvironmentDependencies = {}, f
       && !existing.service.canChangeRoute()) {
     throw new ClassifiedError('CODEX_ROUTE_BUSY', 'Wait for the current Codex operation before changing the supplier.');
   }
+  const modelSelectionRequired = Boolean(supplierId != null || launchInputs.apiKey || launchInputs.baseUrl
+    || (routeChanged && (existing.launchData.supplierId != null || existing.launchOptions.apiKey
+      || existing.launchOptions.baseUrl || stdinData.providerRevision !== existing.launchData.providerRevision))
+    || existing?.requireSelectedModel);
+  const selectedModel = forSend && modelSelectionRequired
+    ? [stdinData.model, stdinData.collaborationMode?.settings?.model,
+      routeChanged ? null : existing?.service.desiredSettings?.model, runtime.config?.model]
+      .find(model => typeof model === 'string' && model.trim())
+    : undefined;
+  if (forSend && modelSelectionRequired && !selectedModel) {
+    throw new ClassifiedError('CODEX_SEND_MODEL_REQUIRED', 'Select a model before sending to this Codex supplier.');
+  }
   if (existing && fingerprint === existing.fingerprint && !routeChanged) {
-    return { sessionKey, service: existing.service, resolveModel };
+    return { sessionKey, service: existing.service, resolveModel, selectedModel };
   }
   if (existing && (stdinData?.codexCliPath || Array.isArray(stdinData?.codexCommandPrefix))) {
     cliPlan = resolveCliPlan(stdinData);
@@ -313,7 +331,7 @@ function ensureSessionService(stdinData, { nativeEnvironmentDependencies = {}, f
     // Propagate launch-config changes; the service rebuilds when idle.
     existing.fingerprint = fingerprint;
     existing.routingFingerprint = routingFingerprint;
-    if (routeChanged) existing.requireSelectedModel = true;
+    if (routeChanged) existing.requireSelectedModel = modelSelectionRequired;
     existing.cliTarget = cliTarget;
     if (existing.launchOptions.codexHome !== launchInputs.codexHome) {
       existing.service.privacyIndex = createPrivacyIndex(launchInputs.codexHome);
@@ -330,7 +348,7 @@ function ensureSessionService(stdinData, { nativeEnvironmentDependencies = {}, f
     existing.service.clientFactory = createClient;
     existing.service.startupAttempts = cliPlan.candidates.length;
     existing.service.notifyLaunchConfigChange(launchOptions, fingerprint, { routeChanged });
-    return { sessionKey, service: existing.service, resolveModel };
+    return { sessionKey, service: existing.service, resolveModel, selectedModel };
   }
 
   const service = new CodexAppServerService({
@@ -370,8 +388,9 @@ function ensureSessionService(stdinData, { nativeEnvironmentDependencies = {}, f
 
   sessionServices.set(sessionKey, { service, launchOptions, launchData, commandPrefix, cliPlan, cliTarget,
     currentCliCommand: createClient.currentCommand, nativeRuntime: runtime,
-    fingerprint, routingFingerprint, createdAt: Date.now(), permissionMode: '', baseAccessSettings: {} });
-  return { sessionKey, service, resolveModel };
+    fingerprint, routingFingerprint, createdAt: Date.now(), permissionMode: '', baseAccessSettings: {},
+    catalogReads: new Set(), pendingControls: 0 });
+  return { sessionKey, service, resolveModel, selectedModel };
 }
 
 /**
@@ -589,7 +608,9 @@ function waitForOperationThreadId(service, operation, signal) {
 
 /** Long operation: runs inside the daemon commandQueue until terminal. */
 export async function codexSendPersistent(stdinData, { titleDependencies = {}, nativeEnvironmentDependencies = {} } = {}) {
-  const { service, sessionKey, resolveModel } = ensureSessionService(stdinData, { nativeEnvironmentDependencies });
+  const { service, sessionKey, resolveModel, selectedModel } = ensureSessionService(stdinData, {
+    nativeEnvironmentDependencies, forSend: true,
+  });
   const entry = sessionServices.get(sessionKey);
   const firstNewThread = !stdinData?.threadId && !service.rootThreadId && !service.desiredThreadId;
   const clientMessageId = stdinData?.clientMessageId
@@ -597,7 +618,10 @@ export async function codexSendPersistent(stdinData, { titleDependencies = {}, n
     || `cm-${Date.now()}`;
   const explicitPermissionMode = normalizePermissionMode(stdinData?.permissionMode);
   const effectivePermissionMode = explicitPermissionMode || entry?.permissionMode || '';
-  const unforcedTurnSettings = buildTurnSettings(stdinData, { enforceManualReview: false, resolveModel });
+  const unforcedTurnSettings = buildTurnSettings(
+    selectedModel ? { ...stdinData, model: selectedModel.trim() } : stdinData,
+    { enforceManualReview: false, resolveModel },
+  );
   const turnSettings = requiresManualFileReview(effectivePermissionMode)
     ? enforceFileReviewSettings({ ...(unforcedTurnSettings || {}) })
     : unforcedTurnSettings;
@@ -672,11 +696,21 @@ export async function codexExecutePlanPersistent(stdinData) {
   if (!reviewed) throw stalePlan();
   const generation = service.runtimeGeneration;
   const settingsRevision = service.settingsRevision;
+  const stop = entry.lastStop;
   // Verify the native latest turn as another client can replace the reviewed
   // plan while this browser still displays its earlier version.
-  const page = await service.readOnly('thread/turns/list', {
-    threadId, limit: 1, sortDirection: 'desc', itemsView: 'full',
-  });
+  let page;
+  entry.pendingControls++;
+  try {
+    page = await service.readOnly('thread/turns/list', {
+      threadId, limit: 1, sortDirection: 'desc', itemsView: 'full',
+    });
+  } finally {
+    entry.pendingControls--;
+  }
+  if (entry.lastStop !== stop || sessionServices.get(sessionKey) !== entry || retiredSessionServices.has(service)) {
+    return { outcome: 'cancelled' };
+  }
   if (!Array.isArray(page?.data)) throw new Error('Native plan verification returned no turn page');
   const latest = page.data[0];
   const nativePlan = latest?.items?.find(item => item.type === 'plan' && item.id === planItemId);
@@ -765,18 +799,32 @@ export async function codexReviewPersistent(stdinData) {
   const key = sessionKeyOf(stdinData);
   const entry = sessionServices.get(key);
   const target = stdinData?.threadId || entry?.service.rootThreadId;
-  const resume = entry?.service.threadResumes.get(target);
-  if (resume && !entry.service.busy && !entry.service.queue.length) {
-    if (Object.hasOwn(stdinData, 'supplierId') && (stdinData.supplierId ?? null) !== (entry.launchData.supplierId ?? null)) {
-      throw new ClassifiedError('CODEX_ROUTE_BUSY', 'Wait for the current Codex operation before changing the supplier.');
-    }
+  let resume = entry?.service.threadResumes.get(target);
+  if (entry && !entry.service.busy && !entry.service.queue.length
+      && (resume || entry.service.startupInFlight || entry.catalogReads.size)) {
+    // Only the current route can wait. A different supplier must retry
+    // explicitly rather than replacing the owner when initialization ends.
+    ensureSessionService(stdinData, { checkRouteOnly: true });
     const { fingerprint, service, launchData } = entry;
     const revision = service.settingsRevision;
+    const generation = service.runtimeGeneration;
     const stop = entry.lastStop;
-    await resume.promise;
+    entry.pendingControls++;
+    try {
+      // A catalog can start the child before the cold resume is registered.
+      // Let its request finish before a review-model override rebuilds it.
+      if (entry.catalogReads.size) await Promise.allSettled(entry.catalogReads);
+      else if (service.startupInFlight) await service.ensureRuntime();
+      resume ??= service.threadResumes.get(target);
+      if (resume) await resume.promise;
+    } finally {
+      entry.pendingControls--;
+    }
+    if (entry.lastStop !== stop || retiredSessionServices.has(service)) return { outcome: 'cancelled' };
     if (sessionServices.get(key) !== entry || entry.fingerprint !== fingerprint || entry.launchData !== launchData
-        || service.settingsRevision !== revision || service.client !== resume.client || service.rootThreadId !== target
-        || entry.lastStop !== stop || service.busy || service.queue.length) {
+        || service.settingsRevision !== revision || service.state !== 'ready'
+        || (resume ? service.client !== resume.client : service.runtimeGeneration !== generation)
+        || (service.rootThreadId && service.rootThreadId !== target) || service.busy || service.queue.length) {
       throw new ClassifiedError('CODEX_ROUTE_BUSY', 'The Codex conversation changed while resuming.');
     }
   }
@@ -809,7 +857,7 @@ export async function codexPreconnectPersistent(stdinData, { nativeEnvironmentDe
 }
 
 /** Execute a native read-only catalog/history request on the active session. */
-async function codexReadOnlyPersistent(method, stdinData = {}, { service } = ensureSessionService(stdinData)) {
+async function codexReadOnlyPersistent(method, stdinData = {}, { service, sessionKey } = ensureSessionService(stdinData)) {
   const params = { ...(stdinData.params ?? {}) };
   if (stdinData.cwd && method === 'thread/list' && params.cwd === undefined) params.cwd = stdinData.cwd;
   if (stdinData.cwd && method === 'skills/list' && params.cwds === undefined) params.cwds = [stdinData.cwd];
@@ -823,7 +871,15 @@ async function codexReadOnlyPersistent(method, stdinData = {}, { service } = ens
     params.sortDirection = stdinData.sortDirection;
   }
   if (typeof stdinData.excludeTurns === 'boolean' && params.excludeTurns === undefined) params.excludeTurns = stdinData.excludeTurns;
-  return await service.readOnly(method, params);
+  if (method.startsWith('thread/')) return await service.readOnly(method, params);
+  const { catalogReads } = sessionServices.get(sessionKey);
+  const read = service.readOnly(method, params);
+  catalogReads.add(read);
+  try {
+    return await read;
+  } finally {
+    catalogReads.delete(read);
+  }
 }
 
 export async function codexListThreadsPersistent(stdinData, { loadFavorites = favoritesService.loadFavorites } = {}) {
@@ -1126,6 +1182,7 @@ export async function codexAbortTurnPersistent(stdinData) {
   const activeId = service.activeOperationId;
   if (!activeId) {
     const queued = service.queue[0];
+    if (!queued && entry.pendingControls) return { stopped: true, reason: 'cancelled-before-enqueue' };
     return queued ? service.stopOperation(queued.clientOperationId)
       : { stopped: false, reason: 'no-active-operation' };
   }
@@ -1252,9 +1309,9 @@ export async function codexResetRuntimePersistent(stdinData) {
   // A disposing reset retires the service like a release does; a plain reset
   // keeps it, and its next count legitimately cold-starts the same host.
   if (stdinData?.dispose) retiredSessionServices.add(entry.service);
-  await entry.service.resetRuntime({ reason: stdinData?.reason ?? 'requested' });
+  await entry.service.resetRuntime({ reason: stdinData?.reason ?? 'requested', dispose: Boolean(stdinData?.dispose) });
   await entry.titleTask;
-  if (stdinData?.dispose) {
+  if (stdinData?.dispose && sessionServices.get(sessionKey) === entry) {
     sessionServices.delete(sessionKey);
   }
   return { reset: true };
@@ -1292,7 +1349,7 @@ export async function codexShutdownPersistentRuntimes() {
     nativeHistoryCounters.delete(entry.service);
     retiredSessionServices.add(entry.service);
     teardowns.push(
-      Promise.all([entry.service.resetRuntime({ reason: 'shutdown' }).catch(() => {}), entry.titleTask])
+      Promise.all([entry.service.resetRuntime({ reason: 'shutdown', dispose: true }).catch(() => {}), entry.titleTask])
     );
     sessionServices.delete(sessionKey);
   }

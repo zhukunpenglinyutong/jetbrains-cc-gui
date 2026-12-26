@@ -4,6 +4,7 @@ import { bindSideQuestionSession } from '../utils/sideQuestionStore';
 import { getTranscriptIdentity, subscribeTranscript } from '../utils/sessionTransitionState';
 import { useSession } from '../contexts/SessionContext';
 import { useUIState } from '../contexts/UIStateContext';
+import { useTranslation } from 'react-i18next';
 import { sendBridgeEvent } from '../utils/bridge';
 import { parseClaudeModelMappingEnv, setSessionClaudeModelMapping, setSessionClaudeModelMappingPending } from '../utils/claudeModelMapping';
 import { setSessionClaudeModelCatalog, type SessionClaudeModelCatalog } from '../utils/sessionClaudeModelCatalog';
@@ -27,6 +28,7 @@ interface SupplierSnapshot {
   modelCatalog?: SessionClaudeModelCatalog;
   thinkingEnabled?: boolean;
   error?: string;
+  errorCode?: string;
 }
 
 declare global {
@@ -63,7 +65,8 @@ export interface SessionSupplierState {
 export function useSessionSuppliers(provider: string, busy: boolean): SessionSupplierState {
   const transcript = useSyncExternalStore(subscribeTranscript, getTranscriptIdentity);
   const { currentSessionId, currentSessionIdRef } = useSession();
-  const { currentView } = useUIState();
+  const { currentView, addToast } = useUIState();
+  const { t } = useTranslation();
   const [snapshot, setSnapshot] = useState<SupplierSnapshot | null>(null);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState(false);
@@ -161,6 +164,9 @@ export function useSessionSuppliers(provider: string, busy: boolean): SessionSup
       if (!reply || transcript !== getTranscriptIdentity() || reply.provider !== provider || reply.requestId !== requestRef.current) return;
       setError(Boolean(reply.error));
       if (reply.error) {
+        if (reply.errorCode === 'CODEX_PROVIDER_SWITCH_UNSUPPORTED') {
+          addToast(t('toast.codexSupplierSwitchUnsupported'), 'warning');
+        }
         finishRequest(false);
         return;
       }
@@ -266,7 +272,7 @@ export function useSessionSuppliers(provider: string, busy: boolean): SessionSup
       setSessionClaudeModelMapping(null);
       setSessionClaudeModelCatalog(null);
     };
-  }, [provider, currentSessionId, currentView, transcript, request, supported, finishRequest]);
+  }, [provider, currentSessionId, currentView, transcript, request, supported, finishRequest, addToast, t]);
 
   // A same-provider history switch can render before the effect requests the next binding.
   const current = snapshot?.provider === provider && (snapshot.sessionId ?? null) === currentSessionId ? snapshot : null;

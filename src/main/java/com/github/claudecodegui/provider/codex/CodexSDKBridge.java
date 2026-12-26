@@ -1534,6 +1534,20 @@ public class CodexSDKBridge extends BaseSDKBridge {
     }
 
     /** Whether any chat window in this IDE currently holds a native writer for the thread. */
+    /** Reports whether a saved thread uses a native provider ID that cannot be redefined. */
+    public boolean hasReservedRecordedProvider(String threadId) {
+        if (threadId == null || threadId.isBlank()) {
+            return false;
+        }
+        try {
+            String provider = historyReader.recordedModelProvider(threadId);
+            return "openai".equals(provider) || "ollama".equals(provider) || "lmstudio".equals(provider);
+        } catch (java.io.IOException ignored) {
+            // The native resume remains authoritative when local metadata is unavailable.
+            return false;
+        }
+    }
+
     public boolean hasCodexThreadOwner(String threadId) {
         return threadId != null && CodexThreadOwnerRegistry.ownerOf(this.ownerScope, threadId) != null;
     }
