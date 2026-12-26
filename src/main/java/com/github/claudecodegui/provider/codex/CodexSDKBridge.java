@@ -1271,11 +1271,17 @@ public class CodexSDKBridge extends BaseSDKBridge {
 
     public CompletableFuture<JsonObject> compactCodex(String channelId, String cwd, String threadId,
                                                          MessageCallback callback, ControlRoute route) {
+        return compactCodex(channelId, cwd, threadId, callback, route, () -> true);
+    }
+
+    public CompletableFuture<JsonObject> compactCodex(String channelId, String cwd, String threadId,
+                                                         MessageCallback callback, ControlRoute route,
+            java.util.function.BooleanSupplier valid) {
         if (threadId == null || threadId.trim().isEmpty()) {
             return CompletableFuture.completedFuture(
                     interactionError("Start a Codex conversation before using /compact"));
         }
-        return this.runCodexLongOperation("codex.compact", channelId, cwd, threadId, callback, route);
+        return this.runCodexLongOperation("codex.compact", channelId, cwd, threadId, callback, route, valid);
     }
 
     /**
@@ -1318,6 +1324,17 @@ public class CodexSDKBridge extends BaseSDKBridge {
             String planText,
             String permissionMode
     ) {
+        return executeCodexPlan(channelId, cwd, threadId, planItemId, planText, permissionMode, () -> true);
+    }
+
+    public CompletableFuture<JsonObject> executeCodexPlan(
+            String channelId,
+            String cwd,
+            String threadId,
+            String planItemId,
+            String planText,
+            String permissionMode,
+            java.util.function.BooleanSupplier valid) {
         if (!this.isCodexRuntimeAccessAllowed()) {
             return CompletableFuture.completedFuture(interactionError("Codex runtime access is inactive"));
         }
@@ -1344,6 +1361,9 @@ public class CodexSDKBridge extends BaseSDKBridge {
             this.captureRuntimeConfiguration(params);
         } catch (Exception error) {
             return CompletableFuture.completedFuture(interactionError(error.getMessage()));
+        }
+        if (!valid.getAsBoolean()) {
+            return CompletableFuture.completedFuture(interactionError("The Codex plan was stopped or its session changed."));
         }
         return this.dispatchCodexLongOperation(daemon, "codex.executePlan", params,
                 this.callbackSubscriptions.get(safeChannelId));
@@ -1376,11 +1396,17 @@ public class CodexSDKBridge extends BaseSDKBridge {
 
     public CompletableFuture<JsonObject> reviewCodex(String channelId, String cwd, String threadId,
                                                          MessageCallback callback, ControlRoute route) {
+        return reviewCodex(channelId, cwd, threadId, callback, route, () -> true);
+    }
+
+    public CompletableFuture<JsonObject> reviewCodex(String channelId, String cwd, String threadId,
+                                                         MessageCallback callback, ControlRoute route,
+            java.util.function.BooleanSupplier valid) {
         if (threadId == null || threadId.trim().isEmpty()) {
             return CompletableFuture.completedFuture(
                     interactionError("Start a Codex conversation before using /review"));
         }
-        return this.runCodexLongOperation("codex.review", channelId, cwd, threadId, callback, route);
+        return this.runCodexLongOperation("codex.review", channelId, cwd, threadId, callback, route, valid);
     }
 
     /**
@@ -1671,7 +1697,8 @@ public class CodexSDKBridge extends BaseSDKBridge {
             String cwd,
             String threadId,
             MessageCallback callback,
-            ControlRoute route
+            ControlRoute route,
+            java.util.function.BooleanSupplier valid
     ) {
         String supplierId = route == null ? sessionSupplierResolver.get() : route.supplierId();
         if (!this.isSupplierRuntimeAccessAllowed(supplierId)) {
@@ -1709,6 +1736,10 @@ public class CodexSDKBridge extends BaseSDKBridge {
         } catch (Exception error) {
             CodexThreadOwnerRegistry.release(this.ownerScope, threadId, this.bridgeOwnerId);
             return CompletableFuture.completedFuture(interactionError(error.getMessage()));
+        }
+        if (!valid.getAsBoolean()) {
+            CodexThreadOwnerRegistry.release(this.ownerScope, threadId, this.bridgeOwnerId);
+            return CompletableFuture.completedFuture(interactionError("The Codex operation was stopped or its session changed."));
         }
         if (callback != null) {
             // Restoring history does not start a send, so it has no send-created subscription.

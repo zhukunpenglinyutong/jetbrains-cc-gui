@@ -29,7 +29,8 @@ public class CodexInteractionHandlerTest {
         CodexSDKBridge bridge = new CodexSDKBridge() {
             @Override
             public CompletableFuture<JsonObject> executeCodexPlan(String channelId, String cwd, String threadId,
-                    String planItemId, String planText, String mode) {
+                    String planItemId, String planText, String mode,
+                    java.util.function.BooleanSupplier valid) {
                 starts.incrementAndGet();
                 return terminal;
             }
@@ -214,8 +215,8 @@ public class CodexInteractionHandlerTest {
                     String threadId,
                     String planItemId,
                     String planText,
-                    String permissionMode
-            ) {
+                    String permissionMode,
+                    java.util.function.BooleanSupplier valid) {
                 planModes.add(permissionMode == null ? "" : permissionMode);
                 JsonObject result = new JsonObject();
                 result.addProperty("success", true);
@@ -282,7 +283,8 @@ public class CodexInteractionHandlerTest {
         /** Completes a fixture operation without starting a daemon. */
         @Override
         public CompletableFuture<JsonObject> compactCodex(String channelId, String cwd, String threadId,
-                                                          MessageCallback callback, ControlRoute route) {
+                                                          MessageCallback callback, ControlRoute route,
+                    java.util.function.BooleanSupplier valid) {
             this.route = route;
             this.operations.incrementAndGet();
             this.callback = callback;
@@ -296,8 +298,9 @@ public class CodexInteractionHandlerTest {
         /** Uses the same terminal for either long control. */
         @Override
         public CompletableFuture<JsonObject> reviewCodex(String channelId, String cwd, String threadId,
-                                                         MessageCallback callback, ControlRoute route) {
-            return this.compactCodex(channelId, cwd, threadId, callback, route);
+                                                         MessageCallback callback, ControlRoute route,
+                    java.util.function.BooleanSupplier valid) {
+            return this.compactCodex(channelId, cwd, threadId, callback, route, valid);
         }
 
         private void finish() {
