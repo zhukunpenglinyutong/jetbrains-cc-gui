@@ -201,14 +201,18 @@ function buildMcpQuestionRequest(
 }
 
 export function registerPermissionCallbacks(options: PermissionCallbacks, getTranslation?: () => UseWindowCallbacksOptions['t']): void {
-  const shownOneShotWarnings = new Set<string>();
-  /** @returns false when this warning was already shown. */
-  const rememberOneShotWarning = (key: string) => {
-    if (shownOneShotWarnings.has(key)) return false;
-    shownOneShotWarnings.add(key);
-    if (shownOneShotWarnings.size > 64) {
-      const oldest = shownOneShotWarnings.values().next().value;
-      if (oldest !== undefined) shownOneShotWarnings.delete(oldest);
+  const shownCliNotices = new Set<string>();
+  /** @returns false when this notice was already shown, in this chat tab or another one. */
+  const rememberCliNotice = (version?: string, minimumVersion?: string) => {
+    const key = `codex-cli-outdated-notice:${version}:${minimumVersion}`;
+    if (shownCliNotices.has(key)) return false;
+    shownCliNotices.add(key);
+    try {
+      // Each chat tab is its own webview, so only storage is shared between them.
+      if (localStorage.getItem(key)) return false;
+      localStorage.setItem(key, 'true');
+    } catch {
+      // Without storage, the notice is still limited to once per chat tab.
     }
     return true;
   };
@@ -281,10 +285,8 @@ export function registerPermissionCallbacks(options: PermissionCallbacks, getTra
           // keeps working, so only errors (no method) and the CLI version notice interrupt the user.
           if (method === 'cliVersionOutdated') {
             const { message, version, minimumVersion } = event.payload;
-            // Stays true until the CLI changes, so a new runtime on this channel does not repeat it.
-            if (!rememberOneShotWarning(JSON.stringify([event.channelId, version]))) {
-              return;
-            }
+            // Stays true until the CLI changes, so new runtimes and chat tabs do not repeat it.
+            if (!rememberCliNotice(version, minimumVersion)) return;
             const t = getTranslation?.() ?? options.t;
             options.addToast(t?.('chat.codexCliOutdated', { defaultValue: message, version, minimumVersion }) ?? message, 'warning');
             return;
