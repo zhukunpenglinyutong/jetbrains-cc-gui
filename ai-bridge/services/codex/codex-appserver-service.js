@@ -1378,8 +1378,12 @@ export class CodexAppServerService extends EventEmitter {
   }
 
   async #rebuildRuntime() {
-    await this.resetRuntime({ reason: 'launch-config-change' });
+    const rebuild = {};
+    await this.resetRuntime({ reason: 'launch-config-change', rebuild });
+    if (this.pendingRuntimeRestart !== rebuild) return;
     await this.ensureRuntime();
+    if (this.pendingRuntimeRestart !== rebuild) return;
+    this.pendingRuntimeRestart = null;
     // Cold resume applies new developer instructions and clears temporary
     // acceptForSession/session grants (upper layer listens for threadResumed).
     const resumeTarget = this.desiredThreadId ?? this.rootThreadId;
@@ -2717,7 +2721,10 @@ export class CodexAppServerService extends EventEmitter {
   /**
    * Tear the runtime down: drain operations, close the child, confirm exit.
    */
-  async resetRuntime({ reason = 'reset', failure = null } = {}) {
+  async resetRuntime({ reason = 'reset', failure = null, rebuild = null } = {}) {
+    // A release can join a route change while the previous child is exiting.
+    // Share the shutdown, but cancel the scheduled restart in that case.
+    this.pendingRuntimeRestart = rebuild;
     if (this.runtimeResetPromise) return this.runtimeResetPromise;
     // Bypassing controls can share one retiring writer; only its owner may detach it.
     const resetting = this.#retireRuntime({ reason, failure });
