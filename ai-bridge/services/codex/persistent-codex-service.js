@@ -2,6 +2,7 @@ import favoritesService from '../favorites-service.cjs';
 import { applyCodexFavorites, readFavoriteCodexThreads } from './codex-history-metadata.js';
 import { filterAvailableCodexThreads } from './codex-history-availability.js';
 import { buildSessionCodexConfig, resolveSessionCodexModel } from '../../config/session-supplier.js';
+import { loadCodemossConfig } from '../../config/api-config.js';
 /**
  * Persistent Codex runtime service (daemon mode).
  *
@@ -167,13 +168,25 @@ function resolveCliPlan(stdinData) {
  * Get (or create) the persistent service for this chat host. A launch-config
  * fingerprint change rebuilds the service at the service's idle boundary.
  */
-function ensureSessionService(stdinData, { nativeEnvironmentDependencies = {} } = {}) {
+function ensureSessionService(stdinData, { nativeEnvironmentDependencies = {}, forReview = false } = {}) {
   const sessionKey = sessionKeyOf(stdinData);
   const existing = sessionServices.get(sessionKey);
   // Controls and catalog reads carry only routing data. Preserve the launch
   // configuration captured by send until an explicit field replaces it.
-  stdinData = { ...(existing?.launchData ?? {}), ...stdinData };
-  const supplier = buildSessionCodexConfig(stdinData.supplierId, { baseEnv: pristineBaseEnv ?? process.env });
+  const previousLaunch = { ...existing?.launchData };
+  // A host request with an explicit route must not inherit the previous adapter's
+  // address, credentials, or supplier. Read-only calls can omit the route.
+  if (Object.hasOwn(stdinData, 'supplierId') || Object.hasOwn(stdinData, 'authMode')) {
+    for (const key of ['supplierId', 'authMode', 'apiKey', 'baseUrl', 'providerLabel', 'httpHeaders', 'providerRevision']) {
+      delete previousLaunch[key];
+    }
+  }
+  stdinData = { ...previousLaunch, ...stdinData };
+  const requestedLaunch = stdinData;
+  const supplierId = stdinData.supplierId;
+  const supplierConfig = supplierId != null ? loadCodemossConfig() : null;
+  const supplier = buildSessionCodexConfig(supplierId, { config: supplierConfig, baseEnv: pristineBaseEnv ?? process.env });
+  const resolveModel = model => supplierId ? resolveSessionCodexModel(supplierId, model, { config: supplierConfig }) : model;
   if (supplier) {
     stdinData = { ...stdinData, apiKey: null, baseUrl: null, providerLabel: null, httpHeaders: null, ...supplier };
   }
@@ -185,7 +198,7 @@ function ensureSessionService(stdinData, { nativeEnvironmentDependencies = {} } 
     baseUrl: stdinData?.baseUrl || null,
     providerLabel: stdinData?.providerLabel || null,
     headers: stdinData?.httpHeaders || null,
-    codexHome: stdinData?.codexHome || null,
+    codexHome: stdinData?.codexHome || pristineBaseEnv?.CODEX_HOME || process.env.CODEX_HOME || null,
     developerInstructions: stdinData?.developerInstructions ?? null,
     providerRevision: stdinData?.providerRevision ?? null,
     cliSource: stdinData?.codexCliPath || (Array.isArray(stdinData?.codexCommandPrefix)
@@ -212,21 +225,46 @@ function ensureSessionService(stdinData, { nativeEnvironmentDependencies = {} } 
   // the host keeps the plan captured when it was created.
   let cliPlan = existing?.cliPlan ?? resolveCliPlan(stdinData);
   let cliTarget = resolveCliTarget(cliPlan, existing);
-  let fingerprint = computeCodexRuntimeFingerprint({ ...launchInputs, cliTarget });
-  if (existing && fingerprint === existing.fingerprint) {
-    return { sessionKey, service: existing.service };
+  const routingFingerprint = computeCodexRuntimeFingerprint({ ...launchInputs, developerInstructions: null,
+    projectDocFallbackFilenames: null });
+  const routeChanged = existing && existing.routingFingerprint !== routingFingerprint;
+  // A conversation override must not pick up review_model from the active global
+  // profile. Native CLI login and managed profiles using their own native config
+  // continue to honor that config. The override is never written back to disk.
+  const isolatedRoute = Boolean(supplier?.extraConfig || launchInputs.apiKey || launchInputs.baseUrl);
+  let reviewModel = routeChanged ? null : existing?.launchOptions.reviewOverride;
+  if (isolatedRoute && forReview) {
+    reviewModel = resolveModel((typeof runtime.config?.review_model === 'string' && runtime.config.review_model.trim())
+      || (typeof stdinData.model === 'string' && stdinData.model.trim())
+      || (!routeChanged && existing?.service.desiredSettings?.model)
+      || (typeof runtime.config?.model === 'string' && runtime.config.model.trim()));
+    if (!reviewModel) {
+      throw new ClassifiedError('CODEX_REVIEW_MODEL_REQUIRED', 'Select a model before starting a Codex review.');
+    }
+  }
+  if (reviewModel && reviewModel !== runtime.config?.review_model) {
+    launchOptions.nativeConfig = { ...runtime.config, review_model: reviewModel };
+  }
+  const reviewOverride = launchOptions.reviewOverride = launchOptions.nativeConfig !== runtime.config ? reviewModel : null;
+  let fingerprint = computeCodexRuntimeFingerprint({ ...launchInputs, cliTarget, reviewOverride });
+  if (existing && (routeChanged || existing.launchOptions.reviewOverride !== reviewOverride)
+      && (existing.service.busy || existing.service.queue.length || existing.service.bootstrapInFlight)) {
+    throw new ClassifiedError('CODEX_ROUTE_BUSY', 'Wait for the current Codex operation before changing the supplier.');
+  }
+  if (existing && fingerprint === existing.fingerprint && !routeChanged) {
+    return { sessionKey, service: existing.service, resolveModel };
   }
   if (existing && (stdinData?.codexCliPath || Array.isArray(stdinData?.codexCommandPrefix))) {
     cliPlan = resolveCliPlan(stdinData);
     cliTarget = resolveCliTarget(cliPlan, null);
-    fingerprint = computeCodexRuntimeFingerprint({ ...launchInputs, cliTarget });
+    fingerprint = computeCodexRuntimeFingerprint({ ...launchInputs, cliTarget, reviewOverride });
   }
   const commandPrefix = cliPlan.candidates[0].command;
   const launchData = Object.fromEntries([
     'supplierId', 'authMode', 'apiKey', 'baseUrl', 'providerLabel', 'httpHeaders', 'codexHome',
     'developerInstructions', 'providerRevision', 'projectDocFallbackFilenames', 'codexCliPath',
     'codexCommandPrefix', 'pluginVersion',
-  ].filter((key) => Object.hasOwn(stdinData, key)).map((key) => [key, stdinData[key]]));
+  ].filter((key) => Object.hasOwn(requestedLaunch, key)).map((key) => [key, requestedLaunch[key]]));
   let candidateIndex = 0;
   const createClient = async ({ nativeConfig = runtime.config, modelProvider = runtime.modelProvider } = {}) => {
     const candidate = cliPlan.candidates[candidateIndex] ?? cliPlan.candidates[0];
@@ -267,6 +305,7 @@ function ensureSessionService(stdinData, { nativeEnvironmentDependencies = {} } 
   if (existing) {
     // Propagate launch-config changes; the service rebuilds when idle.
     existing.fingerprint = fingerprint;
+    existing.routingFingerprint = routingFingerprint;
     existing.cliTarget = cliTarget;
     existing.launchOptions = launchOptions;
     existing.launchData = launchData;
@@ -279,8 +318,8 @@ function ensureSessionService(stdinData, { nativeEnvironmentDependencies = {} } 
     nativeHistoryCounters.delete(existing.service);
     existing.service.clientFactory = createClient;
     existing.service.startupAttempts = cliPlan.candidates.length;
-    existing.service.notifyLaunchConfigChange(launchOptions, fingerprint);
-    return { sessionKey, service: existing.service };
+    existing.service.notifyLaunchConfigChange(launchOptions, fingerprint, { routeChanged });
+    return { sessionKey, service: existing.service, resolveModel };
   }
 
   const service = new CodexAppServerService({
@@ -323,8 +362,8 @@ function ensureSessionService(stdinData, { nativeEnvironmentDependencies = {} } 
 
   sessionServices.set(sessionKey, { service, launchOptions, launchData, commandPrefix, cliPlan, cliTarget,
     currentCliCommand: createClient.currentCommand, nativeRuntime: runtime,
-    fingerprint, createdAt: Date.now(), permissionMode: '', baseAccessSettings: {} });
-  return { sessionKey, service };
+    fingerprint, routingFingerprint, createdAt: Date.now(), permissionMode: '', baseAccessSettings: {} });
+  return { sessionKey, service, resolveModel };
 }
 
 /**
@@ -395,10 +434,10 @@ function recordBaseAccessSettings(entry, source, selectedSandbox) {
  * danger-full-access + `never` on every platform. Divergence here is what made
  * a Full Auto session run sandboxed, so the mapping is pinned by tests.
  */
-export function buildTurnSettings(stdinData, { enforceManualReview = true } = {}) {
+export function buildTurnSettings(stdinData, { enforceManualReview = true,
+  resolveModel = model => stdinData?.supplierId ? resolveSessionCodexModel(stdinData.supplierId, model) : model } = {}) {
   const settings = {};
-  const model = stdinData?.supplierId
-    ? resolveSessionCodexModel(stdinData.supplierId, stdinData.model) : stdinData?.model;
+  const model = resolveModel(stdinData?.model);
   const permissionMode = normalizePermissionMode(stdinData?.permissionMode);
   if (permissionMode) {
     if (!stdinData?.approvalPolicy) {
@@ -462,11 +501,11 @@ export function buildTurnSettings(stdinData, { enforceManualReview = true } = {}
         developer_instructions: stdinData?.developerInstructions ?? null,
       } }
       : stdinData.collaborationMode;
-    if (stdinData.supplierId && typeof stdinData.collaborationMode === 'object'
+    if (typeof stdinData.collaborationMode === 'object'
         && typeof stdinData.collaborationMode?.settings?.model === 'string') {
       settings.collaborationMode = { ...stdinData.collaborationMode, settings: {
         ...stdinData.collaborationMode.settings,
-        model: resolveSessionCodexModel(stdinData.supplierId, stdinData.collaborationMode.settings.model),
+        model: model || resolveModel(stdinData.collaborationMode.settings.model),
       } };
     }
   }
@@ -542,7 +581,7 @@ function waitForOperationThreadId(service, operation, signal) {
 
 /** Long operation: runs inside the daemon commandQueue until terminal. */
 export async function codexSendPersistent(stdinData, { titleDependencies = {}, nativeEnvironmentDependencies = {} } = {}) {
-  const { service, sessionKey } = ensureSessionService(stdinData, { nativeEnvironmentDependencies });
+  const { service, sessionKey, resolveModel } = ensureSessionService(stdinData, { nativeEnvironmentDependencies });
   const entry = sessionServices.get(sessionKey);
   const firstNewThread = !stdinData?.threadId && !service.rootThreadId && !service.desiredThreadId;
   const clientMessageId = stdinData?.clientMessageId
@@ -550,7 +589,7 @@ export async function codexSendPersistent(stdinData, { titleDependencies = {}, n
     || `cm-${Date.now()}`;
   const explicitPermissionMode = normalizePermissionMode(stdinData?.permissionMode);
   const effectivePermissionMode = explicitPermissionMode || entry?.permissionMode || '';
-  const unforcedTurnSettings = buildTurnSettings(stdinData, { enforceManualReview: false });
+  const unforcedTurnSettings = buildTurnSettings(stdinData, { enforceManualReview: false, resolveModel });
   const turnSettings = requiresManualFileReview(effectivePermissionMode)
     ? enforceFileReviewSettings({ ...(unforcedTurnSettings || {}) })
     : unforcedTurnSettings;
@@ -606,7 +645,7 @@ export async function codexSendPersistent(stdinData, { titleDependencies = {}, n
 
 /** Execute one current native plan item as a fresh default-mode turn. */
 export async function codexExecutePlanPersistent(stdinData) {
-  const { service, sessionKey } = ensureSessionService(stdinData);
+  const { service, sessionKey, resolveModel } = ensureSessionService(stdinData);
   const entry = sessionServices.get(sessionKey);
   const threadId = stdinData?.threadId || service.rootThreadId;
   if (!threadId) {
@@ -645,7 +684,7 @@ export async function codexExecutePlanPersistent(stdinData) {
   const modeDefaults = effectivePermissionMode
     ? buildTurnSettings({ permissionMode: effectivePermissionMode }, { enforceManualReview: false })
     : {};
-  const explicitOverrides = buildTurnSettings({ ...stdinData, permissionMode: undefined }) || {};
+  const explicitOverrides = buildTurnSettings({ ...stdinData, permissionMode: undefined }, { resolveModel }) || {};
   const finalSettings = {
     ...modeDefaults,
     ...(service.desiredSettings || {}),
@@ -676,9 +715,18 @@ export async function codexExecutePlanPersistent(stdinData) {
   return await operation.promise;
 }
 
+function controlTurnSettings(data, service, resolveModel) {
+  const settings = buildTurnSettings(data, { resolveModel }) ?? {};
+  if (!settings.model && !service.desiredSettings?.model) {
+    const configured = service.launchOptions?.nativeConfig?.model;
+    if (typeof configured === 'string' && configured.trim()) settings.model = resolveModel(configured.trim());
+  }
+  return Object.keys(settings).length ? settings : undefined;
+}
+
 /** Long operation: native compaction via the session FIFO. */
 export async function codexCompactPersistent(stdinData) {
-  const { service } = ensureSessionService(stdinData);
+  const { service, resolveModel } = ensureSessionService(stdinData);
   const threadId = stdinData?.threadId || service.rootThreadId;
   if (!threadId) {
     throw new ClassifiedError('NO_THREAD', 'Start a Codex conversation before compacting it');
@@ -686,7 +734,7 @@ export async function codexCompactPersistent(stdinData) {
   const operation = service.enqueueOperation({
     kind: 'compact',
     threadId,
-    settings: buildTurnSettings(stdinData) ?? undefined,
+    settings: controlTurnSettings(stdinData, service, resolveModel),
   });
   captureOperationMarkers(operation);
   markerLine('[MESSAGE_START]');
@@ -695,7 +743,7 @@ export async function codexCompactPersistent(stdinData) {
 
 /** Long operation: native inline review via the session FIFO. */
 export async function codexReviewPersistent(stdinData) {
-  const { service } = ensureSessionService(stdinData);
+  const { service, resolveModel } = ensureSessionService(stdinData, { forReview: true });
   const threadId = stdinData?.threadId || service.rootThreadId;
   if (!threadId) {
     throw new ClassifiedError('NO_THREAD', 'Start a Codex conversation before reviewing it');
@@ -703,7 +751,7 @@ export async function codexReviewPersistent(stdinData) {
   const operation = service.enqueueOperation({
     kind: 'review',
     threadId,
-    settings: buildTurnSettings(stdinData) ?? undefined,
+    settings: controlTurnSettings(stdinData, service, resolveModel),
   });
   captureOperationMarkers(operation);
   markerLine('[MESSAGE_START]');
@@ -712,9 +760,11 @@ export async function codexReviewPersistent(stdinData) {
 
 /** Control operation: connect and bind/resume the thread without a turn. */
 export async function codexPreconnectPersistent(stdinData, { nativeEnvironmentDependencies = {} } = {}) {
-  const { service } = ensureSessionService(stdinData, { nativeEnvironmentDependencies });
+  const { service, resolveModel } = ensureSessionService(stdinData, { nativeEnvironmentDependencies });
   try {
-    return await service.preconnect({ threadId: stdinData?.threadId || null });
+    const result = await service.preconnect({ threadId: stdinData?.threadId || null });
+    if (stdinData?.model) service.updateSettings(controlTurnSettings(stdinData, service, resolveModel));
+    return result;
   } catch (error) {
     await service.resetRuntime({ reason: 'preconnect-failed' });
     throw error;
@@ -973,14 +1023,12 @@ export async function codexAbortTurnPersistent(stdinData) {
 
 /** Control operation: record desired settings (effectiveness via notification). */
 export async function codexUpdateSettingsPersistent(stdinData) {
-  const { service, sessionKey } = ensureSessionService(stdinData);
+  const { service, sessionKey, resolveModel } = ensureSessionService(stdinData);
   const entry = sessionServices.get(sessionKey);
   const overrides = stdinData?.settings && typeof stdinData.settings === 'object' ? structuredClone(stdinData.settings) : {};
-  if (stdinData?.supplierId) {
-    if (typeof overrides.model === 'string') overrides.model = resolveSessionCodexModel(stdinData.supplierId, overrides.model);
-    if (typeof overrides.collaborationMode?.settings?.model === 'string') {
-      overrides.collaborationMode.settings.model = resolveSessionCodexModel(stdinData.supplierId, overrides.collaborationMode.settings.model);
-    }
+  if (typeof overrides.model === 'string') overrides.model = resolveModel(overrides.model);
+  if (typeof overrides.collaborationMode?.settings?.model === 'string') {
+    overrides.collaborationMode.settings.model = overrides.model || resolveModel(overrides.collaborationMode.settings.model);
   }
   const explicitPermissionMode = normalizePermissionMode(overrides.permissionMode ?? stdinData?.permissionMode);
   const previousPermissionMode = entry?.permissionMode || '';
@@ -989,7 +1037,7 @@ export async function codexUpdateSettingsPersistent(stdinData) {
     entry.permissionMode = explicitPermissionMode;
   }
   const settings = {
-    ...(buildTurnSettings(stdinData, { enforceManualReview: false }) || {}),
+    ...(buildTurnSettings(stdinData, { enforceManualReview: false, resolveModel }) || {}),
     ...overrides,
   };
   // Legacy controls can restore the sandbox and approval preset in either order.

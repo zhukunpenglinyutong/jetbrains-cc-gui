@@ -1,0 +1,137 @@
+import assert from 'node:assert/strict';
+import { once } from 'node:events';
+import { mkdtemp, mkdir, readFile, realpath, rm, writeFile } from 'node:fs/promises';
+import { createServer } from 'node:http';
+import { tmpdir } from 'node:os';
+import { basename, dirname, join } from 'node:path';
+import { randomUUID } from 'node:crypto';
+import test from 'node:test';
+const cli = JSON.parse(process.env.CODEX_CLI_TEST_COMMAND || 'null');
+const gpt = 'gpt-6.2-sol';
+const flash = 'deepseek-flash';
+const reviewModel = 'deepseek-v4-pro';
+
+test('real CLI keeps manual compaction and review on the confirmed session route', {
+  skip: !cli && process.env.CODEX_CLI_REQUIRE_REAL !== '1' ? 'Requires the isolated native Codex CLI fixture' : false,
+  timeout: 90_000,
+}, async t => {
+  assert.ok(Array.isArray(cli) && cli.length, 'Set CODEX_CLI_TEST_COMMAND to the installed CLI');
+  const tmp = await realpath(tmpdir());
+  const root = await mkdtemp(join(tmp, 'ccgui-codex-route-'));
+  const home = join(root, '.codex');
+  const cwd = join(root, 'workspace');
+  const env = { ...process.env };
+  const calls = [];
+  const usage = 12;
+  let shutdown;
+  const server = createServer(async (request, response) => {
+    const chunks = [];
+    for await (const chunk of request) chunks.push(chunk);
+    if (request.method !== 'POST') {
+      response.writeHead(200, { 'content-type': 'application/json' });
+      return response.end('{"models":[]}');
+    }
+    const model = JSON.parse(Buffer.concat(chunks).toString('utf8')).model;
+    const path = request.url.split('?')[0];
+    calls.push({ path, model });
+    if ((path.startsWith('/a/') && model !== gpt) || (path.startsWith('/b/') && model !== flash && model !== reviewModel)) {
+      response.writeHead(400, { 'content-type': 'application/json' });
+      return response.end('{"error":{"message":"Fixture rejected the model on this route","type":"invalid_request_error"}}');
+    }
+    const message = { type: 'message', id: 'msg_' + randomUUID(), role: 'assistant', status: 'completed',
+      content: [{ type: 'output_text', text: 'Local fixture answer.', annotations: [] }] };
+    const id = 'resp_' + randomUUID();
+    response.writeHead(200, { 'content-type': 'text/event-stream' });
+    for (const event of [
+      { type: 'response.created', response: { id, status: 'in_progress' } },
+      { type: 'response.output_item.done', output_index: 0, item: message },
+      { type: 'response.completed', response: { id, status: 'completed', output: [message],
+        usage: { input_tokens: usage, output_tokens: 5, total_tokens: usage + 5 } } },
+    ]) response.write('event: ' + event.type + '\ndata: ' + JSON.stringify(event) + '\n\n');
+    response.end();
+  });
+  t.after(async () => {
+    await shutdown?.();
+    server.closeAllConnections();
+    if (server.listening) await new Promise(resolve => server.close(resolve));
+    for (const k of Object.keys(process.env)) if (!(k in env)) delete process.env[k];
+    Object.assign(process.env, env);
+    assert.equal(dirname(await realpath(root)), tmp);
+    assert.match(basename(root), /^ccgui-codex-route-/);
+    await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  });
+  for (const dir of [home, cwd, join(root, '.codemoss')]) await mkdir(dir, { recursive: true });
+  for (const k of ['HOME', 'USERPROFILE', 'APPDATA', 'LOCALAPPDATA', 'XDG_CONFIG_HOME']) process.env[k] = root;
+  process.env.CODEX_HOME = home;
+  process.env.NO_PROXY = 'localhost,127.0.0.1';
+  process.env.HTTP_PROXY = process.env.HTTPS_PROXY = 'http://127.0.0.1:1';
+  const baseEnv = { ...process.env, LOCAL_ROUTE_FIXTURE: 'fixture-global-key' };
+  for (const key of Object.keys(baseEnv)) if (/API_KEY|TOKEN|SECRET|AUTHORIZATION|NODE_OPTIONS/i.test(key)) delete baseEnv[key];
+  const {
+    codexCompactPersistent, codexReviewPersistent, codexSendPersistent,
+    codexShutdownPersistentRuntimes, setCodexPristineBaseEnv,
+  } = await import('./persistent-codex-service.js');
+  const { CodexAppServerClient } = await import('./codex-appserver-client.js');
+  shutdown = codexShutdownPersistentRuntimes;
+  setCodexPristineBaseEnv(baseEnv);
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const endpoint = 'http://127.0.0.1:' + server.address().port;
+  const config = (name, model) => 'model="' + model + '"\nmodel_provider="fixture"\n'
+    + '[model_providers.fixture]\nname="Local Fixture"\nbase_url="' + endpoint + '/' + name + '/v1"\n'
+    + 'wire_api="responses"\nenv_key="LOCAL_ROUTE_FIXTURE"\nrequires_openai_auth=false\n'
+    + 'request_max_retries=0\nstream_max_retries=0\n';
+  const nativePath = join(home, 'config.toml');
+  const nativeConfig = 'review_model="' + gpt + '"\n' + config('default', gpt);
+  await writeFile(nativePath, nativeConfig);
+  await writeFile(join(root, '.codemoss', 'config.json'), JSON.stringify({ codex: { current: 'a', providers: {
+    a: { configToml: config('a', gpt), authJson: '{"OPENAI_API_KEY":"synthetic-a"}' },
+    b: { configToml: 'model_context_window=258400\nmodel_auto_compact_token_limit=235000\nreview_model="'
+        + reviewModel + '"\n' + config('b', flash),
+      authJson: '{"OPENAI_API_KEY":"synthetic-b"}' },
+    c: { configToml: config('b', flash), authJson: '{"OPENAI_API_KEY":"synthetic-c"}' },
+  } } }));
+  const request = CodexAppServerClient.prototype.request;
+  const rootThreads = new Map();
+  t.mock.method(CodexAppServerClient.prototype, 'request', async function (method, params, ...options) {
+    if (method === 'thread/start' || method === 'thread/resume') {
+      const effective = await request.call(this, 'config/read', { includeLayers: true, cwd });
+      const userLayer = effective.layers?.find(layer => layer.name?.type === 'user');
+      assert.equal(await realpath(userLayer?.name?.file), await realpath(nativePath), 'Uses only the fixture home');
+      assert.ok(Object.values(effective.config.model_providers).some(provider => provider.base_url.startsWith(endpoint + '/')));
+    }
+    const result = await request.call(this, method, params, ...options);
+    if (method === 'thread/start') rootThreads.set(params.model, result.thread.id);
+    return result;
+  });
+  const route = { channelId: 'tab-a', sessionEpoch: '1', cwd, codexHome: home, codexCommandPrefix: cli, supplierId: 'a' };
+  const send = (data, model) => codexSendPersistent({ ...data, model, permissionMode: 'default',
+    reasoningEffort: 'high', message: 'Fixture message.', clientMessageId: randomUUID() },
+  { titleDependencies: { enabled: async () => false } });
+  const completed = async promise => {
+    const result = await promise;
+    assert.equal(result.outcome, 'completed', result.error);
+  };
+  await completed(send(route, gpt));
+  const small = { ...route, threadId: rootThreads.get(gpt), supplierId: 'b' };
+  await completed(codexCompactPersistent({ ...small, model: flash }));
+  await completed(codexCompactPersistent(small));
+  await completed(codexReviewPersistent({ ...small, model: flash }));
+  assert.deepEqual(calls.at(-1), { path: '/b/v1/responses', model: reviewModel });
+  const native = { ...small, supplierId: null, authMode: 'managed' };
+  await completed(codexCompactPersistent({ ...native, model: gpt }));
+  assert.deepEqual(calls.map(call => call.path), [
+    '/a/v1/responses', '/b/v1/responses', '/b/v1/responses', '/b/v1/responses', '/default/v1/responses',
+  ]);
+
+  // On a resumed and already loaded thread, neither review nor compaction
+  // may inherit the native global review model from another supplier.
+  const implicitReview = { ...native, supplierId: 'c', model: flash };
+  await completed(codexCompactPersistent(implicitReview));
+  await completed(codexReviewPersistent(implicitReview));
+  await completed(codexReviewPersistent(implicitReview));
+  assert.deepEqual(calls.slice(-3), Array(3).fill({ path: '/b/v1/responses', model: flash }));
+  await completed(codexReviewPersistent({ ...native, model: gpt }));
+  assert.deepEqual(calls.at(-1), { path: '/default/v1/responses', model: gpt });
+  assert.equal(await readFile(nativePath, 'utf8'), nativeConfig);
+});

@@ -396,9 +396,12 @@ public class CodexInteractionHandler extends BaseMessageHandler {
         }
         MessageCallback callback;
         Object controlTurnOwner;
+        CodexSDKBridge.ControlRoute route;
+        String epoch;
         if (session != null) {
             synchronized (session.getState().getMessageStateLock()) {
-                if (!java.util.Objects.equals(threadId, session.getSessionId())) {
+                if (!"codex".equals(session.getProvider()) || !java.util.Objects.equals(threadId, session.getSessionId())
+                        || !java.util.Objects.equals(channelId, session.getChannelId())) {
                     this.notifyOperationResult(errorResult("The requested Codex thread is no longer selected"),
                             type, threadId, requestId);
                     return;
@@ -412,18 +415,35 @@ public class CodexInteractionHandler extends BaseMessageHandler {
                 // background task is still preparing its daemon request.
                 callback = session.createCodexControlCallback();
                 controlTurnOwner = session.getState().getTurnOwner();
+                epoch = session.getState().getRuntimeSessionEpoch();
+                route = currentRoute(session);
             }
         } else {
             callback = null;
             controlTurnOwner = null;
+            epoch = null;
+            route = null;
         }
         // Same JCEF-thread rule as handleExecutePlan: keep the daemon round-trip
         // prologue off the message-dispatch thread.
         java.util.concurrent.CompletableFuture
-                .supplyAsync(() -> "codex_compact".equals(type)
-                        ? bridge.compactCodex(channelId, cwd, threadId, callback)
-                        : bridge.reviewCodex(channelId, cwd, threadId, callback),
-                        CodexSDKBridge.codexControlExecutor())
+                .supplyAsync(() -> {
+                    if (session != null) {
+                        synchronized (session.getState().getMessageStateLock()) {
+                            if (context.getSession() != session || !session.getState().isCurrentTurn(controlTurnOwner)
+                                    || !java.util.Objects.equals(threadId, session.getSessionId())
+                                    || !java.util.Objects.equals(channelId, session.getChannelId())
+                                    || !epoch.equals(session.getState().getRuntimeSessionEpoch())
+                                    || !"codex".equals(session.getProvider()) || !route.equals(currentRoute(session))) {
+                                return java.util.concurrent.CompletableFuture.completedFuture(
+                                        errorResult("The requested Codex thread or model selection changed"));
+                            }
+                        }
+                    }
+                    return "codex_compact".equals(type)
+                            ? bridge.compactCodex(channelId, cwd, threadId, callback, route)
+                            : bridge.reviewCodex(channelId, cwd, threadId, callback, route);
+                }, CodexSDKBridge.codexControlExecutor())
                 .thenCompose(operation -> operation)
                 .whenComplete((result, error) -> {
                     if (session != null && this.context.getSession() == session
@@ -445,6 +465,11 @@ public class CodexInteractionHandler extends BaseMessageHandler {
                     }
                     this.notifyOperationResult(response, type, threadId, requestId);
                 });
+    }
+
+    private static CodexSDKBridge.ControlRoute currentRoute(ClaudeSession session) {
+        return new CodexSDKBridge.ControlRoute(session.getState().getSupplierId("codex"),
+                session.getModel(), session.getReasoningEffort());
     }
 
     private void handleLifecycleOperation(String type, String content) {

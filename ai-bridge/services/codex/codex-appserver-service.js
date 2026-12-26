@@ -267,6 +267,7 @@ export class CodexAppServerService extends EventEmitter {
           const configuration = await this.client.request('config/read', {
             includeLayers: false, cwd: this.desiredSettings?.cwd ?? this.launchOptions?.cwd ?? undefined,
           });
+          this.activeConfig = configuration?.config;
           const fallbackNames = configuration?.config?.project_doc_fallback_filenames;
           this.launchOptions = { ...this.launchOptions, nativeConfig: buildProjectDocFallbackConfig({
             ...this.launchOptions?.nativeConfig,
@@ -710,8 +711,21 @@ export class CodexAppServerService extends EventEmitter {
 
   /** Reads the provider id the thread was recorded with, without loading it. */
   async #aliasRecordedProvider(client, params, entry, launchOptions, clientFactory) {
-    // Only a managed supplier has a provider table to alias; CLI login resumes as before.
-    if (!params.config?.model_providers?.[params.modelProvider]) return null;
+    let routeParams = params;
+    if (!params.config?.model_providers?.[params.modelProvider]) {
+      if (launchOptions.authMode !== 'managed') return null;
+      const id = this.activeConfig?.model_provider;
+      const provider = this.activeConfig?.model_providers?.[id];
+      // A native managed provider with an environment key can be re-aliased
+      // without reusing credentials or settings from the previous supplier.
+      if (!provider || !provider.env_key || provider.requires_openai_auth) return null;
+      // config/read includes null for optional fields. TOML provider tables
+      // only support concrete entries.
+      const nativeProvider = Object.fromEntries(Object.entries(provider).filter(([, value]) => value != null));
+      routeParams = { ...params, modelProvider: id, config: { ...params.config,
+        model_providers: { ...params.config?.model_providers, [id]: nativeProvider },
+      } };
+    }
     let recorded;
     try {
       const response = await client.request('thread/read',
@@ -720,7 +734,7 @@ export class CodexAppServerService extends EventEmitter {
     } catch {
       return null; // The resume rejection path still recovers when this read is unavailable.
     }
-    return this.#replaceProviderRuntime(recorded, client, params, entry, launchOptions, clientFactory);
+    return this.#replaceProviderRuntime(recorded, client, routeParams, entry, launchOptions, clientFactory);
   }
 
   /**
@@ -881,11 +895,17 @@ export class CodexAppServerService extends EventEmitter {
     // leak into a queued turn (additionalContext holds changing editor state).
     const operation = this.#createOperation({ kind, threadId, clientMessageId, markerPayload: structuredClone(markerPayload) });
     // Freeze the latest desired settings revision at enqueue time (D8).
+    operation.settingsRevision = this.settingsRevision;
     operation.frozenSettings = settings !== undefined
       ? structuredClone({ ...(this.desiredSettings || {}), ...settings })
       : this.#freezeDesiredSettings();
+    const modeSettings = operation.frozenSettings?.collaborationMode?.settings;
+    if (settings?.model && modeSettings) {
+      modeSettings.model = settings.model;
+      if (settings.effort) modeSettings.reasoning_effort = settings.effort;
+    }
     if (settings !== undefined && kind === 'send') {
-      this.desiredSettings = { ...(this.desiredSettings || {}), ...structuredClone(settings) };
+      this.desiredSettings = structuredClone(operation.frozenSettings);
     }
     const promise = new Promise((resolvePromise) => {
       operation.settlePromise = resolvePromise;
@@ -1234,6 +1254,12 @@ export class CodexAppServerService extends EventEmitter {
     if (outcome !== 'completed') this.#closeAsyncQuestions(operation.threadId, operation.nativeTurnId);
     operation.outcome = outcome;
     operation.dispatchPhase = 'terminal';
+    if (outcome === 'completed' && operation.frozenSettings?.model && operation.kind === 'compact'
+        && this.settingsRevision === operation.settingsRevision) {
+      const { model, collaborationMode } = operation.frozenSettings;
+      this.desiredSettings = { ...this.desiredSettings, model };
+      if (collaborationMode) this.desiredSettings.collaborationMode = structuredClone(collaborationMode);
+    }
     for (const [key, item] of this.itemSnapshots) {
       if (item.threadId === operation.threadId && operation.itemDisplayIdentities?.has(item.id)
           && (item.turnId === operation.nativeTurnId || item.turnId == null)) this.itemSnapshots.delete(key);
@@ -1277,12 +1303,19 @@ export class CodexAppServerService extends EventEmitter {
    * cold-resumes the root thread. Ordinary model/effort changes never reach
    * here — they travel through turn settings.
    */
-  notifyLaunchConfigChange(launchOptions, fingerprint) {
-    if (this.runtimeFingerprint && this.runtimeFingerprint === fingerprint) {
+  notifyLaunchConfigChange(launchOptions, fingerprint, { routeChanged = false } = {}) {
+    if (!routeChanged && this.runtimeFingerprint && this.runtimeFingerprint === fingerprint) {
       return { rebuild: 'none' };
     }
     this.runtimeFingerprint = fingerprint;
     this.launchOptions = launchOptions ?? this.launchOptions;
+    if (routeChanged && this.desiredSettings) {
+      delete this.desiredSettings.model;
+      if (this.desiredSettings.collaborationMode?.settings) {
+        delete this.desiredSettings.collaborationMode.settings.model;
+      }
+      this.settingsRevision += 1;
+    }
     this.pendingRebuild = true;
     const idle = !this.busy && this.queue.length === 0 && !this.bootstrapInFlight
       && this.state === 'ready';
