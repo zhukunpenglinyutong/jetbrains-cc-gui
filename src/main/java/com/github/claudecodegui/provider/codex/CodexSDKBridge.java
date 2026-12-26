@@ -758,9 +758,11 @@ public class CodexSDKBridge extends BaseSDKBridge {
             JsonObject result
     ) {
         CodexInteractionRegistry.Entry entry = this.interactionRegistry.get(interactionKey);
-        if (entry == null || !sameChannel(channelId, entry.channelId())
-                || !this.interactionRegistry.matchesPageToken(interactionKey, pageToken)) {
+        if (entry == null || !sameChannel(channelId, entry.channelId())) {
             return staleInteractionError();
+        }
+        if (!this.interactionRegistry.matchesPageToken(interactionKey, pageToken)) {
+            return stalePageTokenError();
         }
         return respondCodexInteraction(entry, cwd, result);
     }
@@ -813,9 +815,11 @@ public class CodexSDKBridge extends BaseSDKBridge {
             String message
     ) {
         CodexInteractionRegistry.Entry entry = this.interactionRegistry.get(interactionKey);
-        if (entry == null || !sameChannel(channelId, entry.channelId())
-                || !this.interactionRegistry.matchesPageToken(interactionKey, pageToken)) {
+        if (entry == null || !sameChannel(channelId, entry.channelId())) {
             return staleInteractionError();
+        }
+        if (!this.interactionRegistry.matchesPageToken(interactionKey, pageToken)) {
+            return stalePageTokenError();
         }
         if (!this.answeringInteractions.add(interactionKey)) {
             return interactionError("Codex interaction is already being answered");
@@ -870,10 +874,22 @@ public class CodexSDKBridge extends BaseSDKBridge {
         return error;
     }
 
+    /** Error code returned when a pending interaction's dialog token rotated before dispatch. */
+    public static final String STALE_DIALOG_TOKEN = "STALE_DIALOG_TOKEN";
+
     private static JsonObject staleInteractionError() {
         JsonObject error = interactionError("Unknown or stale Codex interaction");
         // Java no longer holds this request, so answering it again cannot
         // succeed; the page should explain instead of reopening the dialog.
+        error.addProperty("retryable", false);
+        return error;
+    }
+
+    private static JsonObject stalePageTokenError() {
+        JsonObject error = interactionError("Unknown or stale Codex interaction");
+        // The request is still pending on Java; only the page token rotated
+        // before dispatch, so callers can distinguish it from a retired request.
+        error.addProperty("code", STALE_DIALOG_TOKEN);
         error.addProperty("retryable", false);
         return error;
     }
