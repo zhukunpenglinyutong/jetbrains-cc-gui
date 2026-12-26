@@ -3,6 +3,8 @@ import { afterEach, describe, it, expect, vi } from 'vitest';
 import { act, cleanup, fireEvent, render } from '@testing-library/react';
 import type { TFunction } from 'i18next';
 import { MessageList } from '../MessageList';
+import { DialogContext } from '../../contexts/DialogContext';
+import { RequestJournalProvider, useRequestJournal, useSheetControl } from '../RequestJournal';
 import type { ClaudeContentBlock, ClaudeMessage, ToolResultBlock } from '../../types';
 import { openFile, sendBridgeEvent } from '../../utils/bridge';
 import { toolActivityExpandPreference } from '../../utils/toolActivityExpandPreference';
@@ -30,7 +32,38 @@ function view(messages: ClaudeMessage[], provider = 'codex', live = true, result
     findToolResult={result} extractMarkdownContent={() => ''} />;
 }
 
+function Approval({ onClose }: { onClose: () => void }) {
+  const { active, record } = useRequestJournal();
+  useSheetControl(!!active, false, onClose);
+  return <button onClick={() => { record('Allowed'); onClose(); }}>Approve</button>;
+}
+
 describe('shared inline transcript', () => {
+  it.each([
+    ['Bash', [assistant(search), assistant(command, text)]],
+    ['Edit', [assistant(tool('e', 'Edit')), assistant(tool('c', 'Edit'), text)]],
+    ['Bash', [assistant(tool('a', 'Agent'), command, text)]],
+    ['mcp__server__tool', [assistant(tool('c', 'mcp__server__tool'), text)]],
+  ] as const)('keeps a %s approval in its group when a later group reuses the call ID (#%#)', (toolName, rows) => {
+    const dialogs = { currentPermissionRequest: { channelId: 'p', toolUseId: 'c', toolName, inputs: {} } };
+    const close = () => rerender(transcript(false));
+    const transcript = (open: boolean) => (
+      <DialogContext.Provider value={open ? dialogs as React.ContextType<typeof DialogContext> : null}>
+        <RequestJournalProvider>
+          <Approval onClose={close} />
+          {view([...rows, assistant(tool('c', toolName))], 'claude')}
+        </RequestJournalProvider>
+      </DialogContext.Provider>
+    );
+    const { container, getByText, rerender } = render(transcript(true));
+    const groups = container.querySelectorAll('.content-block');
+    expect(container.querySelectorAll('.request-pending')).toHaveLength(1);
+    expect(groups[0].querySelector('.request-pending')).toBeTruthy();
+    fireEvent.click(getByText('Approve'));
+    expect(container.querySelectorAll('.request-record')).toHaveLength(1);
+    expect(groups[0].querySelector('.request-record summary')?.textContent).toContain('Allowed');
+  });
+
   it.each([
     ['claude', 'Bash'], ['codex', 'functions.exec_command'], ['grok', 'run_terminal_cmd'],
     ['kimi', 'Shell'], ['opencode', 'bash'], ['pi', 'bash'], ['omp', 'bash'],

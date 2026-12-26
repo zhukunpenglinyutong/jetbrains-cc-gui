@@ -324,6 +324,12 @@ describe('session lifecycle through the registered bridge callbacks', () => {
     expect(JSON.parse(sentTurns()[0].split(/:(.*)/s)[1])).toMatchObject({ text: 'typed after clicking new' });
   });
 
+  it.each(['codex', 'claude'] as const)('keeps the %s submission identity while waiting for stream start', provider => {
+    const { result } = renderSessionController(provider);
+    act(() => result.current.controller.handleSubmit('awaiting stream start'));
+    expect(window.__pendingStreamClientMessageId).toBe(lastRequest('send_message').clientMessageId);
+  });
+
   it.each(['accept', 'refuse'] as const)('keeps pending stream ownership until cleanup decides to %s the switch', outcome => {
     const { result } = renderSessionController('codex');
     act(() => result.current.controller.handleSubmit('awaiting stream start'));

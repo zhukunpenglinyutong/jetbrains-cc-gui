@@ -159,6 +159,57 @@ describe('reconcileMessageKeys', () => {
     expect(next.keys[0]).not.toBe(first.keys[0]);
   });
 
+  it('keeps the prompt anchor through serialized confirmation, history prepend and UUID replay', () => {
+    const optimistic = makeMsg('user', 'check @terminal', { isOptimistic: true, raw: { clientMessageId: 'two' } });
+    const first = reconcileMessageKeys([optimistic], undefined, 'chat');
+    const confirmed = makeMsg('user', 'check Terminal Output', {
+      timestamp: 'confirmed', raw: JSON.stringify({ clientMessageId: 'two', uuid: 'sent' }),
+    });
+    const earlier = makeMsg('user', 'check @terminal', { timestamp: optimistic.timestamp, raw: { clientMessageId: 'one' } });
+    const next = reconcileMessageKeys([earlier, confirmed], first, 'chat');
+    expect(next.keys[1]).toBe(first.keys[0]);
+    expect(next.keys[0]).not.toBe(first.keys[0]);
+    const replay = { ...confirmed, timestamp: 'replayed', raw: { uuid: 'sent' } };
+    expect(reconcileMessageKeys([earlier, replay], next, 'chat').keys).toEqual(next.keys);
+  });
+
+  it('does not reuse a different send’s anchor when timestamps match', () => {
+    const prompt = makeMsg('user', 'continue', { raw: { clientMessageId: 'one' } });
+    const replacement = { ...prompt, raw: { clientMessageId: 'two' } };
+    const previous = reconcileMessageKeys([prompt], undefined, 'chat');
+    expect(reconcileMessageKeys([replacement], previous, 'chat').keys[0]).not.toBe(previous.keys[0]);
+
+    expect(reconcileMessageKeys([replacement, makeMsg('assistant', 'OK')], previous, 'chat').keys[0]).not.toBe(previous.keys[0]);
+  });
+
+  it('does not recycle a client key for a conflicting UUID, even if the original row disappears', () => {
+    const prompt = makeMsg('user', 'continue', { raw: { clientMessageId: 'one', uuid: 'uuid-1' } });
+    const other = { ...prompt, raw: { clientMessageId: 'one', uuid: 'uuid-2' } };
+    const previous = reconcileMessageKeys([prompt], undefined, 'chat');
+    expect(reconcileMessageKeys([other], previous, 'chat').keys[0]).not.toBe(previous.keys[0]);
+    const replay = reconcileMessageKeys([{ ...prompt, raw: { uuid: 'uuid-1' } }], previous, 'chat');
+    expect(reconcileMessageKeys([other], replay, 'chat').keys[0]).not.toBe(previous.keys[0]);
+    const next = reconcileMessageKeys([other, { ...prompt }], previous, 'chat');
+    expect(next.keys[1]).toBe(previous.keys[0]);
+    expect(next.keys[0]).not.toBe(previous.keys[0]);
+  });
+
+  it.each([
+    [{ uuid: 'u1' }, { clientMessageId: 'c2', uuid: 'u1' }],
+    [{ clientMessageId: 'c1' }, { clientMessageId: 'c1', uuid: 'u2' }],
+  ])('retains both IDs through partial replay %o and prefers the exact pair', (partial, conflict) => {
+    const original = makeMsg('user', 'continue', { raw: { clientMessageId: 'c1', uuid: 'u1' } });
+    const first = reconcileMessageKeys([original], undefined, 'chat');
+    const weak = { ...original, raw: partial };
+    const replay = reconcileMessageKeys([weak], first, 'chat');
+    expect(replay.keys).toEqual(first.keys);
+    const replacement = reconcileMessageKeys([{ ...original, raw: conflict }], replay, 'chat');
+    expect(replacement.keys).not.toEqual(first.keys);
+    const prepended = reconcileMessageKeys([weak, { ...original }], replay, 'chat');
+    expect(prepended.keys[1]).toBe(first.keys[0]);
+    expect(prepended.keys[0]).not.toBe(first.keys[0]);
+  });
+
   it('retains one key through turn ID and UUID identity enrichment', () => {
     const turnOnly = { type: 'assistant', content: '', __turnId: 42 } as ClaudeMessage;
     const first = reconcileMessageKeys([turnOnly], undefined, 'session-a');

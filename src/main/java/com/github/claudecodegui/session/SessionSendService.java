@@ -532,7 +532,7 @@ public class SessionSendService {
         return sendToClaude(channelId, input, attachments, openedFilesJson, agentPrompt,
                 effectivePermissionMode, normalizedRequestedEffort,
                 requestedClaudeUltracode != null ? requestedClaudeUltracode : state.isClaudeUltracode(),
-                expectedTurnOwner);
+                clientMessageId, expectedTurnOwner);
     }
 
     private static boolean isDedicatedSdkProvider(String provider) {
@@ -1135,6 +1135,7 @@ public class SessionSendService {
             String effectivePermissionMode,
             String requestedReasoningEffort,
             boolean claudeUltracode,
+            String clientMessageId,
             Object expectedTurnOwner
     ) {
         ClaudeMessageHandler handler = new ClaudeMessageHandler(
@@ -1145,7 +1146,8 @@ public class SessionSendService {
                 messageMerger,
                 gson,
                 null,
-                expectedTurnOwner
+                expectedTurnOwner,
+                clientMessageId
         );
 
         Boolean streaming = readStreamingEnabled();

@@ -24,6 +24,16 @@ export type GroupedBlock =
   | EditGroup
   | { type: 'agent_group'; agentBlock: ToolBlock; followingBlocks: ToolBlock[]; startIndex: number };
 
+export function groupSlotIndex(grouped: GroupedBlock): number {
+  return grouped.type === 'single' ? grouped.originalIndex : grouped.startIndex;
+}
+
+export function groupToolBlocks(grouped: GroupedBlock): ToolBlock[] {
+  if (grouped.type === 'single') return grouped.block.type === 'tool_use' ? [grouped.block] : [];
+  if (grouped.type === 'agent_group') return [grouped.agentBlock, ...grouped.followingBlocks];
+  return grouped.blocks;
+}
+
 const commands = new Set([...BASH_TOOL_NAMES, 'shell', 'exec', 'run_shell_command', 'terminal', 'execute_bash', 'execute_terminal_command']);
 const searches = new Set([...SEARCH_TOOL_NAMES, 'websearch', 'web_search', 'webfetch', 'web_fetch',
   'search_text', 'search_regex', 'search_file', 'search_symbol', 'search_code', 'search_content', 'list_directory', 'ls', 'ripgrep', 'find_files']);

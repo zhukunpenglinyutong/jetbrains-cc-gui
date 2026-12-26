@@ -158,7 +158,8 @@ class PermissionFileProtocol {
     }
 
     private void deleteFiles(String prefix, java.util.function.Predicate<File> shouldDelete) {
-        File[] files = listFiles((dir, name) -> name.startsWith(prefix) && name.endsWith(".json"));
+        File[] files = listFiles((dir, name) -> name.startsWith(prefix)
+                && (name.endsWith(".json") || name.endsWith(".json.pending") || name.endsWith(".json.accepted")));
         if (files == null) {
             return;
         }
@@ -184,7 +185,13 @@ class PermissionFileProtocol {
             String content = gson.toJson(payload);
             debugLog.accept(tag + "_CONTENT", "Response JSON: " + content);
             debugLog.accept(tag + "_FILE", "Target file: " + targetFile);
-            Files.writeString(targetFile, content);
+            Path temp = Files.createTempFile(permissionDir, "reply-", ".tmp");
+            try {
+                Files.writeString(temp, content);
+                Files.move(temp, targetFile, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+            } finally {
+                Files.deleteIfExists(temp);
+            }
 
             if (Files.exists(targetFile)) {
                 debugLog.accept(tag + "_SUCCESS",

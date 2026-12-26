@@ -22,8 +22,8 @@ public class PermissionDialogRouterTest {
         boundaries.put(projectA, List.of("/projects/a", "/attached/a"));
         boundaries.put(projectB, List.of("/projects/b"));
         PermissionDialogRouter router = router(boundaries, projectA, projectB);
-        PermissionService.PermissionDialogShower showerA = (toolName, inputs) -> null;
-        PermissionService.PermissionDialogShower showerB = (toolName, inputs) -> null;
+        PermissionService.PermissionDialogShower showerA = (toolName, inputs, toolUseId) -> null;
+        PermissionService.PermissionDialogShower showerB = (toolName, inputs, toolUseId) -> null;
         router.registerPermissionDialogShower(projectA, showerA);
         router.registerPermissionDialogShower(projectB, showerB);
         router.setLastActiveProject(projectB);
@@ -43,8 +43,8 @@ public class PermissionDialogRouterTest {
         boundaries.put(projectA, List.of("/projects/a"));
         boundaries.put(projectB, List.of("/projects/b"));
         PermissionDialogRouter router = router(boundaries, projectA, projectB);
-        PermissionService.PermissionDialogShower showerA = (toolName, inputs) -> null;
-        PermissionService.PermissionDialogShower showerB = (toolName, inputs) -> null;
+        PermissionService.PermissionDialogShower showerA = (toolName, inputs, toolUseId) -> null;
+        PermissionService.PermissionDialogShower showerB = (toolName, inputs, toolUseId) -> null;
         router.registerPermissionDialogShower(projectA, showerA);
         router.registerPermissionDialogShower(projectB, showerB);
         router.setLastActiveProject(projectB);
@@ -67,8 +67,8 @@ public class PermissionDialogRouterTest {
         boundaries.put(projectA, List.of("/projects/a", "/shared/nested"));
         boundaries.put(projectB, List.of("/shared"));
         PermissionDialogRouter router = router(boundaries, projectA, projectB);
-        PermissionService.PermissionDialogShower showerA = (toolName, inputs) -> null;
-        PermissionService.PermissionDialogShower showerB = (toolName, inputs) -> null;
+        PermissionService.PermissionDialogShower showerA = (toolName, inputs, toolUseId) -> null;
+        PermissionService.PermissionDialogShower showerB = (toolName, inputs, toolUseId) -> null;
         router.registerPermissionDialogShower(projectA, showerA);
         router.registerPermissionDialogShower(projectB, showerB);
         router.setLastActiveProject(projectB);

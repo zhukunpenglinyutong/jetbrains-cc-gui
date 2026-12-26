@@ -117,7 +117,7 @@ const App = () => {
   return (
     <SubagentStateContext.Provider value={allSubagents}>
       <ModelConfigTogglesContext.Provider value={modelConfigTogglesCtxValue}>
-      <RequestJournalProvider>
+      <RequestJournalProvider provider={model.currentProvider}>
       <ToastContainer messages={toasts} onDismiss={dismissToast} />
       <AppHeader
         sessionTitle={sessionTitle}
@@ -261,7 +261,6 @@ const App = () => {
         onRewindCancel={handleRewindCancel}
         currentProvider={model.currentProvider}
         permissionDialogTimeoutSeconds={permissionDialogTimeoutSeconds}
-        onModeSelect={model.handleModeSelect}
       />
       {currentView !== 'settings' ? (
         <SideQuestionPanel

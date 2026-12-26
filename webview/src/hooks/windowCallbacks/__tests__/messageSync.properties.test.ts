@@ -199,6 +199,16 @@ describe('transcript invariants', () => {
     expect(result).toEqual([{ type: 'user', raw: raw([file, text]) }]);
   });
 
+  it('keeps a confirmed attachment with its UUID when a client ID repeats', () => {
+    const file = { type: 'attachment', fileName: 'one.txt' } as const;
+    const prompt = (uuid: string) => ({ type: 'user', raw: { clientMessageId: 'shared', uuid, content: [] } });
+    const first = prompt('one');
+    const local = { ...first, raw: { ...first.raw, content: [file] } };
+    const second = prompt('two');
+    expect(appendOptimisticMessageIfMissing([local], [second])).toEqual([second]);
+    expect(appendOptimisticMessageIfMissing([local], [answer('older'), first, second])).toEqual([answer('older'), local, second]);
+  });
+
   it('does not confirm a pending send with a different client message id', () => {
     const first: ClaudeMessage = { type: 'user', content: 'continue', raw: { clientMessageId: 'one' } };
     const latest: ClaudeMessage = { ...first, raw: { clientMessageId: 'two' }, isOptimistic: true };

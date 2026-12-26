@@ -1,5 +1,6 @@
+import { useJournalKeys } from './RequestJournal';
 import { QueueRecoveryNotice } from './QueueRecoveryNotice';
-import { type RefObject, useCallback, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { type RefObject, useCallback, useLayoutEffect, useMemo, useState, useSyncExternalStore } from 'react';
 import { useTranslation } from 'react-i18next';
 import { ChatInputBox } from './ChatInputBox';
 import { useSessionSuppliers } from '../hooks/useSessionSuppliers';
@@ -35,7 +36,8 @@ import type { GetToolResultRawFn } from '../contexts/SubagentContext';
 import { CodexPetStatusBridge } from './codexPet/CodexPetStatusBridge';
 import { shouldToggleCodexPet } from './codexPet/petState';
 import { useCodexPetPreference } from './codexPet/useCodexPetPreference';
-import { reconcileMessageKeys, type MessageKeySnapshot } from '../utils/messageUtils';
+import { reconcileMessageKeys } from '../utils/messageUtils';
+import { getTranscriptSnapshot, subscribeTranscript } from '../utils/sessionTransitionState';
 import { StartupHistoryLoadBanner } from './StartupHistoryLoadBanner';
 import type { StartupHistoryLoadState } from '../types/startupHistory';
 import { CodexPlanActions } from './CodexPlanActions';
@@ -222,18 +224,23 @@ export const ChatScreen = ({
     const container = messagesContainerRef.current;
     if (container) container.scrollTop = container.scrollHeight;
   }, [directory.clear, isUserAtBottomRef, messagesContainerRef]);
-  const previousMessageKeySnapshotRef = useRef<MessageKeySnapshot | undefined>(undefined);
-  const messageKeySnapshot = useMemo(
-    () => reconcileMessageKeys(
-      mergedMessages,
-      previousMessageKeySnapshotRef.current,
-      `${currentProvider}:${currentSessionId ?? 'active-session'}`,
-    ),
-    [currentProvider, currentSessionId, mergedMessages],
-  );
+  const previousMessageKeySnapshotRef = useJournalKeys();
+  const { identity, firstSessionId } = useSyncExternalStore(subscribeTranscript, getTranscriptSnapshot);
+  const messageKeySnapshot = useMemo(() => {
+    const previous = previousMessageKeySnapshotRef.current;
+    let scope = `${currentProvider}:${currentSessionId ?? 'active-session'}`;
+    if (currentProvider === 'claude') {
+      // Preserve the anonymous turn on first assignment. A clear always starts a new transcript.
+      const anonymous = `claude:${identity}`;
+      const keepsAnonymous = !currentSessionId
+        || (previous?.scope === anonymous && currentSessionId === firstSessionId);
+      scope = keepsAnonymous ? anonymous : `${anonymous}:${currentSessionId}`;
+    }
+    return reconcileMessageKeys(mergedMessages, previous, scope);
+  }, [currentProvider, currentSessionId, identity, firstSessionId, mergedMessages, previousMessageKeySnapshotRef]);
   useLayoutEffect(() => {
     previousMessageKeySnapshotRef.current = messageKeySnapshot;
-  }, [messageKeySnapshot]);
+  }, [messageKeySnapshot, previousMessageKeySnapshotRef]);
   const {
     currentView, setSettingsInitialTab, setCurrentView, setSettingsProviderSubTab,
     contextInfo, setContextInfo,
@@ -360,6 +367,7 @@ export const ChatScreen = ({
                   ref={messageListRef}
                   messages={mergedMessages}
                   messageKeys={messageKeySnapshot.keys}
+                  messageScope={currentProvider === 'claude' ? messageKeySnapshot.scope : undefined}
                   streamingActive={streamingActive}
                   isThinking={isThinking}
                   loading={waiting}
