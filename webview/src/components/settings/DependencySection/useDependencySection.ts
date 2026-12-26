@@ -12,10 +12,6 @@ import type {
   DependencyVersionResult,
 } from '../../../types/dependency';
 import {
-  buildVersionOptions,
-  getRequestedVersion,
-} from './versioning';
-import {
   isDependencyStatusResponse,
   requestFreshDependencyStatus,
   requestDependencyStatusUntilSettled,
@@ -64,12 +60,12 @@ export const SDK_DEFINITIONS = [
     id: 'claude-sdk' as SdkId,
     nameKey: 'settings.dependency.claudeSdkName',
     description: 'settings.dependency.claudeSdkDescription',
-    relatedProviders: ['anthropic', 'bedrock'],
+    packageName: '@anthropic-ai/claude-agent-sdk',
   },
 ];
 
 export const useDependencySection = ({ addToast, isActive }: DependencySectionProps) => {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const [sdkStatus, setSdkStatus] = useState<Record<SdkId, SdkStatus>>({} as Record<SdkId, SdkStatus>);
   const [loading, setLoading] = useState(true);
   const [statusError, setStatusError] = useState(false);
@@ -78,15 +74,12 @@ export const useDependencySection = ({ addToast, isActive }: DependencySectionPr
   const [updatingSdk, setUpdatingSdk] = useState<SdkId | null>(null);
   const updatingSdkRef = useRef<SdkId | null>(null);
   const [installLogs, setInstallLogs] = useState<string>('');
-  const [showLogs, setShowLogs] = useState(false);
+  const [failedSdk, setFailedSdk] = useState<SdkId | null>(null);
   const [nodeAvailable, setNodeAvailable] = useState<boolean | null>(null);
   const [sdkVersions, setSdkVersions] = useState<Record<SdkId, DependencyVersionInfo>>({} as Record<SdkId, DependencyVersionInfo>);
-  const [selectedVersions, setSelectedVersions] = useState<Record<SdkId, string>>({} as Record<SdkId, string>);
   const [loadingVersions, setLoadingVersions] = useState<Record<SdkId, boolean>>({
     'claude-sdk': false,
   });
-  const isNodePathReadyRef = useRef(false);
-  const sdkStatusRef = useRef<Record<SdkId, SdkStatus>>({} as Record<SdkId, SdkStatus>);
 
   // Use refs to store the latest callback and t function to avoid useEffect re-runs
   const addToastRef = useRef(addToast);
@@ -97,10 +90,6 @@ export const useDependencySection = ({ addToast, isActive }: DependencySectionPr
     addToastRef.current = addToast;
     tRef.current = t;
   }, [addToast, t]);
-
-  useEffect(() => {
-    sdkStatusRef.current = sdkStatus;
-  }, [sdkStatus]);
 
   // Use a ref to track isActive so the mount-only effect can access the latest value
   const isActiveRef = useRef(isActive);
@@ -130,7 +119,6 @@ export const useDependencySection = ({ addToast, isActive }: DependencySectionPr
           settleDependencyStatusRequest('error');
         } else {
           setSdkStatus(status);
-          sdkStatusRef.current = status;
           setStatusError(false);
           setLoading(false);
           settleDependencyStatusRequest('ready');
@@ -170,7 +158,9 @@ export const useDependencySection = ({ addToast, isActive }: DependencySectionPr
         setUpdatingSdk(null);
         updatingSdkRef.current = null;
 
+        if (result.logs) setInstallLogs(result.logs);
         if (result.success) {
+          setFailedSdk(null);
           const sdkDef = SDK_DEFINITIONS.find(d => d.id === result.sdkId);
           const sdkName = sdkDef ? tRef.current(sdkDef.nameKey) : result.sdkId;
           const msgKey = wasUpdating ? 'settings.dependency.updateSuccess' : 'settings.dependency.installSuccess';
@@ -179,10 +169,14 @@ export const useDependencySection = ({ addToast, isActive }: DependencySectionPr
           setLoading(true);
           requestFreshDependencyStatus();
           sendToJava(`check_dependency_updates:${JSON.stringify({ id: result.sdkId })}`);
+          setLoadingVersions(prev => ({ ...prev, [result.sdkId]: true }));
           sendToJava(`get_dependency_versions:${JSON.stringify({ id: result.sdkId })}`);
         } else if (result.error === 'node_not_configured') {
+          setNodeAvailable(false);
           addToastRef.current?.(tRef.current('settings.dependency.nodeNotConfigured'), 'warning');
         } else {
+          setFailedSdk(result.sdkId);
+          if (result.error) setInstallLogs(prev => [prev, result.error].filter(Boolean).join('\n'));
           addToastRef.current?.(tRef.current('settings.dependency.installFailed', { error: result.error }), 'error');
         }
       } catch (error) {
@@ -211,12 +205,16 @@ export const useDependencySection = ({ addToast, isActive }: DependencySectionPr
             ...prev,
             [result.sdkId]: {
               ...prev[result.sdkId],
+              status: 'not_installed',
+              installedVersion: undefined,
+              installPath: undefined,
               hasUpdate: false,
               latestVersion: undefined,
               lastChecked: new Date().toISOString(),
               errorMessage: undefined,
             },
           }));
+          setLoadingVersions(prev => ({ ...prev, [result.sdkId]: true }));
           sendToJava(`get_dependency_versions:${JSON.stringify({ id: result.sdkId })}`);
         } else {
           addToastRef.current?.(tRef.current('settings.dependency.uninstallFailed', { error: result.error }), 'error');
@@ -247,39 +245,20 @@ export const useDependencySection = ({ addToast, isActive }: DependencySectionPr
     };
 
     window.dependencyVersionsLoaded = (jsonStr: string) => {
+      let payload: DependencyVersionResult = {};
       try {
-        const versionsPayload: DependencyVersionResult = JSON.parse(jsonStr);
-        setSdkVersions((prev) => ({ ...prev, ...versionsPayload }));
-        setLoadingVersions((prev) => {
-          const next = { ...prev };
-          Object.keys(versionsPayload).forEach((sdkId) => {
-            next[sdkId as SdkId] = false;
-          });
-          return next;
-        });
-        setSelectedVersions((prev) => {
-          const next = { ...prev };
-
-          Object.entries(versionsPayload).forEach(([sdkId, versionInfo]) => {
-            const typedSdkId = sdkId as SdkId;
-            const installedVersion = sdkStatusRef.current[typedSdkId]?.installedVersion;
-            const options = buildVersionOptions({
-              availableVersions: versionInfo.versions,
-              fallbackVersions: versionInfo.fallbackVersions,
-              installedVersion,
-            });
-            const preferred = installedVersion ?? versionInfo.latestVersion ?? options[0];
-            const current = getRequestedVersion(next[typedSdkId]);
-            if (!current || !options.includes(current)) {
-              next[typedSdkId] = preferred ?? '';
-            }
-          });
-
-          return next;
-        });
+        payload = JSON.parse(jsonStr);
       } catch (error) {
         console.error('[DependencySection] Failed to parse dependency versions result:', error);
       }
+      // Even a top-level bridge error with no SDK id must release the picker for retry.
+      const versions = payload?.['claude-sdk'];
+      setSdkVersions({
+        'claude-sdk': Array.isArray(versions?.versions) ? versions : {
+          sdkId: 'claude-sdk', source: 'fallback', versions: [], error: 'NPM_QUERY_FAILED',
+        },
+      });
+      setLoadingVersions({ 'claude-sdk': false });
       if (typeof savedDependencyVersionsLoaded === 'function') {
         try { savedDependencyVersionsLoaded(jsonStr); } catch (e) {
           console.error('[DependencySection] Error in chained dependencyVersionsLoaded:', e);
@@ -323,7 +302,6 @@ export const useDependencySection = ({ addToast, isActive }: DependencySectionPr
     }
 
     const handleNodePathReady = () => {
-      isNodePathReadyRef.current = true;
       if (isActiveRef.current) {
         sendToJava('check_node_environment:');
       }
@@ -345,14 +323,19 @@ export const useDependencySection = ({ addToast, isActive }: DependencySectionPr
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  const handleCheckUpdates = () => {
+    setLoadingVersions({ 'claude-sdk': true });
+    sendToJava('check_dependency_updates:');
+    sendToJava('get_dependency_versions:');
+    // The tab can mount after the settings page has already received nodePathReady.
+    sendToJava('check_node_environment:');
+  };
+
   // Fetch data when tab becomes active
   useEffect(() => {
     if (!isActive) {
       return;
     }
-    setLoadingVersions({
-      'claude-sdk': true,
-    });
     setStatusError(false);
     setLoading(true);
     if (window.__dependencyStatusState === 'pending') {
@@ -360,41 +343,31 @@ export const useDependencySection = ({ addToast, isActive }: DependencySectionPr
     } else {
       retryDependencyStatusRequest();
     }
-    sendToJava('check_dependency_updates:');
-    sendToJava('get_dependency_versions:');
-    if (isNodePathReadyRef.current) {
-      sendToJava('check_node_environment:');
-    }
+    handleCheckUpdates();
   }, [isActive]);
 
-  const handleInstall = (sdkId: SdkId) => {
+  const handleApply = (sdkId: SdkId, version: string) => {
+    const installed = sdkStatus[sdkId]?.status === 'installed';
     if (nodeAvailable === false) {
       addToast?.(t('settings.dependency.nodeNotConfigured'), 'warning');
       return;
     }
-
-    setInstallingSdk(sdkId);
+    if (installed) {
+      setUpdatingSdk(sdkId);
+      updatingSdkRef.current = sdkId;
+    } else {
+      setInstallingSdk(sdkId);
+    }
     setInstallLogs('');
-    setShowLogs(true);
-    sendToJava(`install_dependency:${JSON.stringify({ id: sdkId, version: getRequestedVersion(selectedVersions[sdkId]) })}`);
+    setFailedSdk(null);
+    const command = installed ? 'update_dependency' : 'install_dependency';
+    sendToJava(`${command}:${JSON.stringify({ id: sdkId, version })}`);
   };
 
   const handleUninstall = (sdkId: SdkId) => {
+    setFailedSdk(null);
     setUninstallingSdk(sdkId);
     sendToJava(`uninstall_dependency:${JSON.stringify({ id: sdkId })}`);
-  };
-
-  const handleUpdate = (sdkId: SdkId) => {
-    if (nodeAvailable === false) {
-      addToast?.(t('settings.dependency.nodeNotConfigured'), 'warning');
-      return;
-    }
-
-    setUpdatingSdk(sdkId);
-    updatingSdkRef.current = sdkId;
-    setInstallLogs('');
-    setShowLogs(true);
-    sendToJava(`update_dependency:${JSON.stringify({ id: sdkId, version: getRequestedVersion(selectedVersions[sdkId]) })}`);
   };
 
   const handleRetryStatus = () => {
@@ -410,23 +383,21 @@ export const useDependencySection = ({ addToast, isActive }: DependencySectionPr
 
   return {
     t,
+    language: i18n?.language,
     loading,
     statusError,
     installingSdk,
     uninstallingSdk,
     updatingSdk,
     installLogs,
-    showLogs,
-    setShowLogs,
+    failedSdk,
     nodeAvailable,
     sdkStatus,
     sdkVersions,
-    selectedVersions,
-    setSelectedVersions,
     loadingVersions,
-    handleInstall,
+    handleApply,
+    handleCheckUpdates,
     handleUninstall,
-    handleUpdate,
     handleRetryStatus,
     handleRetryVersions,
   };
