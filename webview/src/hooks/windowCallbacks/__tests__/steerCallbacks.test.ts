@@ -639,6 +639,43 @@ describe('steerCallbacks state machine', () => {
     expect(harness.addToast).toHaveBeenCalledWith('chat.steer.rejected.codex_runtime_closed', 'warning');
   });
 
+  it('validates PI receipts by epoch and keeps unconfirmed rows visible', () => {
+    const { harness, hook } = renderSteer({ provider: 'pi' });
+    let id = '';
+    act(() => { id = hook.result.current.queue.enqueue('pi steer'); });
+    act(() => { harness.steer.handleSteerFromQueue(id); });
+    const first = harness.sender.steerMessage.mock.calls[0][1];
+    expect(first).toMatchObject({ sessionId: 'session-a', runtimeSessionEpoch: 'epoch' });
+
+    receipt({ ...first, status: 'folded', turnId: 'another-turn' });
+    expect(statusOf(hook.result.current.queue, id)).toBe('steering');
+
+    // A receipt for another runtime epoch cannot settle this attempt.
+    receipt({ ...first, status: 'rejected', runtimeSessionEpoch: 'other-epoch' });
+    expect(statusOf(hook.result.current.queue, id)).toBe('steering');
+
+    receipt({ ...first, status: 'accepted' });
+    expect(statusOf(hook.result.current.queue, id)).toBe('steering');
+
+    act(() => { vi.advanceTimersByTime(STEER_TTL_MS); });
+    expect(statusOf(hook.result.current.queue, id)).toBe('steered-unconfirmed');
+
+    receipt({ ...first, status: 'folded' });
+    expect(statusOf(hook.result.current.queue, id)).toBeUndefined();
+    expect(hook.result.current.messages[0].steerUnconfirmed).toBe(false);
+  });
+
+  it('uses the originating PI provider to explain a closed runtime', () => {
+    const { harness, hook } = renderSteer({ provider: 'pi', translate: ((key: string) => key) as TFunction });
+    let id = '';
+    act(() => { id = hook.result.current.queue.enqueue('correction'); });
+    act(() => { harness.steer.handleSteerFromQueue(id); });
+    harness.providerRef.current = 'claude';
+    receipt({ ...harness.sender.steerMessage.mock.calls[0][1], status: 'rejected', reason: 'runtime_closed' });
+    expect(hook.result.current.queue.queue[0].steerReason).toBe('pi_runtime_closed');
+    expect(harness.addToast).toHaveBeenCalledWith('chat.steer.rejected.pi_runtime_closed', 'warning');
+  });
+
   it('names the reason a steer was refused on the row', () => {
     // The toast alone disappears with the next action; the row names it.
     const { harness, hook } = renderSteer({ provider: 'codex' });

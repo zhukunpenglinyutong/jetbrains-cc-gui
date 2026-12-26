@@ -5,6 +5,7 @@ import com.github.claudecodegui.provider.common.MarkerCliBridge;
 import com.github.claudecodegui.provider.common.MessageCallback;
 import com.github.claudecodegui.provider.common.SDKResult;
 import com.github.claudecodegui.provider.gemini.GeminiCliBridge;
+import com.github.claudecodegui.provider.pi.PiCliBridge;
 import com.github.claudecodegui.provider.zcode.ZcodeSDKBridge;
 import com.google.gson.Gson;
 import com.google.gson.JsonObject;
@@ -761,6 +762,88 @@ public class SessionSendServiceTest {
         assertEquals(outside, bridge.cwd);
         assertNull(bridge.requestedCwd);
         assertEquals("the clamp must not touch sibling session state", outside, state.getCwd());
+    }
+
+    @Test
+    public void sendToCliProviderForPiForwardsSteerIdentityAndSettings() throws Exception {
+        SessionState state = new SessionState();
+        state.setProvider("pi");
+        state.setSessionId("pi-session-1");
+        state.setRuntimeSessionEpoch("pi-epoch-1");
+        state.setCwd(tmpdir());
+        state.setModel("anthropic/claude-sonnet-4-5");
+        RecordingPiBridge bridge = new RecordingPiBridge();
+        SessionSendService service = new SessionSendService(
+                null,
+                state,
+                new SessionCallbackFacade(null),
+                new MessageParser(),
+                new MessageMerger(),
+                new Gson(),
+                null,
+                null,
+                Map.of("pi", bridge),
+                new SessionContextService(null)
+        );
+        List<ClaudeSession.Attachment> attachments = List.of(
+                new ClaudeSession.Attachment("diagram.png", "image/png", "AAAA"));
+
+        service.sendToCliProvider("pi", "channel-1", "hello", attachments, null, null, null, "high", "plan")
+                .get(5, java.util.concurrent.TimeUnit.SECONDS);
+
+        assertEquals(1, bridge.calls);
+        assertEquals("channel-1", bridge.channelId);
+        assertEquals("hello", bridge.message);
+        assertEquals("pi-session-1", bridge.sessionId);
+        assertEquals(tmpdir(), bridge.cwd);
+        assertEquals("anthropic/claude-sonnet-4-5", bridge.model);
+        assertEquals("high", bridge.reasoningEffort);
+        assertEquals(attachments, bridge.attachments);
+        assertEquals("plan", bridge.permissionMode);
+        assertEquals("pi-epoch-1", bridge.runtimeSessionEpoch);
+    }
+
+    /** Records the PI send tuple without starting a daemon or spawning pi. */
+    private static final class RecordingPiBridge extends PiCliBridge {
+        int calls;
+        String channelId;
+        String message;
+        String sessionId;
+        String cwd;
+        String model;
+        String reasoningEffort;
+        List<ClaudeSession.Attachment> attachments;
+        String permissionMode;
+        Boolean thinking;
+        String runtimeSessionEpoch;
+
+        @Override
+        public CompletableFuture<SDKResult> sendMessage(
+                String channelId,
+                String message,
+                String sessionId,
+                String cwd,
+                String model,
+                String reasoningEffort,
+                List<ClaudeSession.Attachment> attachments,
+                String permissionMode,
+                Boolean thinking,
+                String runtimeSessionEpoch,
+                MessageCallback callback
+        ) {
+            this.calls++;
+            this.channelId = channelId;
+            this.message = message;
+            this.sessionId = sessionId;
+            this.cwd = cwd;
+            this.model = model;
+            this.reasoningEffort = reasoningEffort;
+            this.attachments = attachments;
+            this.permissionMode = permissionMode;
+            this.thinking = thinking;
+            this.runtimeSessionEpoch = runtimeSessionEpoch;
+            return CompletableFuture.completedFuture(new SDKResult());
+        }
     }
 
     private static final class CapturingZcodeBridge extends ZcodeSDKBridge {

@@ -746,7 +746,8 @@
         "duplicate_steer_id": "此消息已插入运行中的回合，请勿重复操作。",
         "attachment_failed": "附件准备失败，此消息未插入运行中的回合。",
         "skill_requires_turn": "包含技能，等待下一轮发送",
-        "codex_runtime_closed": "插入此消息前 Codex 运行时已关闭。"
+        "codex_runtime_closed": "插入此消息前 Codex 运行时已关闭。",
+        "pi_runtime_closed": "插入此消息前 PI 运行时已关闭。"
       }
     },
     "closePreview": "关闭预览",

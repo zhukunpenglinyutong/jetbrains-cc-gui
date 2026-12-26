@@ -87,6 +87,7 @@ export interface SteerFoldedInfo {
 export interface SteerTurn {
   threadId: string;
   turnId: string;
+  provider?: string;
   runtimeSessionEpoch?: string;
   requestId?: string;
   sessionId?: string | null;
@@ -434,7 +435,8 @@ export function registerSteerCallbacks(
    * provider is settled by that provider's rules even if the user switches
    * the provider tab before the receipt arrives.
    */
-  const keepsSettledRow = (attempt: SteerAttempt): boolean => attempt.provider === 'codex';
+  const keepsSettledRow = (attempt: SteerAttempt): boolean =>
+    attempt.provider === 'codex' || attempt.provider === 'pi';
 
   /**
    * Settle an attempt the CLI never confirmed (the TTL or the turn-end
@@ -504,13 +506,17 @@ export function registerSteerCallbacks(
     const steerId = createAttemptId();
     const sessionId = options.currentSessionIdRef.current ?? '';
     const nativeTurn: SteerTurn = options.steerTurnRef?.current ?? { threadId: '', turnId: '' };
-    if (options.currentProviderRef?.current === 'codex' && (!sessionId || sessionId !== nativeTurn.threadId
+    const provider = options.currentProviderRef?.current ?? '';
+    if (nativeTurn.provider && nativeTurn.provider !== provider) return 'blocked';
+    if (provider === 'codex' && (!sessionId || sessionId !== nativeTurn.threadId
         || !nativeTurn.turnId || !nativeTurn.runtimeSessionEpoch)) return 'blocked';
+    if (provider === 'pi' && (!sessionId || !nativeTurn.turnId || !nativeTurn.runtimeSessionEpoch
+        || (nativeTurn.sessionId && nativeTurn.sessionId !== sessionId))) return 'blocked';
     const attempt: SteerAttempt = {
       steerId,
       rowId: id,
       sessionId,
-      provider: options.currentProviderRef?.current ?? '',
+      provider,
       turnId: options.streamingTurnIdRef?.current ?? -1,
       nativeThreadId: nativeTurn.threadId,
       nativeTurnId: nativeTurn.turnId,
@@ -560,6 +566,15 @@ export function registerSteerCallbacks(
     if (attempt.provider === 'codex') {
       if (payload.sessionId !== attempt.sessionId) return;
       if (payload.threadId !== attempt.nativeThreadId || payload.turnId !== attempt.nativeTurnId
+          || payload.runtimeSessionEpoch !== attempt.runtimeSessionEpoch) return;
+      if (payload.deliveryUnconfirmed || payload.reason === 'delivery_unknown') {
+        settleAttemptAsUnconfirmed(attempt);
+        return;
+      }
+    }
+    if (attempt.provider === 'pi') {
+      if (payload.turnId !== attempt.nativeTurnId) return;
+      if (payload.sessionId !== attempt.sessionId
           || payload.runtimeSessionEpoch !== attempt.runtimeSessionEpoch) return;
       if (payload.deliveryUnconfirmed || payload.reason === 'delivery_unknown') {
         settleAttemptAsUnconfirmed(attempt);
@@ -649,8 +664,9 @@ export function registerSteerCallbacks(
         queue?.restore(attempt.backup);
       }
       if (!queue) return;
-      const reason = attempt.provider === 'codex' && payload.reason === 'runtime_closed'
-        ? 'codex_runtime_closed' : payload.reason || 'no_active_turn';
+      const reason = (attempt.provider === 'codex' || attempt.provider === 'pi')
+        && payload.reason === 'runtime_closed'
+        ? `${attempt.provider}_runtime_closed` : payload.reason || 'no_active_turn';
       // The row itself names the refusal, so the user sees which message was
       // refused and why — the toast alone disappears with the next action.
       // Claude keeps its original behaviour: the row goes back to the queue

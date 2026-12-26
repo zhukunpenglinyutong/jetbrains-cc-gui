@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { buildPiArgs } from './message-service.js';
+import { buildPiArgs, buildPiRpcArgs } from './message-service.js';
 
 test('buildPiArgs resumes the exact session via --session <id>', () => {
   const args = buildPiArgs({ message: 'next turn', sessionId: 'abc-123' });
@@ -54,4 +54,31 @@ test('buildPiArgs drops default model aliases and unknown thinking levels', () =
     reasoningEffort: 'ludicrous',
   });
   assert.deepEqual(args, ['--print', '--mode', 'json', 'hi']);
+});
+
+test('buildPiRpcArgs starts long-lived RPC mode without a positional prompt', () => {
+  const args = buildPiRpcArgs({
+    sessionId: 'abc-123',
+    model: 'openai/gpt-5',
+    reasoningEffort: 'high',
+  });
+  assert.deepEqual(args, [
+    '--mode',
+    'rpc',
+    '--model',
+    'openai/gpt-5',
+    '--session',
+    'abc-123',
+    '--thinking',
+    'high',
+  ]);
+});
+
+test('buildPiRpcArgs omits unsafe session ids and default aliases', () => {
+  const args = buildPiRpcArgs({
+    sessionId: '../other',
+    model: 'auto',
+    reasoningEffort: 'ludicrous',
+  });
+  assert.deepEqual(args, ['--mode', 'rpc']);
 });

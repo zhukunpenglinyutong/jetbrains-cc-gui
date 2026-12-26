@@ -433,7 +433,7 @@ public class SessionHandler extends BaseMessageHandler {
         // and refuse instead of injecting into the new turn.
         String payloadSessionId = stringOrEmpty(payload, "sessionId");
         String runtimeSessionEpoch = stringOrEmpty(payload, "runtimeSessionEpoch");
-        if (runtimeSessionEpoch.isBlank() && session != null && !"codex".equals(session.getProvider())) {
+        if (runtimeSessionEpoch.isBlank() && session != null && "claude".equals(session.getProvider())) {
             runtimeSessionEpoch = session.getRuntimeSessionEpoch();
         }
 
@@ -469,6 +469,13 @@ public class SessionHandler extends BaseMessageHandler {
             notifySteerRejected(steerId, sessionId, "invalid_session", payload);
             return;
         }
+        String provider = stringOrEmpty(payload, "provider");
+        String effectiveProvider = !provider.isBlank() ? provider : session.getProvider();
+        if ("pi".equals(effectiveProvider)
+                && (payloadSessionId.isBlank() || runtimeSessionEpoch.isBlank() || stringOrEmpty(payload, "turnId").isBlank())) {
+            notifySteerRejected(steerId, sessionId, "no_active_turn", payload);
+            return;
+        }
 
         // Selected file references travel the same context-injection path as a
         // normal send: the session resolves them into the steered message text.
@@ -487,7 +494,7 @@ public class SessionHandler extends BaseMessageHandler {
                 text,
                 attachments.isEmpty() ? null : attachments,
                 fileTagPaths,
-                payloadSessionId.isBlank() && !"codex".equals(session.getProvider()) ? sessionId : payloadSessionId,
+                payloadSessionId.isBlank() && "claude".equals(session.getProvider()) ? sessionId : payloadSessionId,
                 runtimeSessionEpoch,
                 clickThreadId.isBlank() ? null : clickThreadId,
                 clickTurnId.isBlank() ? null : clickTurnId,
@@ -502,7 +509,6 @@ public class SessionHandler extends BaseMessageHandler {
         // round 2, item 6). The lock covers the session.steer call (reference
         // resolution + dispatch start) and is released before the daemon reply
         // wait, so a slow steer never blocks the next one from starting.
-        String provider = stringOrEmpty(payload, "provider");
         enqueueSteer(finalSessionId, () -> {
             if (context.getSession() != finalSession || (!provider.isBlank() && !provider.equals(finalSession.getProvider()))) {
                 notifySteerRejected(finalSteerId, finalSessionId, "no_active_turn", payload);

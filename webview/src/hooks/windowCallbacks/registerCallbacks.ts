@@ -128,16 +128,16 @@ export function registerWindowCallbacks(
       streamStartHandler(...args);
       if (window.__sessionTransitioning) return;
       const provider = options.currentProviderRef.current;
-      if (provider !== 'claude' && provider !== 'codex') return;
+      if (provider !== 'claude' && provider !== 'codex' && provider !== 'pi') return;
       // A new turn invalidates the previous turn's native binding, so the probe
       // is re-armed from empty below. Clearing first means a late answer for the
       // turn that just ended cannot be mistaken for this turn's binding, and a
       // binding left over from a session/provider switch never survives here.
-      const requestId = provider === 'codex' ? `probe-${Date.now()}-${Math.random().toString(36).slice(2)}` : '';
+      const requestId = provider === 'claude' ? '' : `probe-${Date.now()}-${Math.random().toString(36).slice(2)}`;
       if (options.steerTurnRef) {
-        options.steerTurnRef.current = provider === 'codex'
-          ? { threadId: '', turnId: '', requestId, sessionId: options.currentSessionIdRef.current }
-          : { threadId: '', turnId: '' };
+        options.steerTurnRef.current = provider === 'claude'
+          ? { threadId: '', turnId: '' }
+          : { threadId: '', turnId: '', provider, requestId, sessionId: options.currentSessionIdRef.current };
       }
       options.applySteerCapabilities?.({ steer: provider === 'claude' });
       sendBridgeEvent('steerCapabilitiesRequest', requestId);
@@ -188,19 +188,28 @@ export function registerWindowCallbacks(
     try {
       const capabilities = JSON.parse(json);
       const provider = options.currentProviderRef.current;
-      if (provider !== 'claude' && provider !== 'codex') return;
+      if (provider !== 'claude' && provider !== 'codex' && provider !== 'pi') return;
       if (capabilities.provider && provider !== capabilities.provider) return;
       const sessionId = options.currentSessionIdRef.current;
       if (sessionId && capabilities.sessionId && capabilities.sessionId !== sessionId) return;
-      if (provider === 'codex') {
+      if (provider === 'codex' || provider === 'pi') {
         const probe = options.steerTurnRef?.current;
         if (!probe?.requestId || capabilities.requestId !== probe.requestId || !sessionId
             || capabilities.sessionId !== sessionId || (probe.sessionId && probe.sessionId !== sessionId)) return;
         const { threadId, turnId, runtimeSessionEpoch } = capabilities;
-        const enabled = capabilities.steer === true && threadId === sessionId
-          && typeof turnId === 'string' && !!turnId.trim()
-          && typeof runtimeSessionEpoch === 'string' && !!runtimeSessionEpoch.trim();
-        options.steerTurnRef!.current = enabled ? { threadId, turnId, runtimeSessionEpoch }
+        const epochValid = typeof runtimeSessionEpoch === 'string' && !!runtimeSessionEpoch.trim();
+        if (provider === 'codex') {
+          const enabled = capabilities.steer === true && threadId === sessionId
+            && typeof turnId === 'string' && !!turnId.trim() && epochValid;
+          options.steerTurnRef!.current = enabled
+            ? { threadId, turnId, provider: 'codex', runtimeSessionEpoch }
+            : { threadId: '', turnId: '' };
+          options.applySteerCapabilities?.({ steer: enabled });
+          return;
+        }
+        const enabled = capabilities.steer === true && epochValid && typeof turnId === 'string' && !!turnId.trim();
+        options.steerTurnRef!.current = enabled
+          ? { threadId: '', turnId, provider: 'pi', runtimeSessionEpoch, sessionId }
           : { threadId: '', turnId: '' };
         options.applySteerCapabilities?.({ steer: enabled });
         return;

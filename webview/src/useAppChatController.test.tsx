@@ -1191,6 +1191,32 @@ describe('Claude queue steering through the registered bridge callbacks', () => 
     finish();
   });
 
+  it('requires a fresh PI probe after a turn and preserves the clicked turn in the payload', () => {
+    const { result } = renderSessionController('pi');
+    start();
+    const first = lastProbe();
+    const answer = (requestId: string | undefined, turnId: string) => act(() => window.onSteerCapabilities!(JSON.stringify({
+      provider: 'pi', sessionId: 'old-session', steer: true, turnId, requestId, runtimeSessionEpoch: 'epoch',
+    })));
+    answer(first, 'turn-a');
+    expect(result.current.controller.canSteer).toBe(true);
+    finish();
+    act(() => window.showLoading?.('true'));
+    expect(result.current.controller.canSteer).toBe(false);
+    act(() => window.onStreamStart?.());
+    answer(first, 'turn-a');
+    expect(result.current.controller.canSteer).toBe(false);
+    answer(lastProbe(), 'turn-b');
+    steer(result, 'change direction');
+    const sent = lastRequest('steer_message');
+    expect(sent).toMatchObject({ provider: 'pi', turnId: 'turn-b', sessionId: 'old-session', runtimeSessionEpoch: 'epoch' });
+    act(() => window.onSteerReceipt!(JSON.stringify({ ...sent, turnId: 'turn-a', status: 'folded' })));
+    expect(result.current.controller.messageQueue[0].status).toBe('steering');
+    act(() => window.onSteerReceipt!(JSON.stringify({ ...sent, status: 'folded' })));
+    expect(result.current.controller.messageQueue).toHaveLength(0);
+    finish();
+  });
+
   it('keeps Codex steer disabled when the probe reports no live turn', () => {
     const { result } = renderSessionController('codex');
     act(() => { window.showLoading?.('true'); window.onStreamStart?.(); });

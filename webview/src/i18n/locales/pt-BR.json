@@ -398,7 +398,8 @@
         "duplicate_steer_id": "Esta mensagem já foi inserida no turno em execução, não repita.",
         "attachment_failed": "Os anexos não puderam ser preparados, então esta mensagem não foi inserida no turno em execução.",
         "skill_requires_turn": "Habilidade no próximo turno",
-        "codex_runtime_closed": "O runtime do Codex foi fechado antes que esta mensagem pudesse ser inserida no turno em execução."
+        "codex_runtime_closed": "O runtime do Codex foi fechado antes que esta mensagem pudesse ser inserida no turno em execução.",
+        "pi_runtime_closed": "O runtime do PI foi fechado antes que esta mensagem pudesse ser inserida no turno em execução."
       }
     },
     "closePreview": "Fechar visualização",

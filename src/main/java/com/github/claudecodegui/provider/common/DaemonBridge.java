@@ -1125,6 +1125,8 @@ public class DaemonBridge {
                 if (sessionId != null) {
                     receipt.addProperty("sessionId", sessionId);
                 }
+                copyPrimitiveString(obj, receipt, "channelId");
+                copyPrimitiveString(obj, receipt, "turnId");
                 copyPrimitiveString(obj, receipt, "runtimeSessionEpoch");
                 copyPrimitiveString(obj, receipt, "steerUuid");
                 copyPrimitiveString(obj, receipt, "rowUuid");

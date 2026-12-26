@@ -398,7 +398,8 @@
         "duplicate_steer_id": "Ce message a déjà été inséré dans le tour en cours, ne réessayez pas.",
         "attachment_failed": "Les pièces jointes n’ont pas pu être préparées, ce message n’a pas été inséré dans le tour en cours.",
         "skill_requires_turn": "Compétence au prochain tour",
-        "codex_runtime_closed": "L’environnement d’exécution Codex s’est fermé avant que ce message puisse être inséré dans le tour en cours."
+        "codex_runtime_closed": "L’environnement d’exécution Codex s’est fermé avant que ce message puisse être inséré dans le tour en cours.",
+        "pi_runtime_closed": "L’environnement d’exécution PI s’est fermé avant que ce message puisse être inséré dans le tour en cours."
       }
     },
     "closePreview": "Fermer l'aperçu",

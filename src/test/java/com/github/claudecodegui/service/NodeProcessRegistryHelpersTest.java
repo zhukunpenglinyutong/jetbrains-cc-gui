@@ -121,6 +121,18 @@ public class NodeProcessRegistryHelpersTest {
     }
 
     @Test
+    public void detectProviderClassifiesPiChannelManager() {
+        assertEquals("pi",
+                NodeProcessRegistry.detectProviderFromCmd("node /path/channel-manager.js pi send"));
+    }
+
+    @Test
+    public void detectProviderIgnoresCoincidentalPiSubstring() {
+        assertNull(
+                NodeProcessRegistry.detectProviderFromCmd("node /home/pipeline/channel-manager.js kimi send"));
+    }
+
+    @Test
     public void detectProviderClassifiesBareGeminiCommand() {
         assertEquals("gemini",
                 NodeProcessRegistry.detectProviderFromCmd("node /path/gemini-agent.js --stdio"));

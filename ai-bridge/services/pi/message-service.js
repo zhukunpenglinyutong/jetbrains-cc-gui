@@ -33,6 +33,8 @@ import { resolvePiCliPath, buildCliSpawnEnv } from '../../utils/cli-path.js';
 import { runCliStreaming } from '../../utils/cli-spawn.js';
 import {
   beginStream,
+  emitSendError,
+  endStream,
   emitJsonStringMarker,
   emitSessionId,
   emitToolResultMessage,
@@ -56,7 +58,7 @@ function logDebug(...args) {
   console.error('[DEBUG][PI]', ...args);
 }
 
-function resolveModelFlag(model) {
+export function resolveModelFlag(model) {
   if (model == null) return null;
   const trimmed = String(model).trim();
   if (!trimmed) return null;
@@ -76,13 +78,13 @@ function resolveModelFlag(model) {
   return trimmed;
 }
 
-function resolveThinkingFlag(reasoningEffort) {
+export function resolveThinkingFlag(reasoningEffort) {
   if (reasoningEffort == null) return null;
   const normalized = String(reasoningEffort).trim().toLowerCase();
   return THINKING_LEVELS.has(normalized) ? normalized : null;
 }
 
-function extractToolResultText(result) {
+export function extractToolResultText(result) {
   if (result == null) return '';
   if (typeof result === 'string') return result;
   const content = result.content;
@@ -126,6 +128,91 @@ export function buildPiArgs({ message, sessionId, model, reasoningEffort }) {
 }
 
 /**
+ * Build the long-lived RPC invocation. RPC mode takes prompts on stdin, so no
+ * positional prompt is appended here.
+ */
+export function buildPiRpcArgs({ sessionId, model, reasoningEffort }) {
+  const args = ['--mode', 'rpc'];
+  const modelFlag = resolveModelFlag(model);
+  if (modelFlag) {
+    args.push('--model', modelFlag);
+  }
+  if (isNonEmptySessionId(sessionId)) {
+    args.push('--session', sessionId.trim());
+  }
+  const thinkingFlag = resolveThinkingFlag(reasoningEffort);
+  if (thinkingFlag) {
+    args.push('--thinking', thinkingFlag);
+  }
+  return args;
+}
+
+/**
+ * Materialise image attachments and build the exact text sent to PI.
+ * The persistent steer ledger must match this transformed text, not the raw
+ * user text, because materialised image paths are part of the wire message.
+ */
+export async function preparePiPrompt(message, attachments = []) {
+  let promptText = message || '';
+  const imagePaths = await materializeImageAttachments(attachments);
+  if (Array.isArray(attachments) && imagePaths.length !== attachments.length) {
+    await cleanupMaterializedImagePaths(imagePaths);
+    throw new Error('PI could not prepare all image attachments');
+  }
+  if (imagePaths.length) promptText = buildReadPathPromptWithImages(promptText, imagePaths);
+  promptText = reformatFileLineReferences(promptText);
+  return { promptText, imagePaths };
+}
+
+/**
+ * Map one PI JSON event onto the shared marker protocol.
+ */
+export function emitPiEventMarkers(event, ids) {
+  if (!event || typeof event !== 'object') return;
+
+  switch (event.type) {
+    case 'session':
+      emitSessionId(event.id);
+      break;
+    case 'message_update': {
+      const update = event.assistantMessageEvent;
+      if (!update || typeof update !== 'object') break;
+      if (update.type === 'text_delta' && typeof update.delta === 'string' && update.delta) {
+        emitJsonStringMarker('[CONTENT_DELTA]', update.delta);
+      } else if (update.type === 'thinking_delta' && typeof update.delta === 'string' && update.delta) {
+        emitJsonStringMarker('[THINKING_DELTA]', update.delta);
+      }
+      break;
+    }
+    case 'tool_execution_start': {
+      emitToolUseMessage({
+        id: ids.start(event.toolCallId, event.toolName),
+        name: typeof event.toolName === 'string' ? event.toolName : '',
+        input: event.args && typeof event.args === 'object' ? event.args : {},
+      });
+      break;
+    }
+    case 'tool_execution_end': {
+      emitToolResultMessage({
+        toolUseId: ids.finish(event.toolCallId, event.toolName),
+        content: extractToolResultText(event.result),
+        isError: Boolean(event.isError),
+      });
+      break;
+    }
+    case 'message_end': {
+      const msg = event.message;
+      if (msg && msg.role === 'assistant' && msg.usage && typeof msg.usage === 'object') {
+        emitUsage(msg.usage);
+      }
+      break;
+    }
+    default:
+      break;
+  }
+}
+
+/**
  * @param {string} message
  * @param {string} sessionId
  * @param {string} cwd
@@ -144,21 +231,22 @@ export async function sendMessage(
   if (rejectInvalidResume(sessionId)) return;
   beginStream();
 
-  // PI headless has no dedicated multimodal flag; inject absolute paths and
-  // ask the agent to Read the images (best-effort, same as non-vision Claude path).
-  let promptText = message || '';
-  let imagePaths = [];
+  let prepared;
   try {
-    imagePaths = await materializeImageAttachments(attachments);
-    if (imagePaths.length > 0) {
-      promptText = buildReadPathPromptWithImages(promptText, imagePaths);
-      logDebug('image attachments', imagePaths.length, imagePaths);
-    }
-  } catch (err) {
-    console.error('[PI] failed to materialize image attachments:', err?.message || err);
+    prepared = await preparePiPrompt(message, attachments);
+  } catch (error) {
+    emitSendError(error.message, 'PI');
+    endStream();
+    return { outcome: 'error', error: error.message };
   }
-  promptText = reformatFileLineReferences(promptText);
+  try {
+    return await sendPreparedPiPrint(prepared.promptText, { sessionId, cwd, model, reasoningEffort });
+  } finally {
+    await cleanupMaterializedImagePaths(prepared.imagePaths);
+  }
+}
 
+export async function sendPreparedPiPrint(promptText, { sessionId, cwd, model, reasoningEffort }, onSpawn) {
   const bin = resolvePiCliPath();
   const args = buildPiArgs({ message: promptText, sessionId, model, reasoningEffort });
 
@@ -170,9 +258,9 @@ export async function sendMessage(
 
   const workCwd = cwd && cwd !== 'undefined' && cwd !== 'null' ? cwd : process.cwd();
 
-  try {
   const ids = createToolIds();
-  await runCliStreaming({
+  const result = await runCliStreaming({
+    onSpawn,
     bin,
     args,
     cwd: workCwd,
@@ -188,49 +276,8 @@ export async function sendMessage(
       }
       if (!event || typeof event !== 'object') return;
 
-      switch (event.type) {
-        case 'session':
-          emitSessionId(event.id);
-          break;
-        case 'message_update': {
-          const update = event.assistantMessageEvent;
-          if (!update || typeof update !== 'object') break;
-          if (update.type === 'text_delta' && typeof update.delta === 'string' && update.delta) {
-            emitJsonStringMarker('[CONTENT_DELTA]', update.delta);
-          } else if (update.type === 'thinking_delta' && typeof update.delta === 'string' && update.delta) {
-            emitJsonStringMarker('[THINKING_DELTA]', update.delta);
-          }
-          break;
-        }
-        case 'tool_execution_start': {
-          emitToolUseMessage({
-            id: ids.start(event.toolCallId, event.toolName),
-            name: typeof event.toolName === 'string' ? event.toolName : '',
-            input: event.args && typeof event.args === 'object' ? event.args : {},
-          });
-          break;
-        }
-        case 'tool_execution_end': {
-          emitToolResultMessage({
-            toolUseId: ids.finish(event.toolCallId, event.toolName),
-            content: extractToolResultText(event.result),
-            isError: Boolean(event.isError),
-          });
-          break;
-        }
-        case 'message_end': {
-          const msg = event.message;
-          if (msg && msg.role === 'assistant' && msg.usage && typeof msg.usage === 'object') {
-            emitUsage(msg.usage);
-          }
-          break;
-        }
-        default:
-          break;
-      }
+      emitPiEventMarkers(event, ids);
     },
   });
-  } finally {
-    await cleanupMaterializedImagePaths(imagePaths);
-  }
+  return result.hadError ? { outcome: 'error', error: result.errorMessage } : { outcome: 'completed' };
 }

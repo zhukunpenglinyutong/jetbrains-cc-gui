@@ -85,7 +85,8 @@ function notifyTabCompletion(
 
 function settleSteers(options: UseWindowCallbacksOptions) {
   options.steerCallbacksRef?.current?.settleUnsettledAtStreamEnd();
-  if (options.currentProviderRef.current === 'codex') options.resetSteerCapabilities?.();
+  const provider = options.currentProviderRef.current;
+  if (provider === 'codex' || provider === 'pi') options.resetSteerCapabilities?.();
 }
 
 function finishWithoutStream(

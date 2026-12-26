@@ -14,6 +14,7 @@ import com.github.claudecodegui.provider.gemini.GeminiCliBridge;
 import com.github.claudecodegui.provider.grok.GrokSDKBridge;
 import com.github.claudecodegui.provider.grok.GrokUsageLedger;
 import com.github.claudecodegui.provider.common.MarkerCliBridge;
+import com.github.claudecodegui.provider.pi.PiCliBridge;
 import com.github.claudecodegui.provider.zcode.ZcodeSDKBridge;
 import com.github.claudecodegui.provider.common.MessageCallback;
 import com.github.claudecodegui.provider.common.SDKResult;
@@ -37,6 +38,7 @@ public class SessionSendService {
     private static final String PROVIDER_GROK = "grok";
     private static final String PROVIDER_ZCODE = "zcode";
     private static final String PROVIDER_GEMINI = "gemini";
+    private static final String PROVIDER_PI = "pi";
 
     private final Project project;
     private final SessionState state;
@@ -986,6 +988,21 @@ public class SessionSendService {
                     geminiSandbox
             );
             return settleFromResult(expectedTurnOwner, geminiBridge.sendMessage(request, handler));
+        }
+        if (PROVIDER_PI.equals(provider) && bridge instanceof PiCliBridge piBridge) {
+            return settleFromResult(expectedTurnOwner, piBridge.sendMessage(
+                    channelId,
+                    finalInput,
+                    state.getSessionId(),
+                    guardedCwd,
+                    modelForCli != null ? modelForCli : "",
+                    effort,
+                    attachments,
+                    effectiveMode,
+                    thinking,
+                    state.getRuntimeSessionEpoch(),
+                    handler
+            ));
         }
 
         return settleFromResult(expectedTurnOwner, bridge.sendMessage(
