@@ -6,7 +6,8 @@
  * metadata-only page from an authoritative empty transcript.
  */
 
-import { projectCodexItemMessages } from './codex-item-projection.js';
+import { codexUserClientId, isUserMessageItemType, projectCodexItemMessages } from './codex-item-projection.js';
+import { readCodexSteerIds } from './codex-steer-ledger.js';
 
 const ID_FIELDS = Object.freeze(['id', 'turnId', 'turn_id', 'itemId', 'item_id']);
 const RUNNING_TOOL_TYPES = new Set(['commandExecution', 'mcpToolCall', 'fileChange', 'imageView',
@@ -58,6 +59,11 @@ function identityOf(item, fallbackIndex) {
 /** Reads one history operation without loading a writer or mixing transcript sources. */
 export async function readNativeHistoryPage(read, { threadId, cursor = null, limit = 30, readMode = 'paged', promptsOnly = false } = {}) {
   if (!threadId) throw new Error('A native history read requires a thread id');
+  // The steer ids of this thread are read once per page, and only when a row
+  // carries a client id, so a thread without steers pays one missing-file
+  // read at most.
+  let steerIdsPromise = null;
+  const loadSteerIds = () => (steerIdsPromise ??= readCodexSteerIds(threadId));
   const metadata = await read('thread/read', { threadId, includeTurns: readMode === 'full', excludeTurns: readMode !== 'full' });
   const thread = metadata.thread;
   if (!thread || thread.id !== threadId) throw new Error('Native history returned a different thread');
@@ -120,7 +126,7 @@ export async function readNativeHistoryPage(read, { threadId, cursor = null, lim
     for (const entry of entries) {
       const item = entry.item ?? entry;
       const itemType = item.type ?? item.itemType;
-      if (promptsOnly && itemType !== 'userMessage' && itemType !== 'user_message') continue;
+      if (promptsOnly && !isUserMessageItemType(itemType)) continue;
       const turnId = entry.turnId ?? turn.id;
       // Native abort records close the turn while retaining started tool snapshots.
       // Legacy ImageGenerationBegin materializes an empty status until its end event.
@@ -130,7 +136,11 @@ export async function readNativeHistoryPage(read, { threadId, cursor = null, lim
         && (RUNNING_TOOL_TYPES.has(item.type) || item.type === 'reasoning')
         && (['inProgress', 'in_progress'].includes(item.status) || legacyImageStarted || reasoningWithoutStatus)
         ? { ...item, status: turn.status } : legacyImageStarted ? { ...item, status: 'in_progress' } : item;
-      for (const raw of projectCodexItemMessages(displayItem, { threadId, turnId, authoritative: true })) {
+      // A persisted steer row carries the attempt id in its client id; only
+      // a recorded attempt is badged, so every other row stays untouched.
+      const clientId = codexUserClientId(displayItem);
+      const steerIds = clientId ? await loadSteerIds() : null;
+      for (const raw of projectCodexItemMessages(displayItem, { threadId, turnId, authoritative: true, steerIds })) {
         raw.historySource = 'native';
         if (promptsOnly) {
           // Keep image-only turns without copying image data or reading local paths.

@@ -24,6 +24,7 @@ import {
   resolveGeminiCliPath,
 } from '../../utils/cli-path.js';
 import { killChildTree } from '../../utils/cli-spawn.js';
+import { normalizeSessionId } from '../../utils/marker-protocol.js';
 import { requestPermissionFromJava } from '../../permission-ipc.js';
 import {
   GROK_MAX_IMAGE_BYTES,
@@ -707,7 +708,7 @@ export class AgyAcpClient {
     // Replace the whole binding. Omitted metadata says nothing about the
     // new session, even if the previous session used the requested model.
     const { sessionId, models, modes } = res ?? {};
-    this.activeSessionId = (typeof sessionId === 'string' && sessionId.trim()) || fallbackSessionId;
+    this.activeSessionId = sessionId == null ? fallbackSessionId : normalizeSessionId(sessionId);
     this.currentModelId = typeof models?.currentModelId === 'string' ? models.currentModelId : '';
     this.currentModeId = typeof modes?.currentModeId === 'string' ? modes.currentModeId : '';
     this.availableModels = Array.isArray(models?.availableModels) ? models.availableModels : [];
@@ -723,9 +724,10 @@ export class AgyAcpClient {
    * - If `sessionId` is empty, creates a fresh session via `session/new`.
    */
   async ensureSession({ sessionId = '', cwd = '', timeoutMs = DEFAULT_RPC_TIMEOUT_MS } = {}) {
+    const wantedId = normalizeSessionId(sessionId);
+    if (sessionId && !wantedId) throw new Error('Invalid ACP sessionId');
     const initialization = await this.initialize();
     const targetCwd = cwd || this.cwd;
-    const wantedId = typeof sessionId === 'string' ? sessionId.trim() : '';
 
     if (wantedId && this.activeSessionId === wantedId) {
       return { sessionId: this.activeSessionId, resumed: true, created: false };
@@ -748,6 +750,7 @@ export class AgyAcpClient {
         );
         // A successful load/resume can legally return an empty result.
         this._applySessionMetadata(loaded, wantedId);
+        if (!this.activeSessionId) throw new Error('Invalid ACP resume sessionId');
         return { sessionId: this.activeSessionId, resumed: true, created: false };
       } finally {
         this._suppressNotifications = false;

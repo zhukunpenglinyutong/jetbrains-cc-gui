@@ -22,6 +22,7 @@ import { registerWindowCallbacks } from './windowCallbacks/registerCallbacks';
 import type {
   SteerCallbacksApi,
   SteerQueueApi,
+  SteerTurn,
   SteerSenderApi,
 } from './windowCallbacks/registerCallbacks/steerCallbacks';
 import { sendBridgeEvent } from '../utils/bridge';
@@ -32,7 +33,7 @@ export { OPTIMISTIC_MESSAGE_TIME_WINDOW } from './windowCallbacks/messageSync';
 
 // Steer types are part of this hook's options; re-export them so callers can
 // wire the queue/sender refs without reaching into the callback module.
-export type { SteerCallbacksApi, SteerQueueApi, SteerSenderApi };
+export type { SteerCallbacksApi, SteerQueueApi, SteerSenderApi, SteerTurn };
 
 export interface ContextInfo {
   file: string;
@@ -187,6 +188,11 @@ export interface UseWindowCallbacksOptions {
   steerCallbacksRef?: MutableRefObject<SteerCallbacksApi | null>;
   /** Applies a capability answer from `onSteerCapabilities`. */
   applySteerCapabilities?: (capabilities: { steer: boolean }) => void;
+  /**
+   * Native thread/turn the latest capability probe answered for, written by
+   * `onSteerCapabilities` and read when a steer is dispatched (opinion 1).
+   */
+  steerTurnRef?: MutableRefObject<SteerTurn>;
   /** Resets the capability on session/provider switch (no stale `steer:true`). */
   resetSteerCapabilities?: () => void;
 }

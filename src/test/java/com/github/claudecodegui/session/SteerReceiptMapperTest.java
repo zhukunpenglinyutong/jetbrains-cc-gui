@@ -75,6 +75,23 @@ public class SteerReceiptMapperTest {
         Assert.assertNull(outcome.getReason());
     }
 
+    /**
+     * An RPC error whose write state is unknown may already have written the
+     * steer, so it stays an unconfirmed accept rather than a reject (review
+     * item 4).
+     */
+    @Test
+    public void rpcErrorIsUnconfirmedAcceptWhenWriteStateIsUnknown() {
+        JsonObject rpcError = new JsonObject();
+        rpcError.addProperty("errorCode", "RPC_ERROR");
+
+        SteerReceiptMapper.Outcome outcome = SteerReceiptMapper.fromDaemonResult(rpcError);
+
+        Assert.assertEquals(SteerReceiptMapper.ACCEPTED, outcome.getStatus());
+        Assert.assertTrue(outcome.isUnconfirmed());
+        Assert.assertNull(outcome.getReason());
+    }
+
     @Test
     public void resultWithoutAcceptedFieldIsRejected() {
         JsonObject result = new JsonObject();

@@ -24,6 +24,8 @@ export interface FileTagSpan extends FileTagInfo {
 }
 
 export interface QueueMessageMetadata {
+  fileTags?: FileTagInfo[];
+  skills?: { name: string; path: string }[];
   quotes?: Readonly<Record<string, string>>;
   fileReferences?: Record<string, string>;
   /** Display text and chip targets for re-editing a resolved Claude submission. */

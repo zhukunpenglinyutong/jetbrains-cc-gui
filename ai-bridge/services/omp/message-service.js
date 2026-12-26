@@ -40,6 +40,8 @@ import {
   emitUsage,
   endStream,
   isNonEmptySessionId,
+  normalizeSessionId,
+  rejectInvalidResume,
 } from '../../utils/marker-protocol.js';
 import {
   GROK_IMAGE_ONLY_FALLBACK_TEXT as IMAGE_ONLY_PROMPT,
@@ -363,7 +365,7 @@ export async function runOmpTurn({
     }
     try {
       const stats = await client.request({ type: 'get_session_stats' });
-      if (typeof stats?.sessionId === 'string') pendingSessionId = stats.sessionId.trim();
+      pendingSessionId = normalizeSessionId(stats?.sessionId);
       contextWindow = Number(stats?.contextUsage?.contextWindow) || 0;
     } catch (error) {
       log('get_session_stats failed:', error?.message || error);
@@ -425,6 +427,7 @@ export async function sendMessage({
   attachments = [],
   approvalMode = '',
 }) {
+  if (rejectInvalidResume(sessionId)) return;
   beginStream();
 
   const { blocks: images, errors: imageErrors } = buildImageBlocks(attachments, { maxBytes: MAX_IMAGE_BYTES });

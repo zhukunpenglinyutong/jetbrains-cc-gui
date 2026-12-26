@@ -32,6 +32,8 @@ export function ResizeHandles({
       aria-orientation="horizontal"
       aria-label="Resize input height"
       tabIndex={0}
+      // A click follows pointer capture on release. Keep the composer from stealing focus.
+      onClick={event => event.stopPropagation()}
       onKeyDown={handleKeyDown}
     />
   );

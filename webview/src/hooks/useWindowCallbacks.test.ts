@@ -4274,8 +4274,8 @@ describe('useWindowCallbacks integration', () => {
       ]);
     });
 
-    it('does not probe steer capabilities for non-Claude providers', () => {
-      renderHook(() => useWindowCallbacks(steerOptions({ currentProviderRef: { current: 'codex' } })));
+    it('does not probe steer capabilities for providers without steer support', () => {
+      renderHook(() => useWindowCallbacks(steerOptions({ currentProviderRef: { current: 'grok' } })));
 
       act(() => { window.onStreamStart?.(); });
 
@@ -4295,6 +4295,28 @@ describe('useWindowCallbacks integration', () => {
       expect(applySteerCapabilities).toHaveBeenCalledWith({ steer: true });
       expect(dispatched).not.toHaveBeenCalled();
       window.removeEventListener('steer-capabilities', dispatched);
+    });
+
+    it('clears a stale target before probing a new Codex stream', () => {
+      const steerTurnRef = { current: { threadId: 'old', turnId: 'turn' } };
+      const applySteerCapabilities = vi.fn();
+      renderHook(() => useWindowCallbacks(steerOptions({ currentProviderRef: { current: 'codex' },
+        steerTurnRef, applySteerCapabilities })));
+      act(() => window.onStreamStart?.());
+      expect(steerTurnRef.current).toMatchObject({ threadId: '', turnId: '', requestId: expect.any(String) });
+      expect(applySteerCapabilities).toHaveBeenLastCalledWith({ steer: false });
+    });
+
+    it('keeps the optimistic steer button until the probe answers (capability is not gated on a fresh answer)', () => {
+      const applySteerCapabilities = vi.fn();
+      renderHook(() => useWindowCallbacks(steerOptions({ applySteerCapabilities })));
+
+      // onStreamStart applies steer:true before any reply arrives; the probe
+      // answer is what can still turn the button off.
+      act(() => { window.onStreamStart?.(); });
+      expect(applySteerCapabilities).toHaveBeenCalledWith({ steer: true });
+      act(() => { window.onSteerCapabilities?.(JSON.stringify({ sessionId: 's', steer: false })); });
+      expect(applySteerCapabilities).toHaveBeenLastCalledWith({ steer: false });
     });
 
     it('routes receipts into the registered state machine once queue refs are wired', () => {

@@ -13,7 +13,7 @@ type PermissionCallbacks = Pick<UseWindowCallbacksOptions,
   | 'openPermissionDialog' | 'openAskUserQuestionDialog' | 'openPlanApprovalDialog'
   | 'forceClosePermissionDialog' | 'forceCloseAskUserQuestionDialog' | 'forceClosePlanApprovalDialog'
   | 'addToast' | 'currentProviderRef' | 'currentSessionIdRef'
-> & Partial<Pick<UseWindowCallbacksOptions, 't'>>;
+> & Partial<Pick<UseWindowCallbacksOptions, 't' | 'resetSteerCapabilities'>>;
 
 interface CodexRuntimeEnvelope {
   kind?: string;
@@ -31,6 +31,7 @@ interface CodexRuntimeEnvelope {
   payload?: {
     method?: string;
     params?: Record<string, unknown>;
+    state?: string;
     threadName?: string | null;
     message?: string;
     willRetry?: boolean;
@@ -264,6 +265,10 @@ export function registerPermissionCallbacks(options: PermissionCallbacks, getTra
     try {
       const event = JSON.parse(json) as CodexRuntimeEnvelope;
       window.dispatchEvent(new CustomEvent('codex-runtime-event', { detail: event }));
+      if (options.currentProviderRef.current === 'codex' && (event.kind === 'runtimeReset'
+          || (event.kind === 'runtimeStateChanged' && ['failed', 'stopped'].includes(String(event.payload?.state))))) {
+        options.resetSteerCapabilities?.();
+      }
       if (event.kind === 'nativeWarning') {
         const currentThread = options.currentSessionIdRef.current;
         const warningRoot = event.rootThreadId ?? event.threadId;

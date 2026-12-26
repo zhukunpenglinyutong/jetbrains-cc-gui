@@ -583,6 +583,18 @@ export function normalizeFileLinkHref(value: string | null | undefined): string 
   return null;
 }
 
+/** Browsers treat a pasted bare path as a filename, so Markdown's escapes become literal text. */
+export function linkAddressForCopy(href: string): string {
+  if (!href.includes('%') || href.startsWith('//') || FILE_URI_SCHEME_REGEX.test(href) || !normalizeFileLinkHref(href)) {
+    return href;
+  }
+
+  // Decode once so a literal %20 in a filename survives. Leave queries and fragments intact.
+  const path = href.split(/[?#]/, 1)[0];
+  const decoded = decodeHrefRepeatedly(path, 1);
+  return decoded.search(CONTROL_CHARACTERS_REGEX) === -1 ? decoded + href.slice(path.length) : href;
+}
+
 export function parseFileLinkTarget(value: string): FileLinkTarget | null {
   const trimmedValue = value.trim();
   if (!trimmedValue) {

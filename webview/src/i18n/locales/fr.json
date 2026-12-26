@@ -89,6 +89,7 @@
     "optional": "Optional"
   },
   "chat": {
+    "codexImageRequired": "Codex ne peut pas envoyer {{file}}. Joignez une image non vide ou retirez le fichier.",
     "queueRecovery": {
       "label": "Récupération de la file d’attente",
       "retrying": "Nouvelle tentative de sauvegarde…",
@@ -136,11 +137,15 @@
       "reorderHint": "Faire glisser pour réordonner, ou utiliser les flèches après avoir mis le focus",
       "mergedIntoDraft": "Le message en file d'attente a été ajouté au brouillon en cours",
       "attachmentsNotRestored": "Les pièces jointes du message en file n ont pas été restaurées",
+      "skillEditBlocked": "Compétence indisponible ou incompatible avec le brouillon. Le message reste en attente.",
       "editBlockedAttachments": "Ses pièces jointes ne peuvent pas être restaurées ici, le message reste dans la file d'attente",
       "steerNow": "Insérer dans le tour en cours",
       "steerLabel": "Insérer le message {{position}} dans le tour",
       "steering": "Insertion dans ce tour…",
       "steered": "Inséré dans ce tour",
+      "steeredFailed": "Non distribué",
+      "steeredUnconfirmed": "Envoyé, non confirmé",
+      "steerRejected": "Insertion refusée",
       "requeueNow": "Remettre dans la file d'attente",
       "requeueConfirm": "Ce message a peut-être déjà été exécuté. Le remettre dans la file d'attente peut l'exécuter une seconde fois. Continuer ?",
       "steer": "Insérer dans le tour en cours",
@@ -153,6 +158,11 @@
       "badgeSteered": "Inséré dans ce tour",
       "badgePending": "Insertion dans ce tour…",
       "undelivered": "Le message inséré n'a pas été livré. Il reste dans la file d'attente pour être renvoyé.",
+      "undeliveredReason": {
+        "turn_failed": "le tour a échoué",
+        "cancelled": "le tour a été annulé",
+        "deferred_to_next_turn": "il a démarré un tour distinct"
+      },
       "rejected": {
         "no_active_turn": "Aucun tour en cours pour y insérer ce message.",
         "session_mismatch": "La session a changé avant que ce message ne puisse être inséré.",
@@ -163,7 +173,10 @@
         "attachment_limit": "Trop de pièces jointes pour une insertion dans un tour en cours (limite 10).",
         "message_too_large": "Ce message est trop volumineux pour être inséré dans un tour en cours.",
         "unsupported_provider": "Ce fournisseur ne peut pas insérer de messages dans un tour en cours.",
-        "duplicate_steer_id": "Ce message a déjà été inséré dans le tour en cours, ne réessayez pas."
+        "duplicate_steer_id": "Ce message a déjà été inséré dans le tour en cours, ne réessayez pas.",
+        "attachment_failed": "Les pièces jointes n’ont pas pu être préparées, ce message n’a pas été inséré dans le tour en cours.",
+        "skill_requires_turn": "Compétence au prochain tour",
+        "codex_runtime_closed": "L’environnement d’exécution Codex s’est fermé avant que ce message puisse être inséré dans le tour en cours."
       }
     },
     "closePreview": "Fermer l'aperçu",
