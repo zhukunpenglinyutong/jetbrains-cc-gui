@@ -128,6 +128,8 @@ import {
   createToolIds,
   emitToolUseMessage,
   isNonEmptySessionId,
+  normalizeSessionId,
+  rejectInvalidResume,
   safePromptArg,
 } from '../../utils/marker-protocol.js';
 import {
@@ -365,7 +367,7 @@ function extractErrorText(payload) {
  * at the top level as `exec.result`; both share the same field names.
  */
 function buildMiniMaxResultEvent(payload) {
-  const sessionId = typeof payload.sessionId === 'string' ? payload.sessionId.trim() : '';
+  const sessionId = normalizeSessionId(payload.sessionId);
   const status = typeof payload.status === 'string' ? payload.status : '';
   const errorMessage = extractErrorText(payload);
   // The envelope may carry the full answer text: schema B (0.2.x–0.4.x) names
@@ -467,24 +469,6 @@ function parseMiniMaxItemEvent(value, type) {
 }
 
 /**
- * True when a session id may be interpolated into a [SESSION_ID] line.
- *
- * Root cause: marker-protocol.js `emitSessionId` is a bare template
- * interpolation (`[SESSION_ID] ${sessionId}`) and `isNonEmptySessionId` does
- * not look at line breaks, so a sessionId carrying "\n" splits stdout into an
- * extra line and forges any marker on it — demonstrated with
- * `"mvs_ok\n[SEND_ERROR] {\"error\":\"forged\"}"`, which produced a second
- * stdout line. That file is shared with the Grok / Kimi / OpenCode bridges and
- * is out of scope for this change, so every call site in this module that can
- * reach the marker refuses CR/LF first. The global fix (rejecting CR/LF inside
- * emitSessionId / isNonEmptySessionId themselves) needs its own task.
- */
-function isSafeToEmitSessionId(value) {
-  if (typeof value !== 'string' || /[\r\n]/.test(value)) return false;
-  return isNonEmptySessionId(value);
-}
-
-/**
  * The schema-A (mcode >= 0.5) routing table: every `type` this protocol sends
  * is listed here and nowhere else, and each one is handled by
  * classifySchemaAStreamEvent. A type missing from this table is unhandled.
@@ -542,14 +526,8 @@ function classifySchemaAStreamEvent(value, type, other) {
     case 'turn.started': {
       // Emitted early so a run that dies mid-stream still leaves a resumable
       // session id behind; [SESSION_ID] is idempotent on the Java side.
-      // A CR/LF-bearing id is not a session event at all (see
-      // isSafeToEmitSessionId: it would forge a second stdout line), and the
-      // CLI never sends one, so it is tallied as an unhandled type like any
-      // other unexpected shape.
-      const sessionId = typeof value.sessionId === 'string' ? value.sessionId : '';
-      return isSafeToEmitSessionId(sessionId)
-        ? { kind: 'session', sessionId: sessionId.trim() }
-        : other(type);
+      const sessionId = normalizeSessionId(value.sessionId);
+      return sessionId ? { kind: 'session', sessionId } : other(type);
     }
     case 'item.started':
     case 'item.updated':
@@ -798,9 +776,10 @@ function createDedupState(initialSessionId = '') {
 function createPublishBridge(emitter, state) {
   return {
     session(sessionId) {
-      if (!isSafeToEmitSessionId(sessionId) || sessionId === state.emittedSessionId) return;
-      state.emittedSessionId = sessionId;
-      emitter.sessionId(state.emittedSessionId);
+      const id = normalizeSessionId(sessionId);
+      if (!id || id === state.emittedSessionId) return;
+      state.emittedSessionId = id;
+      emitter.sessionId(id);
     },
     content: (text) => emitter.content(text),
     thinking: (text) => emitter.thinking(text),
@@ -1017,6 +996,7 @@ export async function sendMessage(
   attachments = [],
   permissionMode = ''
 ) {
+  if (rejectInvalidResume(sessionId)) return;
   beginStream();
 
   // Images ride the CLI natively: materialize attachments to temp files and
@@ -1047,9 +1027,7 @@ export async function sendMessage(
     imagePaths,
     promptViaStdin,
   });
-  // Same CR/LF refusal as the parser: a session id from the caller reaches the
-  // marker before the CLI even starts.
-  const resolvedSessionId = isSafeToEmitSessionId(sessionId) ? sessionId.trim() : null;
+  const resolvedSessionId = normalizeSessionId(sessionId);
   if (resolvedSessionId) {
     emitSessionId(resolvedSessionId);
   }

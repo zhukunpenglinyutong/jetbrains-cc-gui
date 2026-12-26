@@ -2361,6 +2361,34 @@ public class SessionMessageOrchestratorTest {
     }
 
     @Test
+    public void startupRestorePreservesCodexEnvelopeDatesAndPromptOrder() {
+        SessionState state = new SessionState();
+        state.setProvider("codex");
+        state.setSessionId("codex-history");
+        RecordingHistoryAccess history = new RecordingHistoryAccess();
+        history.providerHistory = List.of(
+                JsonParser.parseString("""
+                        {"type":"user","content":"continue","timestamp":1707177660123,
+                         "raw":{"uuid":"first","message":{"content":"continue"}}}
+                        """).getAsJsonObject(),
+                JsonParser.parseString("""
+                        {"type":"user","content":"continue","timestamp":"2025-11-30T17:35:00.456Z",
+                         "raw":{"uuid":"second","message":{"content":"continue"}}}
+                        """).getAsJsonObject());
+        SessionMessageOrchestrator orchestrator = new SessionMessageOrchestrator(
+                state, new MessageParser(), new SessionCallbackFacade(null), history, (used, max) -> {}, 0, 0);
+
+        orchestrator.loadFromServer(() -> false).join();
+
+        List<ClaudeSession.Message> rows = state.getMessagesSnapshot();
+        assertEquals(2, rows.size());
+        assertEquals("first", rows.get(0).raw.get("uuid").getAsString());
+        assertEquals(1707177660123L, rows.get(0).timestamp);
+        assertEquals("second", rows.get(1).raw.get("uuid").getAsString());
+        assertEquals(1764524100456L, rows.get(1).timestamp);
+    }
+
+    @Test
     public void loadFromServerPreservesNormalizedCodexToolBlocks() {
         SessionState state = new SessionState();
         state.setProvider("codex");

@@ -11,7 +11,7 @@ import type {
 import type { GetToolResultRawFn } from '../contexts/SubagentContext';
 import type { RestoredSessionTitle } from '../contexts/SessionContext';
 import type { RewindableMessage } from '../components/RewindSelectDialog';
-import { formatTime } from '../utils/helpers';
+import { displayTimestampMs } from '../utils/chatTimestamp';
 import { displayToolResults, keepDisplayedLookup, type DisplayedLookup } from '../utils/displayToolResults';
 import { hasSameMessagePrefix } from '../utils/messageTail';
 import {
@@ -420,7 +420,7 @@ export function useChatComputations({
       if (!canRewindFromMessageIndex(i)) continue;
       const message = visibleToolMessages[i];
       const content = message.content || getMessageText(message);
-      const timestamp = message.timestamp ? formatTime(message.timestamp) : undefined;
+      const timestamp = displayTimestampMs(message);
       const messagesAfterCount = visibleToolMessages.length - i - 1;
       result.push({ messageIndex: i, message, displayContent: content, timestamp, messagesAfterCount });
     }

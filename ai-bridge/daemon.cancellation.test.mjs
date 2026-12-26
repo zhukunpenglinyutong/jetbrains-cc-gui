@@ -246,6 +246,32 @@ test('claude.getCapabilities and claude.steer bypass return clean done lines wit
   }
 });
 
+test('codex.getCapabilities and codex.steer bypass return clean done lines with no runtime', { timeout: 10_000 }, async () => {
+  const d = spawnSteerTestDaemon();
+  try {
+    await d.waitFor(m => m.type === 'daemon' && m.event === 'ready');
+    d.write(
+      { id: 'codex-caps', method: 'codex.getCapabilities', params: {} },
+      { id: 'codex-steer', method: 'codex.steer', params: { steerId: 'attempt-1', message: 'Use B', channelId: 'no-runtime' } },
+    );
+    const caps = await d.waitFor(m => m.id === 'codex-caps' && m.done);
+    const steer = await d.waitFor(m => m.id === 'codex-steer' && m.done);
+
+    assert.equal(caps.success, true);
+    assert.equal(caps.result.steer, false, 'no runtime -> steer:false');
+    assert.equal(caps.line, undefined, 'capability done must not pollute stdout with a line tag');
+
+    assert.equal(steer.success, false);
+    assert.equal(steer.result.accepted, false);
+    assert.equal(steer.result.steerId, 'attempt-1');
+    assert.ok(steer.result.reason, 'a rejected steer carries a machine-readable reason');
+    assert.equal(steer.line, undefined, 'steer done must not pollute stdout with a line tag');
+    assert.equal(steer.type, undefined, 'done line is not a daemon event');
+  } finally {
+    await d.cleanup();
+  }
+});
+
 test('claude.getCapabilities does not hijack the active request id', { timeout: 10_000 }, async () => {
   const d = spawnSteerTestDaemon();
   try {

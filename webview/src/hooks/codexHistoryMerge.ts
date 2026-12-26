@@ -4,7 +4,8 @@ import type { ClaudeMessage } from '../types';
 export function codexHistoryIdentity(message: ClaudeMessage): string | undefined {
   const raw = message.raw;
   if (!raw || typeof raw !== 'object') return undefined;
-  if (typeof raw.clientMessageId === 'string' && raw.clientMessageId) return `client:${raw.clientMessageId}`;
+  // An error cites the failed submission but must not replace its prompt.
+  if (message.type === 'user' && typeof raw.clientMessageId === 'string' && raw.clientMessageId) return `client:${raw.clientMessageId}`;
   if (typeof raw.codexItemId === 'string') {
     return `item:${raw.codexThreadId ?? ''}:${raw.codexTurnId ?? ''}:${raw.codexItemId}`;
   }

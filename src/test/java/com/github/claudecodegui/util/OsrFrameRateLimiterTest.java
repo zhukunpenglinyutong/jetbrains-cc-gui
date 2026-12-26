@@ -3,11 +3,14 @@ package com.github.claudecodegui.util;
 import org.junit.Assert;
 import org.junit.Test;
 
+import javax.swing.SwingUtilities;
 import java.awt.event.HierarchyEvent;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
@@ -92,5 +95,49 @@ public class OsrFrameRateLimiterTest {
         limiter.onHierarchyChanged(HierarchyEvent.PARENT_CHANGED | HierarchyEvent.DISPLAYABILITY_CHANGED);
 
         Assert.assertEquals(Collections.emptyList(), applied);
+    }
+
+    @Test
+    public void boostsOncePerDragAndRestoresTheDefaultWhenIdle() throws Exception {
+        List<Integer> rates = new ArrayList<>();
+        CountDownLatch restored = new CountDownLatch(3);
+        SwingUtilities.invokeAndWait(() -> {
+            OsrFrameRateLimiter limiter = new OsrFrameRateLimiter(() -> true, rate -> {
+                rates.add(rate);
+                restored.countDown();
+            }, 0);
+            limiter.onResize();
+            limiter.onPeerCreated();
+            limiter.onResize();
+            limiter.onResize();
+            Assert.assertEquals(List.of(30, 60), rates);
+        });
+        Assert.assertTrue(restored.await(5, TimeUnit.SECONDS));
+        Assert.assertEquals(List.of(30, 60, 30), rates);
+    }
+
+    @Test
+    public void hidingDuringResizeCancelsTheBoostAndCustomRatesArePreserved() throws Exception {
+        SwingUtilities.invokeAndWait(() -> {
+            AtomicBoolean showing = new AtomicBoolean(true);
+            List<Integer> rates = new ArrayList<>();
+            OsrFrameRateLimiter limiter = new OsrFrameRateLimiter(showing::get, rates::add, 0);
+            limiter.onPeerCreated();
+            limiter.onResize();
+            showing.set(false);
+            limiter.onHierarchyChanged(HierarchyEvent.SHOWING_CHANGED);
+            limiter.onResize();
+            showing.set(true);
+            limiter.onHierarchyChanged(HierarchyEvent.SHOWING_CHANGED);
+            Assert.assertEquals(List.of(30, 60, 5, 30), rates);
+
+            for (int custom : List.of(15, 30, 120)) {
+                rates.clear();
+                OsrFrameRateLimiter configured = new OsrFrameRateLimiter(showing::get, rates::add, custom);
+                configured.onPeerCreated();
+                configured.onResize();
+                Assert.assertEquals(List.of(custom), rates);
+            }
+        });
     }
 }

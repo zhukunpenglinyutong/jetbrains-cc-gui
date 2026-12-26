@@ -553,6 +553,27 @@ test('release notes recover from a failed history read and append the translatio
   expect(await body.evaluate(el => el.scrollTop)).toBe(0);
 });
 
+test('Claude replaces the optimistic send in place before the first reply', async ({ page }) => {
+  const input = page.locator('.input-editable');
+  await input.fill('check @terminal://build');
+  await page.getByRole('button', { name: 'Send message (Enter)' }).click();
+  await expect.poll(() => sentMessages(page)).toEqual(['check @terminal://build']);
+  const bubble = page.locator('.message.user');
+  const anchor = await bubble.getAttribute('data-message-anchor-id');
+  expect(anchor).toBeTruthy();
+  await page.evaluate(() => {
+    const send = (window as InputTestWindow).__bridgeMessages.find(message => message.startsWith('send_message:'))!;
+    const { clientMessageId } = JSON.parse(send.slice('send_message:'.length));
+    window.updateMessages?.(JSON.stringify([{
+      type: 'user', content: 'check Terminal Output (build)', timestamp: '2026-01-01T00:00:00Z', raw: { clientMessageId },
+    }]));
+  });
+  await expect(bubble.locator('.message-content')).toHaveText(['check Terminal Output (build)']);
+  await expect(bubble).toHaveAttribute('data-message-anchor-id', anchor!);
+  await page.evaluate(() => window.setSessionId?.('first-session'));
+  await expect(bubble).toHaveAttribute('data-message-anchor-id', anchor!);
+});
+
 test('Enter sends once and a held key cannot submit the next draft', async ({ page }) => {
   const editable = page.locator('.input-editable');
   await editable.fill('first message');
@@ -2638,6 +2659,20 @@ test('Codex web search finishes live and in reloaded mixed history without an ex
   await page.screenshot({ path: `../.workflow/codex-web-search-${fixturePath ? 'real' : 'portable'}-${testInfo.project.name}.png`, animations: 'disabled' });
 });
 
+test('Copy Link Address restores spaces and Chinese characters in a local report path', async ({ page }) => {
+  await page.evaluate(() => {
+    window.updateMessages?.(JSON.stringify([{
+      type: 'assistant', content: '[查看交互式实测曲线](</Users/demo/CCGUI 项目/build/reports/index.html>)',
+    }]));
+  });
+  const link = page.getByRole('link', { name: '查看交互式实测曲线' });
+  await link.click({ button: 'right' });
+  await page.getByRole('menuitem', { name: 'Copy Link Address' }).click();
+  const writes = await page.evaluate(() => (window as InputTestWindow).__bridgeMessages
+    .filter(message => message.startsWith('write_clipboard:')));
+  expect(writes).toEqual(['write_clipboard:/Users/demo/CCGUI 项目/build/reports/index.html']);
+});
+
 test('Codex startup errors end waiting and descriptive package links reach file navigation', async ({ page }, testInfo) => {
   await switchToCodex(page);
   // Provider switching awaits Java's fresh-session bootstrap before accepting its callbacks.
@@ -3606,11 +3641,190 @@ for (const [provider, name] of [
   });
 }
 
+const colorQuestions = [{ question: 'Which color?', multiSelect: false, options: [{ label: 'Blue', description: '' }] }];
+
+async function answerColorQuestion(page: Page, requestId: string, toolUseId: string, answer: string) {
+  await page.evaluate(request => window.showAskUserQuestionDialog?.(JSON.stringify(request)),
+    { requestId, toolUseId, toolName: 'AskUserQuestion', questions: colorQuestions });
+  const dialog = page.locator('.ask-user-question-dialog');
+  await dialog.locator('textarea').fill(answer);
+  await dialog.locator('.action-button.primary').click();
+  await expect(dialog).toBeHidden();
+}
+
+test('Claude retains an early AskUserQuestion answer only until the transcript clears', async ({ page }) => {
+  await answerColorQuestion(page, 'early', 'call', 'Green');
+  await page.evaluate(() => window.setSessionId?.('first'));
+  const restore = () => page.evaluate(questions => window.updateMessages?.(JSON.stringify([
+    { type: 'user', content: 'Choose', raw: { uuid: 'prompt' } },
+    { type: 'assistant', raw: { content: [
+      { type: 'tool_use', name: 'AskUserQuestion', id: 'call', input: { questions } },
+    ] } },
+  ])), colorQuestions);
+  await restore();
+  const prompt = page.locator('.message.user');
+  const anchor = await prompt.getAttribute('data-message-anchor-id');
+  await expect(page.locator('.message.assistant .request-record summary')).toContainText('Green');
+  await page.locator('.header .codicon-settings-gear').locator('..').click();
+  await expect(page.locator('.input-editable')).toHaveCount(0);
+  await page.locator('button:has(.codicon-arrow-left)').click();
+  await expect(prompt).toHaveAttribute('data-message-anchor-id', anchor!);
+  await expect(page.locator('.message.assistant .request-record summary')).toContainText('Green');
+  await page.evaluate(() => window.clearMessages?.());
+  await expect(prompt).toHaveCount(0);
+  await restore();
+  await expect(page.locator('.message.assistant .inline-tool')).toHaveCount(1);
+  await expect(page.locator('.request-record')).toHaveCount(0);
+  await expect(prompt).not.toHaveAttribute('data-message-anchor-id', anchor!);
+
+  const restoredAnchor = await prompt.getAttribute('data-message-anchor-id');
+  await answerColorQuestion(page, 'after-clear', 'call', 'Orange');
+  await expect(page.locator('.request-record summary')).toContainText('Orange');
+  // Replaying the current session ID after clear must not flip the scope back to anonymous.
+  await page.evaluate(() => window.setSessionId?.('first'));
+  await expect(page.locator('.request-record summary')).toContainText('Orange');
+  await expect(prompt).toHaveAttribute('data-message-anchor-id', restoredAnchor!);
+});
+
+test('Claude keeps each AskUserQuestion answer beside its call as the same reply grows', async ({ page }) => {
+  const call = (id: string) => ({ type: 'tool_use', name: 'AskUserQuestion', id, input: { questions: colorQuestions } });
+  const blocks: object[] = [{ type: 'text', text: 'Opening' }];
+  const messages = [
+    { type: 'user', content: 'Choose colors' },
+    { type: 'assistant', raw: { message: { content: blocks } } },
+  ];
+  const publish = () => page.evaluate(rows => window.updateMessages?.(JSON.stringify(rows)), messages);
+  await publish();
+  await expect(page.locator('.message.assistant')).toContainText('Opening');
+  // The first dialog beats its tool snapshot, the second follows it.
+  await answerColorQuestion(page, 'first', 'q-0', 'Green');
+  await expect(page.locator('.request-record')).toHaveCount(1);
+  blocks.push(call('q-0'), { type: 'text', text: 'After Green' }, call('q-1'));
+  await publish();
+  await expect(page.locator('.message.assistant .inline-tool')).toHaveCount(2);
+  await answerColorQuestion(page, 'second', 'q-1', 'Orange');
+  blocks.push({ type: 'text', text: 'After Orange' });
+  await publish();
+  const order = page.locator('.message.assistant .inline-tool, .request-record summary, .message.assistant .markdown-content');
+  await expect(order).toHaveText([/Opening/, /Ask User Question/, /Green/, /After Green/, /Ask User Question/, /Orange/, /After Orange/]);
+  messages.push({ type: 'user', content: 'Choose again' },
+    { type: 'assistant', raw: { message: { content: [call('q-0')] } } });
+  await publish();
+  await expect(page.locator('.message.assistant .inline-tool')).toHaveCount(3);
+  await expect(page.locator('.request-record')).toHaveCount(2);
+  const first = page.locator('.request-record').first();
+  await first.locator('summary').click();
+  await page.evaluate(() => window.setSessionId?.('colors'));
+  await answerColorQuestion(page, 'next', 'q-0', 'Purple');
+  await expect(first.locator('.activity-list')).toBeVisible();
+  await expect(page.locator('.message.assistant').last().locator('.request-record summary')).toHaveText([/Purple/]);
+  await expect(page.locator('.request-record summary')).toHaveText([/Green/, /Orange/, /Purple/]);
+  await page.evaluate(() => window.setSessionId?.('other'));
+  await expect(page.locator('.request-record')).toHaveCount(0);
+});
+
+for (const timing of ['before', 'after']) {
+  test(`Claude keeps an approval beside its command when the call arrives ${timing} the decision`, async ({ page }) => {
+    const prompt = { type: 'user', content: 'Run the checks' };
+    const command = { type: 'tool_use', id: 'bash-0', name: 'Bash', input: { command: 'ls' } };
+    const publish = (...blocks: object[]) => page.evaluate(rows => window.updateMessages?.(JSON.stringify(rows)),
+      [prompt, { type: 'assistant', raw: { content: blocks } }]);
+    await page.evaluate(prompt => {
+      window.updateMessages?.(JSON.stringify([prompt]));
+      window.showPermissionDialog?.(JSON.stringify({
+        channelId: 'p0', toolName: 'Bash', toolUseId: 'bash-0', dialogToken: 'p0-token', inputs: { command: 'ls' },
+      }));
+    }, prompt);
+    const sheet = page.locator('.permission-dialog-v3');
+    const group = page.locator('.message.assistant .content-block').first();
+    await expect(page.locator('.message.user + .request-records .request-pending')).toBeVisible();
+    if (timing === 'before') {
+      await publish(command);
+      await expect(group.locator('[data-tool-id="bash-0"]')).toBeVisible();
+      await expect(group.locator('.request-pending')).toBeVisible();
+      await expect(page.locator('.request-pending')).toHaveCount(1);
+    }
+    await sheet.locator('.permission-dialog-v3-option').first().click();
+    await expect(page.locator('.request-pending')).toHaveCount(0);
+    if (timing === 'after') await expect(page.locator('.message.user + .request-records .request-record')).toBeVisible();
+
+    await publish(command, { type: 'text', text: 'Checking matches' },
+      { ...command, id: 'bash-1', input: { command: 'grep pattern file' } },
+      { type: 'thinking', thinking: 'Reviewing results' });
+    await expect(page.locator('.thinking-header')).toBeVisible();
+    await expect(page.locator('.request-record')).toHaveCount(1);
+    await expect(group.locator('.inline-activity + .request-records summary')).toContainText('Execute Command');
+  });
+}
+
+test('Claude associates an early answer with an attachment-only turn', async ({ page }) => {
+  const earlier = [{ type: 'user', content: 'Earlier' }, { type: 'assistant', content: 'Old answer' }];
+  const file = { type: 'attachment', fileName: 'notes.md', mediaType: 'text/markdown' };
+  const prompt = { type: 'user', content: '', raw: { clientMessageId: 'file', message: { content: [file] } } };
+  const publish = (rows: object[]) => page.evaluate(data => window.updateMessages?.(JSON.stringify(data)), rows);
+  await publish([...earlier, prompt]);
+  await expect(page.locator('.message.user')).toHaveCount(2);
+  await answerColorQuestion(page, 'file-question', 'late', 'Yellow');
+  await expect(page.locator('.message.user + .request-records .request-record')).toContainText('Yellow');
+  await publish([...earlier, prompt, { type: 'assistant', raw: { content: [
+    { type: 'tool_use', name: 'AskUserQuestion', id: 'late', input: { questions: colorQuestions } },
+  ] } }]);
+  await expect(page.locator('.message.assistant .request-record summary')).toContainText('Yellow');
+});
+
+test('Claude distinguishes grouped command decisions without copying arguments', async ({ page }) => {
+  const commands = ['ls', 'pwd'].map((command, i) => ({
+    type: 'tool_use', id: 'bash-' + i, name: 'Bash', input: { command: command + ' private-argument' },
+  }));
+  await page.evaluate(content => window.updateMessages?.(JSON.stringify([
+    { type: 'user', content: 'Check files' }, { type: 'assistant', raw: { content } },
+  ])), commands);
+  await expect(page.locator('[data-tool-id="bash-1"]')).toBeVisible();
+  for (const cmd of [...commands].reverse()) {
+    await page.evaluate(request => window.showPermissionDialog?.(JSON.stringify(request)),
+      { channelId: cmd.id, toolUseId: cmd.id, toolName: cmd.name, dialogToken: cmd.id, inputs: cmd.input });
+    await page.locator('.permission-dialog-v3-option').first().click();
+  }
+  const receipts = page.locator('.request-record');
+  await expect(receipts).toHaveCount(2);
+  await expect(receipts.first()).toContainText('#2 · pwd');
+  await expect(receipts.last()).toContainText('#1 · ls');
+  expect((await receipts.allTextContents()).join(' ')).not.toContain('private-argument');
+});
+
+test('Claude plan approval sends only the scoped response even after Stop', async ({ page }) => {
+  await page.evaluate(() => {
+    window.onStreamStart?.();
+    window.showPlanApprovalDialog?.(JSON.stringify({
+      requestId: 'plan', dialogToken: 'plan-token', toolName: 'ExitPlanMode', plan: 'Pending plan',
+    }));
+  });
+  const plan = page.locator('.plan-approval-dialog');
+  await expect(plan).toBeVisible();
+  await page.evaluate(() => {
+    window.onStreamEnd?.();
+    window.showLoading?.('false');
+    (window as InputTestWindow).__bridgeMessages = [];
+  });
+  await plan.locator('.mode-option').last().click();
+  await plan.locator('.action-button.primary').click();
+  const outgoing = await page.evaluate(() => (window as InputTestWindow).__bridgeMessages
+    .filter(m => /^(set_mode|plan_approval_response):/.test(m)));
+  expect(outgoing).toHaveLength(1);
+  expect(outgoing[0]).toMatch(/^plan_approval_response:/);
+  expect(JSON.parse(outgoing[0].slice('plan_approval_response:'.length))).toMatchObject({
+    requestId: 'plan', dialogToken: 'plan-token', targetMode: 'bypassPermissions',
+  });
+});
+
 test('bottom requests share one keyboard owner and preserve the answer, permissions and plan feedback', async ({ page }) => {
   await page.evaluate(() => {
     window.updateMessages?.(JSON.stringify([
       { type: 'user', content: 'Update the checkout' },
-      { type: 'assistant', content: 'Checking the display rules.' },
+      { type: 'assistant', raw: { content: [
+        { type: 'tool_use', id: 'plan-1', name: 'ExitPlanMode', input: {} },
+        { type: 'text', text: 'Checking the display rules.' },
+      ] } },
     ]));
     window.showAskUserQuestionDialog?.(JSON.stringify({ requestId: 'q1', toolName: 'AskUserQuestion', dialogToken: 'q1-token',
       questions: [{ question: 'What should checkout show?', multiSelect: false, options: [{ label: 'Total', description: 'Final price' }] }] }));
@@ -3621,7 +3835,7 @@ test('bottom requests share one keyboard owner and preserve the answer, permissi
   await page.evaluate(() => {
     window.showPermissionDialog?.(JSON.stringify({ channelId: 'p1', toolName: 'Edit', dialogToken: 'permission-token',
       inputs: { file_path: 'src/cart.less', old_string: 'color: grey', new_string: 'color: green' } }));
-    window.showPlanApprovalDialog?.(JSON.stringify({ requestId: 'a1', toolName: 'ExitPlanMode', dialogToken: 'plan-token',
+    window.showPlanApprovalDialog?.(JSON.stringify({ requestId: 'a1', toolName: 'ExitPlanMode', toolUseId: 'plan-1', dialogToken: 'plan-token',
       plan: '## Checkout\n1. Update prices\n2. Verify totals' }));
   });
   await expect(page.locator('.permission-dialog-overlay')).toHaveCount(1);
@@ -3646,6 +3860,8 @@ test('bottom requests share one keyboard owner and preserve the answer, permissi
   await permission.locator('.permission-dialog-v3-option').last().click();
   const plan = page.locator('.plan-approval-dialog');
   await expect(plan).toBeVisible();
+  const planBlock = page.locator('.message.assistant .content-block').first();
+  await expect(planBlock.locator('.request-pending')).toBeVisible();
   await plan.locator('.action-buttons-right .secondary').click();
   await plan.locator('textarea').fill('Please add a zero-total case.');
   await plan.locator('.collapse-button').click();
@@ -3667,6 +3883,7 @@ test('bottom requests share one keyboard owner and preserve the answer, permissi
   await expect(page.locator('.permission-dialog-overlay')).toHaveCount(0);
   await expect(pending).toHaveCount(0);
   await expect(page.locator('.request-records details')).toHaveCount(3);
+  await expect(planBlock.locator('.request-record')).toContainText('Please add a zero-total case.');
   await expect(page.locator('.input-editable')).toBeVisible();
   const results = await page.evaluate(() => (window as InputTestWindow).__bridgeMessages
     .filter(m => /^(plan_approval_response|permission_decision|ask_user_question_response):/.test(m))

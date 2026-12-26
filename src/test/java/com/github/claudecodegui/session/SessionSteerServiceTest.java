@@ -1,16 +1,21 @@
 package com.github.claudecodegui.session;
 
 import com.github.claudecodegui.provider.claude.ClaudeSDKBridge;
+import com.github.claudecodegui.provider.codex.CodexSDKBridge;
+import com.github.claudecodegui.settings.CodemossSettingsService;
 import com.google.gson.JsonObject;
 import org.junit.Test;
 
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertTrue;
 
 /**
@@ -61,6 +66,40 @@ public class SessionSteerServiceTest {
         assertEquals(SESSION_ID, bridge.sessionId.get());
         assertEquals("epoch-7", bridge.epoch.get());
         assertEquals(1, bridge.attachments.get().size());
+    }
+
+    /**
+     * A duplicate steer that arrives while the original is still pending must
+     * publish no second receipt, so two paths total exactly one dispatch and
+     * one final receipt (review item 4).
+     */
+    @Test
+    public void duplicateWhilePendingPublishesNoSecondReceipt() throws Exception {
+        RecordingBridge bridge = new RecordingBridge();
+        bridge.answer = null; // unconfirmed, stays pending
+        List<JsonObject> receipts = new ArrayList<>();
+        SessionSteerService service = new SessionSteerService(bridge, receipts::add);
+        CountDownLatch firstDispatched = new CountDownLatch(1);
+        CountDownLatch releaseFirst = new CountDownLatch(1);
+        bridge.dispatchHook = () -> {
+            firstDispatched.countDown();
+            try {
+                releaseFirst.await();
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        };
+
+        Thread first = new Thread(() -> service.steer("claude", SESSION_ID, "e", "steer-dup-pending", "a", null));
+        first.start();
+        assertTrue(firstDispatched.await(5, TimeUnit.SECONDS));
+        service.steer("claude", SESSION_ID, "e", "steer-dup-pending", "b", null)
+                .get(5, TimeUnit.SECONDS);
+        releaseFirst.countDown();
+        first.join(5_000);
+
+        assertEquals("exactly one dispatch for two paths", 1, bridge.dispatchCount.get());
+        assertEquals("exactly one terminal receipt for two paths", 1, receipts.size());
     }
 
     /** A daemon reject is published with its reason and frees the attempt id. */
@@ -121,12 +160,11 @@ public class SessionSteerServiceTest {
                 .get(5, TimeUnit.SECONDS);
 
         assertEquals("a repeated attempt id must not enqueue a second copy", 1, bridge.dispatchCount.get());
-        // A silent drop would leave the webview row with no terminal receipt, so
-        // the duplicate is answered explicitly.
-        assertEquals(2, receipts.size());
-        assertEquals(SteerReceiptMapper.REJECTED, receipts.get(1).get("status").getAsString());
-        assertEquals("duplicate_steer_id", receipts.get(1).get("reason").getAsString());
-        assertEquals("steer-5", receipts.get(1).get("steerId").getAsString());
+        // A duplicate must NOT publish a second duplicate_steer_id reject: the
+        // webview would restore the row and the idle dispatcher would re-send it
+        // as a normal message (review item 4). Exactly one dispatch, one receipt.
+        assertEquals("exactly one terminal receipt for two paths", 1, receipts.size());
+        assertEquals(SteerReceiptMapper.ACCEPTED, receipts.get(0).get("status").getAsString());
     }
 
     /** A terminal receipt releases the attempt so a later steer is not a duplicate. */
@@ -164,18 +202,51 @@ public class SessionSteerServiceTest {
         assertEquals(1, service.pendingCount());
     }
 
-    /** A non-Claude provider is refused before any dispatch. */
+    /** A provider without a wired bridge is refused before any dispatch. */
     @Test
-    public void nonClaudeProviderIsRejectedWithoutDispatch() throws Exception {
+    public void nonSteerableProviderIsRejectedWithoutDispatch() throws Exception {
         RecordingBridge bridge = new RecordingBridge();
         List<JsonObject> receipts = new ArrayList<>();
         SessionSteerService service = new SessionSteerService(bridge, receipts::add);
 
-        service.steer("codex", SESSION_ID, "epoch-1", "steer-6", "hello", null)
+        service.steer("grok", SESSION_ID, "epoch-1", "steer-6", "hello", null)
                 .get(5, TimeUnit.SECONDS);
 
         assertEquals(0, bridge.dispatchCount.get());
         assertEquals("unsupported_provider", receipts.get(0).get("reason").getAsString());
+    }
+
+    /** Codex uses its own bridge while preserving the session identity contract. */
+    @Test
+    public void codexDispatchUsesCodexBridgeAndPublishesAcceptedReceipt() throws Exception {
+        RecordingCodexBridge bridge = new RecordingCodexBridge();
+        bridge.answer = accepted("codex-steer-1", "codex-uuid-1");
+        List<JsonObject> receipts = new ArrayList<>();
+        SessionSteerService service = new SessionSteerService(null, bridge, receipts::add);
+
+        List<ClaudeSession.Attachment> attachments = List.of(
+                new ClaudeSession.Attachment("diagram.png", "image/png", "AAAA"));
+        service.steer("codex", SESSION_ID, "codex-epoch-1", "codex-steer-1", "Use the diagram",
+                attachments, SESSION_ID, "turn-1")
+                .get(5, TimeUnit.SECONDS);
+
+        assertEquals(1, bridge.dispatchCount);
+        assertEquals("codex-steer-1", bridge.steerId);
+        assertEquals("Use the diagram", bridge.text);
+        assertEquals(SESSION_ID, bridge.sessionId);
+        assertEquals("codex-epoch-1", bridge.epoch);
+        assertEquals(1, bridge.attachments.size());
+        assertEquals(SteerReceiptMapper.ACCEPTED, receipts.get(0).get("status").getAsString());
+        assertEquals("codex-uuid-1", receipts.get(0).get("steerUuid").getAsString());
+        JsonObject terminal = receipts.get(0).deepCopy();
+        terminal.addProperty("status", "folded");
+        terminal.addProperty("turnId", "another-turn");
+        assertFalse(service.settleCodexSteer(terminal));
+        assertEquals(1, service.pendingCount());
+        terminal.addProperty("turnId", "turn-1");
+        assertTrue(service.settleCodexSteer(terminal));
+        assertFalse(service.settleCodexSteer(terminal));
+        assertEquals(0, service.pendingCount());
     }
 
     /** Without a session id there is nothing to steer into. */
@@ -254,7 +325,7 @@ public class SessionSteerServiceTest {
         service.steer("claude", SESSION_ID, "e", "s-2", "b", null).get(5, TimeUnit.SECONDS);
         bridge.answer = null;
         service.steer("claude", SESSION_ID, "e", "s-3", "c", null).get(5, TimeUnit.SECONDS);
-        service.steer("codex", SESSION_ID, "e", "s-4", "d", null).get(5, TimeUnit.SECONDS);
+        service.steer("grok", SESSION_ID, "e", "s-4", "d", null).get(5, TimeUnit.SECONDS);
 
         assertEquals(4, receipts.size());
         // Pin each receipt's own status/reason, not just the count: a path that
@@ -281,6 +352,75 @@ public class SessionSteerServiceTest {
         assertEquals("use the other file", contextService.resolveReferences("use the other file"));
     }
 
+    /** Two concurrent attempts under the same id are dispatched exactly once:
+     *  the atomic claim answers the loser with duplicate_steer_id. */
+    @Test
+    public void concurrentDuplicateSteerIdIsDispatchedOnce() throws Exception {
+        RecordingBridge bridge = new RecordingBridge();
+        bridge.answer = accepted("steer-dup", "uuid-dup");
+        List<JsonObject> receipts = java.util.Collections.synchronizedList(new ArrayList<>());
+        SessionSteerService service = new SessionSteerService(bridge, receipts::add);
+        CountDownLatch firstDispatched = new CountDownLatch(1);
+        CountDownLatch releaseFirst = new CountDownLatch(1);
+        // Hold the winner inside the dispatch so the loser races against a
+        // genuinely in-flight attempt rather than a finished one.
+        bridge.dispatchHook = () -> {
+            firstDispatched.countDown();
+            releaseFirst.await();
+        };
+
+        Thread first = new Thread(() -> service.steer("claude", SESSION_ID, "e", "steer-dup", "a", null));
+        Thread second = new Thread(() -> service.steer("claude", SESSION_ID, "e", "steer-dup", "b", null));
+        first.start();
+        assertTrue("the winner must reach the dispatcher", firstDispatched.await(5, TimeUnit.SECONDS));
+        second.start();
+        second.join(5_000);
+
+        // The loser is answered without ever dispatching: the claim is atomic,
+        // so the same id cannot enqueue a second copy. The duplicate publishes
+        // no reject (review item 4): the original attempt's own receipt settles
+        // the row exactly once.
+        assertEquals("exactly one attempt may be dispatched", 1, bridge.dispatchCount.get());
+        releaseFirst.countDown();
+        first.join(5_000);
+        assertEquals(1, bridge.dispatchCount.get());
+    }
+
+    /** Steers for one session are serialized: a slow image steer blocks the
+     *  later text steer until its daemon write completes, so the daemon
+     *  receives them in click order. */
+    @Test
+    public void steersAreSerializedPerSession() throws Exception {
+        RecordingBridge bridge = new RecordingBridge();
+        bridge.answer = accepted("steer-a", "uuid-a");
+        List<JsonObject> receipts = java.util.Collections.synchronizedList(new ArrayList<>());
+        SessionSteerService service = new SessionSteerService(bridge, receipts::add);
+        CountDownLatch firstDispatched = new CountDownLatch(1);
+        CountDownLatch releaseFirst = new CountDownLatch(1);
+        bridge.dispatchHook = () -> {
+            if (firstDispatched.getCount() > 0) {
+                firstDispatched.countDown();
+                // A keeps the session write while its images are prepared.
+                releaseFirst.await();
+            }
+        };
+
+        Thread first = new Thread(() -> service.steer("claude", SESSION_ID, "e", "steer-a", "A image", null));
+        first.start();
+        assertTrue("A must dispatch first", firstDispatched.await(5, TimeUnit.SECONDS));
+        Thread second = new Thread(() -> service.steer("claude", SESSION_ID, "e", "steer-b", "B text", null));
+        second.start();
+        // B is already waiting for the session lock while A is still writing.
+        Thread.sleep(200);
+        assertEquals("B must wait for A to finish writing", 1, bridge.dispatchCount.get());
+        releaseFirst.countDown();
+        first.join(5_000);
+        second.join(5_000);
+
+        assertEquals(2, bridge.dispatchCount.get());
+        assertEquals("A before B", java.util.List.of("steer-a", "steer-b"), bridge.dispatchedIds);
+    }
+
     // ------------------------------------------------------------------ helpers
 
     private static JsonObject accepted(String steerId, String steerUuid) {
@@ -299,7 +439,64 @@ public class SessionSteerServiceTest {
         return result;
     }
 
+    /** Grants CLI-login runtime access without touching real account configuration. */
+    private static final class CodexTestSettings
+            extends com.github.claudecodegui.settings.CodemossSettingsService {
+        @Override
+        public String getCodexRuntimeAccessMode() {
+            return com.github.claudecodegui.settings.CodemossSettingsService
+                    .CODEX_RUNTIME_ACCESS_CLI_LOGIN;
+        }
+    }
+
+    /** Records a Codex request without starting a daemon. */
+    private static final class RecordingCodexBridge extends CodexSDKBridge {
+        volatile JsonObject answer;
+        int dispatchCount;
+
+        RecordingCodexBridge() {
+            // Override the real account configuration so this bridge reports an
+            // authorized runtime instead of resolving the user's actual settings.
+            setTestSettingsService(new CodexTestSettings());
+        }
+        String steerId;
+        String text;
+        String sessionId;
+        String epoch;
+        List<ClaudeSession.Attachment> attachments;
+
+        volatile String lastThreadId;
+        volatile String lastTurnId;
+
+        @Override
+        public CompletableFuture<JsonObject> steerLive(
+                String steerId,
+                String text,
+                List<ClaudeSession.Attachment> attachments,
+                String sessionEpoch,
+                String sessionId,
+                String threadId,
+                String turnId,
+                com.google.gson.JsonArray skills
+        ) {
+            dispatchCount++;
+            this.steerId = steerId;
+            this.text = text;
+            this.epoch = sessionEpoch;
+            this.sessionId = sessionId;
+            this.attachments = attachments;
+            this.lastThreadId = threadId;
+            this.lastTurnId = turnId;
+            return CompletableFuture.completedFuture(answer);
+        }
+    }
+
     /** Records the last request and answers with {@link #answer} (null = timeout). */
+    /** Hook that can wait on a latch while a steer is dispatching. */
+    interface SteerDispatchHook {
+        void run() throws InterruptedException;
+    }
+
     private static final class RecordingBridge extends ClaudeSDKBridge {
         volatile JsonObject answer;
         volatile Throwable failure;
@@ -315,6 +512,8 @@ public class SessionSteerServiceTest {
                 new java.util.concurrent.atomic.AtomicReference<>();
         final java.util.concurrent.atomic.AtomicReference<List<ClaudeSession.Attachment>> attachments =
                 new java.util.concurrent.atomic.AtomicReference<>();
+        volatile SteerDispatchHook dispatchHook;
+        final List<String> dispatchedIds = java.util.Collections.synchronizedList(new ArrayList<>());
 
         @Override
         public CompletableFuture<JsonObject> steerLive(
@@ -325,6 +524,15 @@ public class SessionSteerServiceTest {
                 String runtimeSessionEpoch
         ) {
             dispatchCount.incrementAndGet();
+            dispatchedIds.add(steerId);
+            SteerDispatchHook hook = dispatchHook;
+            if (hook != null) {
+                try {
+                    hook.run();
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+            }
             this.steerId.set(steerId);
             this.text.set(text);
             this.sessionId.set(sessionId);

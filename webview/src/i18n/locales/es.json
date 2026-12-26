@@ -89,6 +89,7 @@
     "optional": "Optional"
   },
   "chat": {
+    "codexImageRequired": "Codex no puede enviar {{file}}. Adjunta una imagen no vacía o quita el archivo.",
     "queueRecovery": {
       "label": "Recuperación de la cola",
       "retrying": "Reintentando la copia…",
@@ -136,11 +137,15 @@
       "reorderHint": "Arrastra para reordenar, o usa las flechas tras enfocar",
       "mergedIntoDraft": "El mensaje en cola se añadió al borrador actual",
       "attachmentsNotRestored": "Los archivos adjuntos del mensaje en cola no se restauraron",
+      "skillEditBlocked": "La habilidad no está disponible o entra en conflicto con el borrador. El mensaje sigue en la cola.",
       "editBlockedAttachments": "Sus archivos adjuntos no se pueden restaurar aquí, el mensaje se queda en la cola",
       "steerNow": "Insertar en el turno en curso",
       "steerLabel": "Insertar mensaje {{position}} en el turno",
       "steering": "Insertando en este turno…",
       "steered": "Insertado en este turno",
+      "steeredFailed": "No entregado",
+      "steeredUnconfirmed": "Enviado, sin confirmar",
+      "steerRejected": "Inserción rechazada",
       "requeueNow": "Volver a poner en la cola",
       "requeueConfirm": "Puede que este mensaje ya se haya ejecutado. Volver a ponerlo en la cola puede ejecutarlo una segunda vez. ¿Continuar?",
       "steer": "Insertar en el turno en curso",
@@ -153,6 +158,11 @@
       "badgeSteered": "Insertado en este turno",
       "badgePending": "Insertando en este turno…",
       "undelivered": "El mensaje insertado no se entregó. Permanece en la cola para que puedas enviarlo de nuevo.",
+      "undeliveredReason": {
+        "turn_failed": "el turno falló",
+        "cancelled": "el turno se canceló",
+        "deferred_to_next_turn": "se inició como un turno aparte"
+      },
       "rejected": {
         "no_active_turn": "No hay ningún turno en curso en el que insertar este mensaje.",
         "session_mismatch": "La sesión cambió antes de que se pudiera insertar este mensaje.",
@@ -163,7 +173,10 @@
         "attachment_limit": "Demasiados archivos adjuntos para insertar en un turno en curso (límite 10).",
         "message_too_large": "Este mensaje es demasiado grande para insertarlo en un turno en curso.",
         "unsupported_provider": "Este proveedor no puede insertar mensajes en un turno en curso.",
-        "duplicate_steer_id": "Este mensaje ya se insertó en el turno en curso, no lo repita."
+        "duplicate_steer_id": "Este mensaje ya se insertó en el turno en curso, no lo repita.",
+        "attachment_failed": "No se pudieron preparar los archivos adjuntos, por lo que este mensaje no se insertó en el turno en curso.",
+        "skill_requires_turn": "Habilidad para el próximo turno",
+        "codex_runtime_closed": "El entorno de ejecución de Codex se cerró antes de que se pudiera insertar este mensaje en el turno en curso."
       }
     },
     "closePreview": "Cerrar vista previa",

@@ -642,10 +642,10 @@ public class DaemonBridge {
         for (int attempt = 0; attempt < 2; attempt++) {
             if (startIfMissing) {
                 if (!ensureRunning()) {
-                    return failedCommand(new IOException("Daemon not running"));
+                    return failedCommand(new CommandNotWrittenException("Daemon not running"));
                 }
             } else if (!isAlive()) {
-                return failedCommand(new IOException("Daemon not running"));
+                return failedCommand(new CommandNotWrittenException("Daemon not running"));
             }
             DaemonGenerationContext context = daemonContext;
             if (context == null || !context.isActive() || !context.process.isAlive()) {
@@ -673,7 +673,7 @@ public class DaemonBridge {
             try {
                 synchronized (context.stdin) {
                     if (!context.isActive()) {
-                        throw new IOException("Daemon generation changed before write");
+                        throw new CommandNotWrittenException("Daemon generation changed before write");
                     }
                     context.stdin.write(request.toString());
                     context.stdin.newLine();
@@ -693,7 +693,14 @@ public class DaemonBridge {
 
             return future;
         }
-        return failedCommand(new IOException("Daemon generation changed before request"));
+        return failedCommand(new CommandNotWrittenException("Daemon generation changed before request"));
+    }
+
+    /** Failure before any part of a command could reach the daemon. */
+    public static final class CommandNotWrittenException extends IOException {
+        CommandNotWrittenException(String message) {
+            super(message);
+        }
     }
 
     private static CompletableFuture<Boolean> failedCommand(IOException error) {

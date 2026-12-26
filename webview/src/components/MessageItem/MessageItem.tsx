@@ -3,12 +3,14 @@ import type { TFunction } from 'i18next';
 import type { ClaudeMessage, ClaudeContentBlock, ToolResultBlock } from '../../types';
 
 import { isProviderNotConfiguredError } from './providerNotConfigured';
+import { displayTimestampMs } from '../../utils/chatTimestamp';
 import { matchErrorPattern } from '../../utils/errorMatcher';
 import { UserMessageHeader, AssistantMessageActions, MessageRoleLabel } from './MessageActionButtons';
 import { MessageDurationFooter } from './MessageDurationFooter';
 import { GroupedBlocksRenderer } from './GroupedBlocksRenderer';
 import { copyToClipboard } from '../../utils/copyUtils';
 import { quoteToChatInput } from '../../utils/quoteUtils';
+import type { RowRequests } from '../RequestJournal';
 import type { AssistantLayout } from './activityTimeline';
 import { groupBlocks, visibleBlocks } from './groupBlocks';
 import { ImageBlock } from './blocks/ImageBlock';
@@ -22,6 +24,7 @@ export interface MessageItemProps {
   message: ClaudeMessage;
   messageIndex: number;
   messageKey: string;
+  requests?: RowRequests;
   isLast: boolean;
   streamingActive: boolean;
   isThinking: boolean;
@@ -45,6 +48,7 @@ export const MessageItem = memo(function MessageItem({
   message,
   messageIndex,
   messageKey,
+  requests,
   isLast,
   streamingActive,
   isThinking,
@@ -263,7 +267,7 @@ export const MessageItem = memo(function MessageItem({
     >
       <UserMessageHeader
         messageType={message.type}
-        timestamp={message.timestamp}
+        timestamp={message.type === 'user' ? displayTimestampMs(message) : undefined}
         hasCopyableText={hasCopyableText}
         isQuoted={quotedMessageIndex === messageIndex}
         isCopied={copiedMessageIndex === messageIndex}
@@ -298,6 +302,7 @@ export const MessageItem = memo(function MessageItem({
           message={message}
           messageIndex={messageIndex}
           messageKey={messageKey}
+          requests={requests}
           t={t}
           getMessageText={getMessageText}
           findToolResult={findToolResult}

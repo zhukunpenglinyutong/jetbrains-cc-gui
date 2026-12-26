@@ -19,9 +19,11 @@ import type { UseWindowCallbacksOptions, UseMessageSenderOptions } from './hooks
 import type {
   SteerCallbacksApi,
   SteerQueueApi,
+  SteerTurn,
   SteerSenderApi,
 } from './hooks/useWindowCallbacks';
 import { isLocalContextCommand } from './hooks/useMessageSender';
+import { restoreQueuedCodexSkills } from './components/ChatInputBox/providers/dollarCommandProvider';
 import { hasNativeSideQuestionCommand } from './components/ChatInputBox/providers/slashCommandProvider';
 import { isLocalSideQuestionCommand } from './utils/sideQuestion';
 import { useCodexQuestionResponses } from './hooks/useCodexQuestionResponses';
@@ -259,6 +261,19 @@ export const useAppChatController = ({
   // It gates the steer action only; a stale copy would be a permission nobody
   // enforces, so nothing is cached beyond the current turn.
   const [steerCapabilities, setSteerCapabilities] = useState<{ steer: boolean }>({ steer: false });
+  // Native thread/turn the latest capability probe answered for. A steer is
+  // dispatched under this identity so a click that lags a turn change is
+  // refused by the daemon instead of rewriting the next turn (opinion 1).
+  const steerTurnRef = useRef<SteerTurn>({ threadId: '', turnId: '' });
+  useEffect(() => {
+    const target = steerTurnRef.current;
+    if ((target.threadId && target.threadId !== currentSessionId)
+        || (target.sessionId && target.sessionId !== currentSessionId)
+        || (currentProvider !== 'codex' && (target.requestId || target.runtimeSessionEpoch))) {
+      steerTurnRef.current = { threadId: '', turnId: '' };
+      setSteerCapabilities({ steer: false });
+    }
+  }, [currentSessionId, currentProvider]);
 
   // ── Session management ──
   const {
@@ -336,9 +351,13 @@ export const useAppChatController = ({
     steerSenderRef,
     steerCallbacksRef,
     applySteerCapabilities: setSteerCapabilities,
+    steerTurnRef,
     // A session/provider switch invalidates the previous runtime's answer; the
     // next turn's probe must advertise support again before the button renders.
-    resetSteerCapabilities: () => setSteerCapabilities({ steer: false }),
+    resetSteerCapabilities: () => {
+      setSteerCapabilities({ steer: false });
+      steerTurnRef.current = { threadId: '', turnId: '' };
+    },
   });
 
   // ── Message processing ──
@@ -398,7 +417,10 @@ export const useAppChatController = ({
     requeue: requeueMessageQueue,
     markSteering: markQueuedSteering,
     markSteered: markQueuedSteered,
+    markSteeredUnconfirmed: markQueuedSteeredUnconfirmed,
     markSteeredFailed: markQueuedSteeredFailed,
+    markSteeredRejected: markQueuedSteeredRejected,
+    removeSteeredRow: removeQueuedSteeredRow,
     restore: restoreQueuedMessage,
     isSteering: isQueuedRowSteering,
     prioritizeForSend,
@@ -420,7 +442,10 @@ export const useAppChatController = ({
     peekQueuedMessage,
     markSteering: markQueuedSteering,
     markSteered: markQueuedSteered,
+    markSteeredUnconfirmed: markQueuedSteeredUnconfirmed,
     markSteeredFailed: markQueuedSteeredFailed,
+    markSteeredRejected: markQueuedSteeredRejected,
+    removeSteeredRow: removeQueuedSteeredRow,
     restore: restoreQueuedMessage,
     isSteering: isQueuedRowSteering,
   };
@@ -428,7 +453,8 @@ export const useAppChatController = ({
 
   // The steer action is only offered during a live turn the runtime can accept
   // it into (design §2.1: the daemon owns the capability, nothing is cached).
-  const canSteer = !queueRecovery.paused && !queueRecovery.busy && currentProvider === 'claude' && loading && !claudeFollowUpActive
+  const canSteer = !queueRecovery.paused && !queueRecovery.busy
+    && (currentProvider === 'claude' || (currentProvider === 'codex' && !!steerTurnRef.current.runtimeSessionEpoch)) && loading && !claudeFollowUpActive
     && !sessionTransitionPending && steerCapabilities.steer;
   const handleSteerFromQueue = useCallback(
     (id: string) => canSteer ? steerCallbacksRef.current?.handleSteerFromQueue(id) ?? 'blocked' : 'blocked',
@@ -469,7 +495,12 @@ export const useAppChatController = ({
    * merge. Nothing is removed while the restore could still fail.
    */
   const handleEditQueuedMessage = useCallback((id: string) => {
-    const outcome = takeQueuedMessageForEdit(chatInputRef.current, queuedEditSource, id);
+    const outcome = takeQueuedMessageForEdit(chatInputRef.current, queuedEditSource, id,
+      currentProvider === 'codex' ? restoreQueuedCodexSkills : undefined);
+    if (outcome.status === 'skills-blocked') {
+      addToast(t('chat.queue.skillEditBlocked'), 'warning');
+      return;
+    }
     if (outcome.status === 'attachments-blocked') {
       // The message keeps its place: restoring it here would drop its files.
       addToast(t('chat.queue.editBlockedAttachments'), 'warning');
@@ -489,7 +520,7 @@ export const useAppChatController = ({
     if (restored.merged) {
       addToast(t('chat.queue.mergedIntoDraft'), 'info');
     }
-  }, [queuedEditSource, addToast, setDraftInput, t]);
+  }, [queuedEditSource, addToast, setDraftInput, t, currentProvider]);
 
   const onCodexAnswerUndelivered = useCallback(() => addToast(t('askUserQuestion.answerNotSent', {
     defaultValue: 'Your answer to the Codex question was not sent because another chat is open now. '
@@ -572,7 +603,7 @@ export const useAppChatController = ({
       enqueueMessage(content, attachments, metadata);
       return;
     }
-    const dispatch = hookHandleSubmit(content, attachments, metadata?.fileReferences);
+    const dispatch = hookHandleSubmit(content, attachments, metadata?.fileReferences, metadata);
     if (dispatch === 'blocked' || dispatch === 'refused') {
       enqueueMessage(content, attachments, metadata, dispatch === 'refused' ? 'refused' : { retryKey: queueRetryKey });
     } else if (dispatch === 'started') {

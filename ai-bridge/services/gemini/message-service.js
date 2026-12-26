@@ -81,7 +81,8 @@ import {
   emitToolUseMessage,
   emitUsage,
   endStream,
-  isNonEmptySessionId,
+  normalizeSessionId,
+  rejectInvalidResume,
 } from '../../utils/marker-protocol.js';
 import {
   getRealHomeDir,
@@ -152,11 +153,19 @@ const CHECKPOINT_STEP_TYPE = 23;
  * @returns {string} trimmed id or ''
  */
 export function normalizeConversationId(value) {
-  if (typeof value !== 'string') return '';
-  const trimmed = value.trim();
+  const trimmed = normalizeSessionId(value);
   if (!trimmed || trimmed === 'undefined' || trimmed === 'null') return '';
   if (trimmed.startsWith('-')) return '';
-  return isNonEmptySessionId(trimmed) ? trimmed : '';
+  return trimmed;
+}
+
+/** Keep the Gemini failure footer alongside the marker stream in both transports. */
+export function rejectInvalidGeminiResume(sessionId) {
+  const rejection = rejectInvalidResume(sessionId);
+  if (rejection) {
+    console.log(JSON.stringify({ success: false, error: rejection.error, details: { status: 'INVALID_SESSION_ID' } }));
+  }
+  return rejection;
 }
 
 /**
@@ -1368,6 +1377,8 @@ export async function sendMessage({
   postResultKillDelayMs,
 } = {}, { signal } = {}) {
   if (signal?.aborted) return { outcome: 'cancelled' };
+  const rejection = rejectInvalidGeminiResume(sessionId);
+  if (rejection) return rejection;
   beginStream();
   const showThinking = thinkingEnabled(thinking);
 

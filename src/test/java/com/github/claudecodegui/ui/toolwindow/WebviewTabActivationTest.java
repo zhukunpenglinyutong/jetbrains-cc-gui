@@ -4,12 +4,16 @@ import org.cef.browser.CefBrowser;
 import org.junit.Test;
 
 import javax.swing.JPanel;
+import javax.swing.SwingUtilities;
+import javax.swing.Timer;
 import java.awt.Component;
 import java.awt.Rectangle;
 import java.lang.reflect.Proxy;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -23,6 +27,74 @@ import static org.junit.Assert.assertTrue;
  * timeout ownership across lifecycle changes.
  */
 public class WebviewTabActivationTest {
+
+    @Test
+    public void osrResizeNotifiesImmediatelyAndCoalescesToTheFinalNativeBounds() throws Exception {
+        RecordingComponent surface = new RecordingComponent();
+        List<Integer> widths = new ArrayList<>();
+        CountDownLatch resized = new CountDownLatch(2);
+        OsrResizeNotifier notifier = new OsrResizeNotifier(surface, () -> true, () -> {
+            assertTrue(SwingUtilities.isEventDispatchThread());
+            widths.add(surface.getWidth());
+            resized.countDown();
+        });
+        SwingUtilities.invokeAndWait(() -> {
+            surface.setSize(400, 600);
+            notifier.resized(new JPanel());
+            assertTrue(widths.isEmpty());
+            notifier.resized(surface);
+            assertEquals(List.of(400), widths);
+            for (int width = 401; width <= 410; width++) {
+                surface.setSize(width, 600);
+                notifier.resized(surface);
+            }
+            assertEquals(List.of(400), widths);
+        });
+        assertTrue(resized.await(5, TimeUnit.SECONDS));
+        SwingUtilities.invokeAndWait(() -> {
+            notifier.resized(surface);
+            notifier.stop();
+            assertEquals(List.of(400, 410), widths);
+        });
+    }
+
+    @Test
+    public void osrResizeSkipsHiddenEmptyInactiveAndUnboundSurfaces() throws Exception {
+        CountDownLatch settled = new CountDownLatch(1);
+        AtomicInteger calls = new AtomicInteger();
+        SwingUtilities.invokeAndWait(() -> {
+            RecordingComponent surface = new RecordingComponent();
+            AtomicBoolean active = new AtomicBoolean(true);
+            OsrResizeNotifier notifier = new OsrResizeNotifier(surface, active::get, calls::incrementAndGet);
+            surface.setSize(0, 600);
+            notifier.resized(surface);
+            surface.setSize(400, 600);
+            surface.surfaceShowing = false;
+            notifier.resized(surface);
+            surface.surfaceShowing = true;
+            active.set(false);
+            notifier.resized(surface);
+            assertEquals(0, calls.get());
+
+            active.set(true);
+            notifier.resized(surface);
+            surface.setSize(400, 601);
+            notifier.resized(surface);
+            notifier.stop();
+            // The replacement loses eligibility before its trailing resize runs.
+            AtomicBoolean replacementActive = new AtomicBoolean(true);
+            OsrResizeNotifier second = new OsrResizeNotifier(surface, replacementActive::get, calls::incrementAndGet);
+            second.resized(surface);
+            surface.setSize(400, 602);
+            second.resized(surface);
+            replacementActive.set(false);
+            Timer barrier = new Timer(80, event -> settled.countDown());
+            barrier.setRepeats(false);
+            barrier.start();
+        });
+        assertTrue(settled.await(5, TimeUnit.SECONDS));
+        assertEquals(2, calls.get());
+    }
 
     /** Verifies that a windowed JCEF surface reapplies native bounds without toggling visibility. */
     @Test

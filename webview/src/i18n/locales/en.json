@@ -127,6 +127,7 @@
     "optional": "Optional"
   },
   "chat": {
+    "codexImageRequired": "Codex cannot send {{file}}. Attach a nonempty image or remove the file.",
     "queueRecovery": {
       "label": "Queue recovery",
       "retrying": "Retrying backup…",
@@ -174,11 +175,15 @@
       "reorderHint": "Drag to reorder, or focus and use arrow keys",
       "mergedIntoDraft": "Queued message added to the current draft",
       "attachmentsNotRestored": "Attachments from the queued message were not restored",
+      "skillEditBlocked": "This skill is unavailable or conflicts with the draft. The message stays queued.",
       "editBlockedAttachments": "Its attachments cannot be restored here, so the message stays in the queue",
       "steerNow": "Insert into the running turn",
       "steerLabel": "Steer message {{position}}",
       "steering": "Inserting into this turn…",
       "steered": "Inserted into this turn",
+      "steeredFailed": "Not delivered",
+      "steeredUnconfirmed": "Sent, not confirmed",
+      "steerRejected": "Insertion refused",
       "requeueNow": "Put back in the queue",
       "requeueConfirm": "This message may already have been executed. Putting it back in the queue can run it a second time. Continue?",
       "steer": "Insert into the running turn",
@@ -190,7 +195,13 @@
       "badgeUnconfirmed": "Sent, not confirmed",
       "badgeSteered": "Inserted into this turn",
       "badgePending": "Inserting into this turn…",
+      "commandBlocked": "This command cannot be inserted into a running turn.",
       "undelivered": "A steered message was not delivered. It stays in the queue so you can send it again.",
+      "undeliveredReason": {
+        "turn_failed": "the turn failed",
+        "cancelled": "the turn was cancelled",
+        "deferred_to_next_turn": "it started a separate turn"
+      },
       "rejected": {
         "no_active_turn": "There is no running turn to insert this message into.",
         "session_mismatch": "The session changed before this message could be inserted.",
@@ -201,7 +212,10 @@
         "attachment_limit": "Too many attachments to insert into a running turn (limit 10).",
         "message_too_large": "This message is too large to insert into a running turn.",
         "unsupported_provider": "This provider cannot insert messages into a running turn.",
-        "duplicate_steer_id": "This message was already steered into the running turn."
+        "duplicate_steer_id": "This message was already steered into the running turn.",
+        "attachment_failed": "The attachments could not be prepared, so this message was not inserted into the running turn.",
+        "skill_requires_turn": "Skill queued for the next turn",
+        "codex_runtime_closed": "The Codex runtime closed before this message could be inserted into the running turn."
       }
     },
     "closePreview": "Close preview",
@@ -2251,6 +2265,15 @@
     "firstHint": "History is processed locally. Progress is saved when you leave."
   },
   "mcp": {
+    "syncPending": "Configuration saved. Check settings.json for invalid JSON or conflicting MCP entries before retrying sync.",
+    "retrySync": "Retry sync",
+    "checkResult": "No response. Check the refreshed list before retrying.",
+    "source": "Edit scope",
+    "projectSource": "Project",
+    "globalSource": "Global",
+    "globalEnableRequired": "This server is disabled globally. Enable it in the global Claude configuration first.",
+    "globalDisabled": "Disabled globally",
+    "projectDisabled": "Disabled in this project",
     "nativeToolCount": "{{count}} tools",
     "nativeRuntime": {
       "notStarted": "Not started",

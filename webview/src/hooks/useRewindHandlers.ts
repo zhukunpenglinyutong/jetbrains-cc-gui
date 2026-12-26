@@ -4,7 +4,7 @@ import type { ClaudeMessage } from '../types';
 import type { RewindRequest } from '../components/RewindDialog';
 import type { RewindableMessage } from '../components/RewindSelectDialog';
 import { rewindFiles } from '../utils/bridge';
-import { formatTime } from '../utils/helpers';
+import { displayTimestampMs } from '../utils/chatTimestamp';
 
 export interface UseRewindHandlersOptions {
   t: TFunction;
@@ -90,7 +90,7 @@ export function useRewindHandlers(options: UseRewindHandlersOptions): UseRewindH
 
     // Get display content for the dialog
     const content = targetMessage.content || getMessageText(targetMessage);
-    const timestamp = targetMessage.timestamp ? formatTime(targetMessage.timestamp) : undefined;
+    const timestamp = displayTimestampMs(targetMessage);
 
     setCurrentRewindRequest({
       sessionId: currentSessionId,

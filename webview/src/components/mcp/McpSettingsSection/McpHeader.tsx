@@ -8,6 +8,7 @@ export interface McpHeaderProps {
   t: (key: string, options?: Record<string, unknown>) => string;
   logCount: number;
   loading: boolean;
+  canAdd: boolean;
   statusLoading: boolean;
   showDropdown: boolean;
   onToggleDropdown: () => void;
@@ -23,6 +24,7 @@ export function McpHeader({
   t,
   logCount,
   loading,
+  canAdd,
   statusLoading,
   showDropdown,
   onToggleDropdown,
@@ -67,12 +69,12 @@ export function McpHeader({
           <span className={`codicon codicon-sync ${loading || statusLoading ? 'spinning' : ''}`}></span>
         </button>
         <div className="add-dropdown" ref={dropdownRef}>
-          <button className="add-btn" onClick={onToggleDropdown}>
+          <button className="add-btn" onClick={onToggleDropdown} disabled={!canAdd}>
             <span className="codicon codicon-add"></span>
             {t('mcp.add')}
             <span className="codicon codicon-chevron-down"></span>
           </button>
-          {showDropdown && (
+          {canAdd && showDropdown && (
             <div className="dropdown-menu">
               <div className="dropdown-item" onClick={onAddManual}>
                 <span className="codicon codicon-json"></span>

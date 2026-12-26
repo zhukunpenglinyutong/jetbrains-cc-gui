@@ -9,6 +9,7 @@ import {
 import type { MessageListRevealHandle } from './components/ConversationSearch/types';
 import { ToastContainer } from './components/Toast';
 import { CliUpdateProvider } from './components/CliUpdate/CliUpdateProvider';
+import { ChatTimeProvider } from './components/ChatTimestamp';
 import { AppHeader } from './components/AppHeader';
 import { AppSettingsOverlay } from './components/AppSettingsOverlay';
 import { AppChatArea } from './components/AppChatArea';
@@ -115,9 +116,10 @@ const App = () => {
 
   // ── Render ──
   return (
+    <ChatTimeProvider messageCount={mergedMessages.length}>
     <SubagentStateContext.Provider value={allSubagents}>
       <ModelConfigTogglesContext.Provider value={modelConfigTogglesCtxValue}>
-      <RequestJournalProvider>
+      <RequestJournalProvider provider={model.currentProvider}>
       <ToastContainer messages={toasts} onDismiss={dismissToast} />
       <AppHeader
         sessionTitle={sessionTitle}
@@ -261,7 +263,6 @@ const App = () => {
         onRewindCancel={handleRewindCancel}
         currentProvider={model.currentProvider}
         permissionDialogTimeoutSeconds={permissionDialogTimeoutSeconds}
-        onModeSelect={model.handleModeSelect}
       />
       {currentView !== 'settings' ? (
         <SideQuestionPanel
@@ -272,6 +273,7 @@ const App = () => {
       </RequestJournalProvider>
       </ModelConfigTogglesContext.Provider>
     </SubagentStateContext.Provider>
+    </ChatTimeProvider>
   );
 };
 

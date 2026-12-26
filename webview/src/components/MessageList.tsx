@@ -1,8 +1,9 @@
-import { useRequestRecords, RequestRecords } from './RequestJournal';
+import { FALLBACK_SLOT, RequestRecords, useRequestRecords } from './RequestJournal';
 import { Fragment, memo, useState, useEffect, useLayoutEffect, useRef, useMemo, useCallback, forwardRef, useImperativeHandle } from 'react';
 import type { TFunction } from 'i18next';
 import type { ClaudeMessage, ClaudeContentBlock, CodexHistoryPageInfo, ToolResultBlock } from '../types';
 import { sendBridgeEvent } from '../utils/bridge';
+import { linkAddressForCopy } from '../utils/linkify';
 import { hasSameMessagePrefix } from '../utils/messageTail';
 import { MessageItem } from './MessageItem';
 import type { DirectoryPage } from '../hooks/useHistoryDirectory';
@@ -32,11 +33,26 @@ function isHumanUserMessage(message: ClaudeMessage): boolean {
     typeof nestedMessage === 'object' && nestedMessage !== null ? nestedMessage.content : undefined
   );
 
-  if (message.steered || raw?.steered === true || raw?.isCompactSummary || raw?.isMeta || raw?.toolUseResult) return false;
+  // A steer correction continues the turn it was injected into. Counting it as
+  // a human turn start would split one turn at the steer boundary, so the
+  // directory preview of that turn shows the prompt and corrections without
+  // the answer (the paging boundary hides everything before it). Every row
+  // carrying a steer identity — live bubble, pending badge, unconfirmed
+  // backstop, or the persisted copy — stays inside its original turn. A
+  // deferred steer is the exception: the CLI ran it as a separate turn, so it
+  // starts that turn (mirrors turnScope's continuesTurn rule).
+  // A row the history already marks as deferred (Java writes raw.steered =
+  // false beside the attempt id) ran as its own turn, exactly like the live
+  // steerDeferred flag.
+  const steerDeferredRow = message.steerDeferred === true || raw?.steered === false;
+  const steerContinuesTurn = !steerDeferredRow && (message.steered === true
+    || raw?.steered === true
+    || !!message.steerId || !!raw?.steerId || message.steerPending === true || message.steerUnconfirmed === true);
+  if (steerContinuesTurn || raw?.isCompactSummary || raw?.isMeta || raw?.toolUseResult) return false;
   if (Array.isArray(rawContent)) {
     return rawContent.some((block) => block
       && typeof block === 'object'
-      && (block.type === 'text' || block.type === 'image'));
+      && (block.type === 'text' || block.type === 'image' || block.type === 'attachment'));
   }
 
   return message.content !== '[tool_result]';
@@ -92,6 +108,7 @@ export interface TurnWindow {
 interface MessageListProps {
   messages: ClaudeMessage[];
   messageKeys: readonly string[];
+  messageScope?: string;
   streamingActive: boolean;
   isThinking: boolean;
   loading: boolean;
@@ -117,6 +134,7 @@ interface MessageListProps {
 export const MessageList = memo(forwardRef<MessageListRevealHandle, MessageListProps>(function MessageList({
   messages,
   messageKeys,
+  messageScope,
   streamingActive,
   isThinking,
   loading,
@@ -179,9 +197,9 @@ export const MessageList = memo(forwardRef<MessageListRevealHandle, MessageListP
 
   // A provider switch can reuse a session ID. Reset both the visible window
   // and the disk cursor before rendering a different conversation.
-  const sessionIdentity = currentSessionId != null
+  const sessionIdentity = messageScope ?? (currentSessionId != null
     ? `session:${currentProvider}:${currentSessionId}`
-    : `boundary:${currentProvider}:${getFirstMessageBoundaryKey(messages[0]) ?? ''}`;
+    : `boundary:${currentProvider}:${getFirstMessageBoundaryKey(messages[0]) ?? ''}`);
   const [prevSessionIdentity, setPrevSessionIdentity] = useState(sessionIdentity);
   if (prevSessionIdentity !== sessionIdentity) {
     setPrevSessionIdentity(sessionIdentity);
@@ -360,7 +378,9 @@ export const MessageList = memo(forwardRef<MessageListRevealHandle, MessageListP
     () => new WeakMap<ClaudeMessage, { messageIndex: number; signature: string }>(),
     [getContentBlocks, findToolResult, currentSessionId],
   );
-  const { records, pendingAt } = useRequestRecords(sessionIdentity, messageKeys.at(-1));
+  const requests = useRequestRecords(
+    sessionIdentity, messageKeys, userTurnStartIndexes, timeline.layouts,
+  );
   let turnAnchor = '';
   return (
     // The root carries the conversation zoom so Ctrl+wheel scales messages only, never the input area.
@@ -375,7 +395,7 @@ export const MessageList = memo(forwardRef<MessageListRevealHandle, MessageListP
             // text selection so right-clicking a link alone still offers it.
             ...(ctxMenu.linkHref ? [{
               label: t('contextMenu.copyLink', 'Copy Link Address'),
-              action: () => copySelection(null, ctxMenu.linkHref ?? ''),
+              action: () => copySelection(null, linkAddressForCopy(ctxMenu.linkHref ?? '')),
             }] : []),
             ...(ctxMenu.selectedText ? [
               { label: t('contextMenu.quote', 'Quote'), action: () => quoteToChatInput(ctxMenu.selectedText) },
@@ -418,6 +438,8 @@ export const MessageList = memo(forwardRef<MessageListRevealHandle, MessageListP
       {visibleMessages.map((message, visibleIndex) => {
         const messageIndex = shouldCollapse ? visibleIndex + collapsedCount : visibleIndex;
         const messageKey = messageKeys[messageIndex];
+        const rowRequests = requests.get(messageKey);
+        const fallback = rowRequests?.get(FALLBACK_SLOT);
         if (message.type === 'user') turnAnchor = messageKey;
         const layout = timeline.layouts.get(messageIndex);
         let cachedSignature = toolSignatureCache.get(message);
@@ -440,6 +462,7 @@ export const MessageList = memo(forwardRef<MessageListRevealHandle, MessageListP
             message={message}
             messageIndex={messageIndex}
             messageKey={messageKey}
+            requests={rowRequests}
             isLast={messageIndex === messages.length - 1}
             streamingActive={streamingActive}
             isThinking={isThinking}
@@ -455,9 +478,7 @@ export const MessageList = memo(forwardRef<MessageListRevealHandle, MessageListP
             currentProvider={currentProvider}
             detailedOutputEnabled={detailedOutputEnabled}
           />
-          {(records.has(messageKey) || pendingAt === messageKey) && (
-            <RequestRecords records={records.get(messageKey)} pending={pendingAt === messageKey} />
-          )}
+          {fallback && <RequestRecords {...fallback} />}
           </Fragment>
         );
       })}

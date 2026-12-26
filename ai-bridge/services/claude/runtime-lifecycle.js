@@ -516,7 +516,7 @@ async function createRuntime(requestContext, callbacks) {
   options.hooks = {
     ...(options.hooks || {}),
     PreToolUse: [{
-      hooks: [input => withExecutionScope(runtime.permissionModeState.executionScope, () => preToolUse(input))]
+      hooks: [(...args) => withExecutionScope(runtime.permissionModeState.executionScope, () => preToolUse(...args))]
     }]
   };
 

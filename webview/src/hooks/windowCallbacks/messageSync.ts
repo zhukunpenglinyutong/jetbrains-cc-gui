@@ -10,7 +10,7 @@ import type { MutableRefObject } from 'react';
 import type { ClaudeContentOrResultBlock, ClaudeMessage, ClaudeRawMessage } from '../../types';
 import { deepEqual } from '../../utils/deepEqual';
 import { isCompactBoundaryMessage } from '../../utils/messageUtils';
-import { parseRawMessage } from '../../utils/rawMessage';
+import { parseRawMessage, sameUserIdentity, userIdentityPair } from '../../utils/rawMessage';
 import {
   findLatestConversationTurnStart, findStreamingAssistantIndex, getStreamingTurnRole,
   isCompactionRow, isSteeredUserMessage, isToolResultOnlyUserMessage,
@@ -97,20 +97,6 @@ export const preserveMessageIdentity = (
 
   return nextWithStableTimestamp;
 };
-
-/** A missing identity allows text fallback. A conflicting one rules it out. */
-const sameUserIdentity = (
-  a: Record<string, unknown> | null,
-  b: Record<string, unknown> | null,
-): boolean | undefined => {
-  for (const key of ['clientMessageId', 'uuid']) {
-    const left = a?.[key];
-    const right = b?.[key];
-    if (typeof left === 'string' && left && typeof right === 'string' && right) return left === right;
-  }
-  return undefined;
-};
-
 
 /**
  * Read a steer field (`steerId` / `steerPending`) from either the message or
@@ -245,6 +231,63 @@ const findSteerInsertIndex = (
 };
 
 /**
+ * Stamp a settled steer bubble's attempt identity onto the snapshot row that
+ * carries the same user text.
+ *
+ * A history reload normally restores the badge through the steer ledger (Java
+ * rewrites `raw.steered`/`raw.steerId` when the persisted item's client id is a
+ * recorded attempt). When the ledger entry is missing — e.g. the daemon wrote
+ * the steer but its RPC timed out, so no attempt id was ever recorded — the
+ * reloaded row arrives plain. Dropping the local bubble against it would then
+ * silently erase a badge the user already saw. Carry the bubble's identity onto
+ * exactly one plain text-matching user row (a second candidate makes the bind
+ * ambiguous, so nothing is stamped). The unconfirmed backstop flag travels with
+ * it so the badge stays honest about what was confirmed.
+ */
+const carrySteerIdentity = (
+  list: ClaudeMessage[],
+  bubble: ClaudeMessage,
+): ClaudeMessage[] => {
+  const steerId = getSteerIdOfMessage(bubble);
+  if (!steerId) return list;
+  const origin = parseRawMessage(bubble.raw);
+  const text = getUserMessageComparableContent(bubble);
+  if (!text) return list;
+  let matchIndex = -1;
+  for (let i = 0; i < list.length; i++) {
+    const row = list[i];
+    if (row.type !== 'user' || isToolResultOnlyUserMessage(row) || isCompactionRow(row)) continue;
+    // A row that already names a steer keeps its own provenance.
+    if (getSteerIdOfMessage(row) || isSteeredUserMessage(row)) continue;
+    const candidate = parseRawMessage(row.raw);
+    if (candidate?.clientMessageId && candidate.clientMessageId !== steerId) continue;
+    if (candidate?.codexThreadId && candidate.codexThreadId !== origin?.codexThreadId) continue;
+    if (candidate?.codexTurnId && candidate.codexTurnId !== origin?.codexTurnId) continue;
+    if (sameUserIdentity(origin, candidate) === false) continue;
+    if (getUserMessageComparableContent(row) !== text) continue;
+    if (matchIndex >= 0) return list;
+    matchIndex = i;
+  }
+  if (matchIndex < 0) return list;
+  const row = list[matchIndex];
+  const raw = parseRawMessage(row.raw);
+  // Stamp the attempt identity in raw only (the same shape the ledger rewrite
+  // produces): a top-level steerId would make this persisted backend row look
+  // like a webview-only bubble and break the backend index accounting of the
+  // tail-slice path.
+  const next: ClaudeMessage = {
+    ...row,
+    steered: true,
+    steerPending: false,
+    ...(bubble.steerUnconfirmed === true ? { steerUnconfirmed: true } : {}),
+    raw: { ...(raw && typeof raw === 'object' ? raw : {}), steered: true, steerId } as ClaudeRawMessage,
+  };
+  const result = list.slice();
+  result[matchIndex] = next;
+  return result;
+};
+
+/**
  * Keep every steer bubble that the snapshot does not carry.
  *
  * A steer bubble lives only in the transcript: the daemon drops the
@@ -254,7 +297,9 @@ const findSteerInsertIndex = (
  * since two steers can repeat the same words).
  *
  * Only legacy folds need text counts. A current steer, even before the first
- * delta, is replaced only by the persisted row carrying its attempt ID.
+ * delta, is replaced only by the persisted row carrying its attempt ID. When
+ * the snapshot DOES carry a matching plain row (the ledger lost the attempt),
+ * the bubble's identity is carried onto it instead of being dropped silently.
  */
 const keepSteerBubbles = (
   prevList: ClaudeMessage[],
@@ -292,7 +337,17 @@ const keepSteerBubbles = (
       if (text) {
         previousTextCounts ??= countUserTexts(prevList);
         nextTextCounts ??= countUserTexts(nextList);
-        if ((nextTextCounts.get(text) ?? 0) >= (previousTextCounts.get(text) ?? 0)) continue;
+        if ((nextTextCounts.get(text) ?? 0) >= (previousTextCounts.get(text) ?? 0)) {
+          // The snapshot's plain copy supersedes the bubble. When the reload
+          // replay could not stamp steer provenance onto that copy (the ledger
+          // entry is missing — e.g. the daemon wrote the steer but its RPC
+          // timed out, so no attempt id was recorded), dropping the bubble here
+          // would silently erase the badge the user already saw. Carry the
+          // attempt identity onto the matching row instead (opinion: keep the
+          // steer badge across reload with a matching user item).
+          kept = carrySteerIdentity(kept, message);
+          continue;
+        }
       }
     }
     let insertAt = findSteerInsertIndex(kept, message);
@@ -352,15 +407,23 @@ const appendLastOptimisticMessage = (
 
   const pendingRaw = parseRawMessage(pending.raw);
   const text = getUserMessageComparableContent(pending);
+  const pendingPair = userIdentityPair(pendingRaw);
+  let partialMatch = -1;
   let matchedIndex = -1;
   for (let i = nextList.length - 1; i >= 0; i--) {
     const candidate = nextList[i];
     // A steer row (local bubble or persisted copy) is never the backend copy of a normal send.
     if (candidate.type !== 'user' || isToolResultOnlyUserMessage(candidate)
         || getSteerIdOfMessage(candidate)) continue;
-    const identity = sameUserIdentity(pendingRaw, parseRawMessage(candidate.raw));
+    const candidateRaw = parseRawMessage(candidate.raw);
+    const identity = sameUserIdentity(pendingRaw, candidateRaw);
     if (identity) {
+      if (pendingPair && !userIdentityPair(candidateRaw)) {
+        if (partialMatch < 0) partialMatch = i;
+        continue;
+      }
       matchedIndex = i;
+      partialMatch = -1;
       break;
     }
     if (identity === false || matchedIndex >= 0 || getUserMessageComparableContent(candidate) !== text) continue;
@@ -375,6 +438,7 @@ const appendLastOptimisticMessage = (
     matchedIndex = i;
     if (!pendingRaw?.clientMessageId && !pendingRaw?.uuid) break;
   }
+  if (partialMatch >= 0) matchedIndex = partialMatch;
   if (matchedIndex < 0) return [...nextList, pending];
 
   const confirmed = nextList[matchedIndex];
@@ -390,7 +454,7 @@ const appendLastOptimisticMessage = (
     }
   }
 
-  const merged = withAttachments(confirmed, fileAttachments(pendingRaw));
+  const merged = withAttachments(confirmed, fileAttachments(pendingRaw), pendingRaw);
   if (merged === confirmed) return nextList;
   const result = [...nextList];
   result[matchedIndex] = merged;
@@ -400,7 +464,9 @@ const appendLastOptimisticMessage = (
 const fileAttachments = (raw: Record<string, unknown> | null) => getRawBlocks(raw).filter(block =>
   block && typeof block === 'object' && 'type' in block && block.type === 'attachment');
 
-const withAttachments = (confirmed: ClaudeMessage, attachments: unknown[]): ClaudeMessage => {
+const withAttachments = (
+  confirmed: ClaudeMessage, attachments: unknown[], source: Record<string, unknown> | null,
+): ClaudeMessage => {
   if (!attachments.length) return confirmed;
   const raw = parseRawMessage(confirmed.raw);
   const content = getRawBlocks(raw);
@@ -412,6 +478,13 @@ const withAttachments = (confirmed: ClaudeMessage, attachments: unknown[]): Clau
   if (missing.length === 0) return confirmed;
   const shape = raw && Array.isArray(raw.content) ? raw : { message: {}, ...raw };
   const merged = setRawBlocks(shape, [...missing, ...content]);
+  // Keep both confirmed IDs across partial snapshots so the next replay
+  // cannot move this file to a different send that shares just one ID.
+  if (source && sameUserIdentity(source, raw)) {
+    for (const field of ['clientMessageId', 'uuid'] as const) {
+      if (!merged[field] && typeof source[field] === 'string') merged[field] = source[field];
+    }
+  }
   return { ...confirmed, raw: merged };
 };
 
@@ -430,6 +503,8 @@ function indexUserMessages(messages: ClaudeMessage[]): Map<string, number> {
   for (const [i, row] of messages.entries()) {
     if (row.type !== 'user') continue;
     const raw = parseRawMessage(row.raw);
+    const pair = userIdentityPair(raw);
+    if (pair) positions.set(pair, i);
     if (raw?.clientMessageId) positions.set(`client:${raw.clientMessageId}`, i);
     if (raw?.uuid) positions.set(`uuid:${raw.uuid}`, i);
   }
@@ -445,18 +520,27 @@ const preserveConfirmedAttachments = (previous: ClaudeMessage[], next: ClaudeMes
     const raw = parseRawMessage(row.raw);
     const files = fileAttachments(raw);
     if (!files.length) continue;
+    const pair = userIdentityPair(raw);
     let target = index;
-    if (!next[index] || !sameConfirmedPrompt(row, next[index])) {
+    if (pair && pair !== userIdentityPair(parseRawMessage(next[index]?.raw))) {
+      positions ??= indexUserMessages(next);
+      target = positions.get(pair) ?? index;
+    }
+    if (!next[target] || !sameConfirmedPrompt(row, next[target])) {
       if (!raw?.clientMessageId && !raw?.uuid) continue;
       positions ??= indexUserMessages(next);
-      target = positions.get(`client:${raw.clientMessageId}`) ?? positions.get(`uuid:${raw.uuid}`) ?? -1;
+      target = (raw.uuid ? positions.get(`uuid:${raw.uuid}`) : undefined)
+        ?? (raw.clientMessageId ? positions.get(`client:${raw.clientMessageId}`) : undefined)
+        ?? -1;
       if (target < 0 || !sameUserIdentity(raw, parseRawMessage(next[target].raw))) continue;
     }
     const confirmed = next[target];
+    // A full match on a later source row supersedes a tentative weak match.
+    if (result[target] !== confirmed && (!pair || pair !== userIdentityPair(parseRawMessage(confirmed.raw)))) continue;
     if (getSteerIdOfMessage(confirmed) || isToolResultOnlyUserMessage(confirmed)
         || fileAttachments(parseRawMessage(confirmed.raw)).length) continue;
     if (result === next) result = [...next];
-    result[target] = withAttachments(confirmed, files);
+    result[target] = withAttachments(confirmed, files, raw);
   }
   return result;
 };

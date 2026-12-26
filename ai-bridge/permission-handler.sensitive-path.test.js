@@ -37,11 +37,12 @@ after(() => {
 test('a Bash command that runs a wrapper under ~/.claude/bin reaches the permission dialog', async () => {
   const javaSide = startJavaSide(true);
   try {
-    const result = await canUseTool('Bash', { command: '~/.claude/bin/gl-draft-note --body "looks good"' });
+    const result = await canUseTool('Bash', { command: '~/.claude/bin/gl-draft-note --body "looks good"' }, { toolUseID: 'bash-call-1' });
 
     assert.equal(result.behavior, 'allow');
     assert.equal(javaSide.requests().length, 1);
     assert.equal(javaSide.requests()[0].toolName, 'Bash');
+    assert.equal(javaSide.requests()[0].toolUseId, 'bash-call-1');
   } finally {
     javaSide.stop();
   }

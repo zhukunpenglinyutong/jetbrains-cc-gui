@@ -14,6 +14,11 @@ describe('native history identity merging', () => {
     const uncertain = { ...row('uncertain'), raw: { clientMessageId: 'client' }, isOptimistic: true };
     expect(mergeCodexHistory([row('old')], [uncertain])).toHaveLength(2);
   });
+  it('keeps a failed submission and its error together when prepending history', () => {
+    const prompt = { ...row('local'), raw: { clientMessageId: 'client' } };
+    const error: ClaudeMessage = { type: 'error', content: 'Startup failed', raw: prompt.raw };
+    expect(mergeCodexHistory([row('old')], [prompt, error])).toEqual([row('old'), prompt, error]);
+  });
   it('reconciles a native confirmation with the same client identity', () => {
     const optimistic = { ...row('local'), raw: { clientMessageId: 'client' } };
     const native = { ...row('native'), raw: { clientMessageId: 'client', codexItemId: 'item' } };

@@ -99,6 +99,27 @@ for (const variant of [
   });
 }
 
+test('quota details fade in at full size and respect reduced motion', async ({ page }) => {
+  await openUsage(page, 'zh');
+  // Freeze the entry so a fast animation cannot finish between Playwright calls.
+  await page.addStyleTag({ content: '.plan-usage-tooltip { animation-play-state: paused !important; }' });
+  await page.locator('.plan-usage-toggle').hover();
+
+  const popup = page.locator('.plan-usage-tooltip');
+  await expect(popup).toBeVisible();
+  const frames = await popup.evaluate(element => element.getAnimations().flatMap(animation =>
+    (animation.effect as KeyframeEffect).getKeyframes(),
+  ));
+  expect(frames.map(frame => frame.opacity)).toEqual(['0', '1']);
+  expect(frames.some(frame => frame.transform)).toBe(false);
+
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await expect(popup).toHaveCSS('animation-name', 'none');
+  await expect(popup).toHaveCSS('opacity', '1');
+  await page.mouse.move(0, 0);
+  await expect(popup).toBeHidden();
+});
+
 test('Claude usage falls back to the localized tooltip after losing its reading', async ({ page }) => {
   await openUsage(page, 'zh');
   await page.evaluate(() => {
@@ -209,6 +230,7 @@ for (const height of [550, 600]) {
     } finally {
       await page.mouse.up();
     }
+    await expect(summary).toBeFocused();
     await expect(tooltip).toBeVisible();
     await expectInsideViewport(page, tooltip);
     await page.screenshot({ path: testInfo.outputPath('usage-after-input-drag.png') });
