@@ -14,7 +14,10 @@
  */
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
+import { closeSync, mkdtempSync, openSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import {
   win32TreeKillArgs,
   killChildTree,
@@ -260,4 +263,76 @@ test('spawnCliSync runs a CLI synchronously and returns its output', () => {
   const result = spawnCliSync(process.execPath, ['-e', 'process.stdout.write("ok")'], { encoding: 'utf8', timeout: 10_000 });
   assert.equal(result.status, 0);
   assert.equal(result.stdout, 'ok');
+});
+
+test('unexpected SIGHUP without parent cancellation reports an error instead of succeeding', { skip: process.platform === 'win32' }, async () => {
+  const errors = [];
+  const result = await runCliStreaming({
+    bin: process.execPath,
+    args: ['-e', 'console.log("Partial"); process.kill(process.pid, "SIGHUP");'],
+    cwd: process.cwd(),
+    label: 'HangupCli',
+    onLine: () => {},
+    emitEndStream: false,
+    onError: (msg) => errors.push(msg),
+  });
+  assert.equal(result.signal, 'SIGHUP');
+  assert.equal(result.hadError, true);
+  assert.equal(errors.length, 1);
+  assert.match(errors[0], /SIGHUP/);
+});
+
+test('runCliStreaming exposes decoded stderrTail even when child exits 0', async () => {
+  const result = await runCliStreaming({
+    bin: process.execPath,
+    args: ['-e', 'process.stderr.write("Bad credentials\\n"); process.exit(0);'],
+    cwd: process.cwd(),
+    label: 'StderrCli',
+    onLine: () => {},
+    emitEndStream: false,
+    onError: () => {},
+  });
+  assert.equal(result.code, 0);
+  assert.equal(result.hadError, false);
+  assert.equal(result.stderrTail, 'Bad credentials');
+});
+
+
+test('unterminated CLI diagnostics cannot consume the error marker on merged output', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'cli-merged-output-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const outputPath = join(dir, 'output.log');
+  const fd = openSync(outputPath, 'w');
+  const diagnostic = 'provider diagnostic without a newline';
+  const runnerUrl = new URL('./cli-spawn.js', import.meta.url).href;
+  const script = `
+    import { runCliStreaming } from ${JSON.stringify(runnerUrl)};
+    const diagnostic = ${JSON.stringify(diagnostic)};
+    await runCliStreaming({
+      bin: process.execPath,
+      args: ['-e', 'process.stderr.write(' + JSON.stringify(diagnostic) + '); process.exitCode = 1'],
+      cwd: process.cwd(),
+      label: 'FakeCLI',
+      frameStderr: true,
+      onLine: () => {},
+    });
+  `;
+  let result;
+  try {
+    result = spawnSync(process.execPath, ['--input-type=module', '-e', script], {
+      stdio: ['ignore', fd, fd],
+      timeout: 10000,
+    });
+  } finally {
+    closeSync(fd);
+  }
+
+  assert.ifError(result.error);
+  assert.equal(result.status, 0);
+  const lines = readFileSync(outputPath, 'utf8').split(/\r?\n/);
+  const marker = '[SEND_ERROR] ';
+  const errors = lines.filter(line => line.startsWith(marker));
+  assert.equal(errors.length, 1, lines.join('\n'));
+  assert.equal(JSON.parse(errors[0].slice(marker.length)).error, `FakeCLI CLI exited with code 1\n${diagnostic}`);
+  assert.ok(lines.indexOf(errors[0]) < lines.indexOf('[STREAM_END]'));
 });

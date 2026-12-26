@@ -37,6 +37,22 @@ public class PromptEnhancerHandlerTimeoutTest {
     }
 
     @Test
+    public void cancellationDiscardsDraftWhileFailureKeepsIt() {
+        String error = "Provider reported an error\nDetails";
+        var cancelled = PromptEnhancerHandler.failureOutcome("draft", error, true);
+        assertFalse(cancelled.success);
+        assertFalse(cancelled.partial);
+        assertNull(cancelled.text);
+        assertEquals(error, cancelled.error);
+
+        var failed = PromptEnhancerHandler.failureOutcome("draft", error, false);
+        assertFalse(failed.success);
+        assertTrue(failed.partial);
+        assertEquals("draft", failed.text);
+        assertEquals(error, failed.error);
+    }
+
+    @Test
     public void buildUsageMeta_extractsProviderModelAndMode() {
         JsonObject config = new JsonObject();
         config.addProperty("effectiveProvider", "claude");

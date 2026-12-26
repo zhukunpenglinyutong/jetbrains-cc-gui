@@ -2,6 +2,7 @@ package com.github.claudecodegui.service.commit;
 
 import com.github.claudecodegui.bridge.EnvironmentConfigurator;
 import com.github.claudecodegui.bridge.NodeDetector;
+import com.github.claudecodegui.bridge.ProcessErrorMarker;
 import com.github.claudecodegui.bridge.ProcessManager;
 import com.github.claudecodegui.provider.claude.ClaudeSDKBridge;
 import com.github.claudecodegui.ui.toolwindow.ClaudeChatWindow;
@@ -179,7 +180,7 @@ public class CommitAIClient {
                         // generation and wrote the generated commit message into idea.log.
                         LOG.debug("[CommitAIClient] node: " + abbreviate(line));
                         if (line.startsWith("[COMMIT_ERROR]")) {
-                            errorMessage.append(line.substring("[COMMIT_ERROR]".length()).trim());
+                            errorMessage.append(ProcessErrorMarker.decodePayload(line.substring("[COMMIT_ERROR]".length())).message());
                         } else if (line.startsWith("[CONTENT_DELTA]")) {
                             String payload = line.substring("[CONTENT_DELTA]".length()).trim();
                             String delta = parseJsonString(payload);
