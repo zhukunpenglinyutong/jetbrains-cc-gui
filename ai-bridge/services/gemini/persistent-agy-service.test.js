@@ -26,6 +26,7 @@ import {
 import {
   extractStepToolResultText,
   readStoredToolResultText,
+  sendMessage as sendPrintMessage,
 } from './message-service.js';
 import {
   createAgyAcpTurnHandler,
@@ -642,6 +643,31 @@ test('ACP session/new cannot reuse a previous session ID when the response omits
   client.activeSessionId = FIRST_SESSION;
   client.request = async () => ({});
   await assert.rejects(client.ensureSession(), /did not return a sessionId/);
+  assert.equal(client.activeSessionId, '');
+});
+
+test('both Gemini transports reject multiline resumes with one error and a failure footer', async t => {
+  const lines = [];
+  t.mock.method(console, 'log', line => lines.push(line));
+  for (const send of [sendPrintMessage, sendMessagePersistent]) {
+    lines.length = 0;
+    const result = await send({ message: 'next', sessionId: FIRST_SESSION + '\n' });
+    assert.equal(result.outcome, 'error');
+    assert.equal(lines.filter(line => line.startsWith('[SEND_ERROR]')).length, 1);
+    assert.equal(JSON.parse(lines.at(-1)).details.status, 'INVALID_SESSION_ID');
+  }
+});
+
+test('ACP rejects malformed session IDs before reuse and on session creation', async () => {
+  const client = new AgyAcpClient({ bin: 'mock-agy' });
+  client.initialized = true;
+  client.activeSessionId = FIRST_SESSION;
+  client.request = async () => ({ sessionId: SECOND_SESSION + '\n' });
+  await assert.rejects(client.ensureSession({ sessionId: FIRST_SESSION + '\r' }), /sessionId/);
+  await assert.rejects(client.ensureSession(), /sessionId/);
+  assert.equal(client.activeSessionId, '');
+  client.initResult = { agentCapabilities: { loadSession: true } };
+  await assert.rejects(client.ensureSession({ sessionId: FIRST_SESSION }), /sessionId/);
   assert.equal(client.activeSessionId, '');
 });
 
@@ -1536,6 +1562,7 @@ test('setPermissionModePersistent requires matching runtime identity', async () 
     assert.equal(result.outcome, 'completed');
 
     for (const mismatchedIdentity of [
+      { ...identity, sessionId: FIRST_SESSION + '\n' },
       { ...identity, sessionId: SECOND_SESSION },
       { ...identity, runtimeSessionEpoch: 'other-epoch' },
       {},

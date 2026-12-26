@@ -28,6 +28,7 @@ import {
   createToolIds,
   emitToolUseMessage,
   isNonEmptySessionId,
+  rejectInvalidResume,
   safePromptArg,
 } from '../../utils/marker-protocol.js';
 import {
@@ -128,8 +129,7 @@ function parseKimiStreamLine(line) {
     case 'meta': {
       const metaType = typeof value.type === 'string' ? value.type : '';
       if (metaType === 'session.resume_hint') {
-        const sessionId = typeof value.session_id === 'string' ? value.session_id.trim() : '';
-        return sessionId ? { kind: 'session', sessionId } : { kind: 'other' };
+        return { kind: 'session', sessionId: value.session_id };
       }
       return { kind: 'other' };
     }
@@ -187,6 +187,7 @@ export async function sendMessage(
   _reasoningEffort = '',
   attachments = []
 ) {
+  if (rejectInvalidResume(sessionId)) return;
   beginStream();
 
   // Headless Kimi has no multimodal -p payload; inject absolute paths +
@@ -205,10 +206,7 @@ export async function sendMessage(
 
   const bin = resolveKimiCliPath();
   const args = buildKimiArgs({ message: promptText, sessionId, model });
-  const resolvedSessionId = isNonEmptySessionId(sessionId) ? sessionId.trim() : null;
-  if (resolvedSessionId) {
-    emitSessionId(resolvedSessionId);
-  }
+  emitSessionId(sessionId);
 
   logDebug('spawn', bin, args.filter((_, i) => args[i - 1] !== '--prompt').join(' '),
     `promptLen=${String(promptText || '').length}`);

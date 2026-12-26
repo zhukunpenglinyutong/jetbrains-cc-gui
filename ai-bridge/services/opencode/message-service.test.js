@@ -107,6 +107,18 @@ test('parseOpenCodeEvent classifies 1.18 part-typed events', () => {
   assert.ok(text.partId, 'part id present for delta dedup');
 });
 
+test('only OpenCode event and part IDs can identify the conversation', () => {
+  const parse = event => parseOpenCodeEvent(JSON.stringify(event)).sessionId;
+  for (const key of ['sessionID', 'sessionId', 'session_id']) {
+    assert.equal(parse({ [key]: ' ses_main ' }), 'ses_main');
+    assert.equal(parse({ part: { [key]: ' ses_main ' } }), 'ses_main');
+    assert.ok(!parse({ [key]: 'ses_main\n', part: { sessionID: 'ses_other' } }));
+    for (const field of ['input', 'output', 'metadata', 'result']) {
+      assert.ok(!parse({ type: 'tool_result', [field]: { [key]: 'ses_other' } }));
+    }
+  }
+});
+
 test('parseOpenCodeEvent surfaces structured errors', () => {
   const errorLine = JSON.stringify({
     type: 'error',
