@@ -3,6 +3,7 @@ import type { TFunction } from 'i18next';
 import type { ClaudeMessage, ClaudeContentBlock, ToolResultBlock } from '../../types';
 
 import { isProviderNotConfiguredError } from './providerNotConfigured';
+import { displayTimestampMs } from '../../utils/chatTimestamp';
 import { matchErrorPattern } from '../../utils/errorMatcher';
 import { UserMessageHeader, AssistantMessageActions, MessageRoleLabel } from './MessageActionButtons';
 import { MessageDurationFooter } from './MessageDurationFooter';
@@ -266,7 +267,7 @@ export const MessageItem = memo(function MessageItem({
     >
       <UserMessageHeader
         messageType={message.type}
-        timestamp={message.timestamp}
+        timestamp={message.type === 'user' ? displayTimestampMs(message) : undefined}
         hasCopyableText={hasCopyableText}
         isQuoted={quotedMessageIndex === messageIndex}
         isCopied={copiedMessageIndex === messageIndex}

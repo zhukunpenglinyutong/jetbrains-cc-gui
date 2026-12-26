@@ -10,6 +10,7 @@ import com.github.claudecodegui.provider.codex.CodexNativeHistoryReader;
 import com.github.claudecodegui.provider.codex.CodexSDKBridge;
 import com.github.claudecodegui.session.ClaudeSession;
 import com.github.claudecodegui.session.HistoryPrompt;
+import com.github.claudecodegui.session.MessageParser;
 import com.github.claudecodegui.session.SessionExecutionState;
 import com.github.claudecodegui.session.SessionState;
 import com.github.claudecodegui.util.JsUtils;
@@ -24,8 +25,6 @@ import com.intellij.openapi.diagnostic.Logger;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.time.Instant;
-import java.time.format.DateTimeParseException;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Base64;
@@ -1816,37 +1815,8 @@ public class HistoryMessageInjector {
         ClaudeSession.Message restored = raw != null
             ? new ClaudeSession.Message(messageType, content, raw.deepCopy())
             : new ClaudeSession.Message(messageType, content);
-        Long sourceTimestamp = parseFrontendTimestamp(frontendMsg);
-        if (sourceTimestamp != null) {
-            restored.timestamp = sourceTimestamp;
-        }
+        MessageParser.restoreFrontendTimestamp(restored, frontendMsg);
         return restored;
-    }
-
-    private static Long parseFrontendTimestamp(JsonObject frontendMsg) {
-        if (!frontendMsg.has("timestamp") || frontendMsg.get("timestamp").isJsonNull()) {
-            return null;
-        }
-        JsonElement timestamp = frontendMsg.get("timestamp");
-        if (!timestamp.isJsonPrimitive()) {
-            return null;
-        }
-        try {
-            if (timestamp.getAsJsonPrimitive().isNumber()) {
-                return timestamp.getAsLong();
-            }
-            String value = timestamp.getAsString();
-            if (value == null || value.isBlank()) {
-                return null;
-            }
-            try {
-                return Long.parseLong(value);
-            } catch (NumberFormatException ignored) {
-                return Instant.parse(value).toEpochMilli();
-            }
-        } catch (NumberFormatException | DateTimeParseException ignored) {
-            return null;
-        }
     }
 
     /**
