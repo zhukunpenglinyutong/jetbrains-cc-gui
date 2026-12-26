@@ -21,7 +21,7 @@ import {
 import { MESSAGE_MERGE_CACHE_LIMIT } from './messageMergeCache';
 import { clearStaleStreamEndedMarker, hasRecentlyEndedTurnId } from './streamMarkers';
 import { stripDesktopAttachmentEnvelope } from './desktopAttachmentEnvelope';
-import { parseRawMessage, sameUserIdentity } from './rawMessage';
+import { parseRawMessage, sameUserIdentity, userIdentityPair } from './rawMessage';
 
 // ---------------------------------------------------------------------------
 // Re-exports — keep messageUtils.ts as the public barrel so existing imports
@@ -56,7 +56,7 @@ export function getMessageKey(message: ClaudeMessage, index: number): string {
   return messageBaseKey(message, index, getMessageKeyAliases(message));
 }
 
-const aliasPriority = ['clientMessageId', 'uuid', 'turn', 'id', 'timestamp'] as const;
+const aliasPriority = ['pair', 'clientMessageId', 'uuid', 'turn', 'id', 'timestamp'] as const;
 type MessageAliases = ReturnType<typeof getMessageKeyAliases>;
 
 interface MessageKeyRecord {
@@ -74,6 +74,7 @@ export interface MessageKeySnapshot {
 function getMessageKeyAliases(message: ClaudeMessage) {
   const raw = parseRawMessage(message.raw);
   return {
+    pair: message.type === 'user' ? userIdentityPair(raw) : undefined,
     // Confirmation can replace the browser timestamp before Claude assigns a UUID.
     clientMessageId: message.type === 'user' && typeof raw?.clientMessageId === 'string' && raw.clientMessageId
       ? raw.clientMessageId : undefined,
@@ -97,6 +98,15 @@ function canReuseMessageKey(previous: MessageKeyRecord, message: ClaudeMessage, 
     && (message.type !== 'user' || sameUserIdentity(previous.aliases, aliases) !== false);
 }
 
+// A partial replay must not erase a previously confirmed identity.
+function retainUserAliases(previous: MessageKeyRecord, aliases: MessageAliases): MessageAliases {
+  if (previous.message.type !== 'user' || aliases.pair) return aliases;
+  aliases.clientMessageId ??= previous.aliases.clientMessageId;
+  aliases.uuid ??= previous.aliases.uuid;
+  aliases.pair = userIdentityPair(aliases);
+  return aliases;
+}
+
 // On a streaming edit each unchanged prefix row already owns its exact
 // identity match. Only the final record is still available for alias matching.
 function reconcileTailEdit(
@@ -114,7 +124,7 @@ function reconcileTailEdit(
   if (!canReuseMessageKey(old, messages[last], aliases)) return;
   if (!aliasPriority.some(field => aliases[field] !== undefined && aliases[field] === old.aliases[field])) return;
   const records = previous.records.slice();
-  records[last] = { message: messages[last], key: old.key, aliases };
+  records[last] = { message: messages[last], key: old.key, aliases: retainUserAliases(old, aliases) };
   return { ...previous, records };
 }
 
@@ -156,8 +166,11 @@ export function reconcileMessageKeys(
     for (const record of records) {
       const matched = previousByMessage.get(record.message)
         ?.find((candidate) => !usedPreviousRecords.has(candidate));
-      if (!matched) continue;
+      // A reused partial object can coexist with its fully identified
+      // confirmation after a prepend. Reserve the pair before matching it.
+      if (!matched || (matched.aliases.pair && !record.aliases.pair)) continue;
       record.key = matched.key;
+      record.aliases = matched.aliases;
       usedPreviousRecords.add(matched);
       usedKeys.add(matched.key);
     }
@@ -180,6 +193,7 @@ export function reconcileMessageKeys(
           && canReuseMessageKey(candidate, record.message, record.aliases));
         if (!matched) continue;
         record.key = matched.key;
+        retainUserAliases(matched, record.aliases);
         usedPreviousRecords.add(matched);
         usedKeys.add(matched.key);
       }

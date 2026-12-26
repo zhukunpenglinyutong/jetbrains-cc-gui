@@ -36,7 +36,7 @@ function isHumanUserMessage(message: ClaudeMessage): boolean {
   if (Array.isArray(rawContent)) {
     return rawContent.some((block) => block
       && typeof block === 'object'
-      && (block.type === 'text' || block.type === 'image'));
+      && (block.type === 'text' || block.type === 'image' || block.type === 'attachment'));
   }
 
   return message.content !== '[tool_result]';

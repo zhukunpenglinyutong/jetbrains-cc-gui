@@ -77,6 +77,23 @@ describe('useRequestRecords', () => {
     expect(slot('a1')).toBeUndefined();
   });
 
+  it.each(['pending', 'answered'])('binds a %s question when its turn arrives in a later snapshot', timing => {
+    const earlier = { ...empty, keys: ['u1', 'a1'], turns: [0] };
+    const full = { ...snapshot, layouts: new Map([[3, question]]) };
+    const { slot, rerender, labels, decide } = renderRecords(timing === 'pending' ? earlier : empty);
+    if (timing === 'answered') decide('Green', empty);
+    rerender(earlier);
+    rerender(full);
+    if (timing === 'pending') {
+      expect(slot('a2', 0)?.pending).toBe(true);
+      decide('Green', full);
+    }
+    expect(labels('a2', 0)).toEqual(['Green']);
+    expect(slot('a1')).toBeUndefined();
+    rerender({ ...full, keys: [...full.keys, 'u3', 'a3'], turns: [0, 2, 4], layouts: new Map([[5, question]]) });
+    expect(slot('a3', 0)).toBeUndefined();
+  });
+
   it('keeps unchanged call slots stable while streaming and clears them on session change', () => {
     const { result, rerender, decide } = renderRecords(snapshot);
     decide('Green', snapshot);

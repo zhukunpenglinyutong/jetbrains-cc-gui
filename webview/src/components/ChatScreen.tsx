@@ -1,5 +1,6 @@
+import { useJournalKeys } from './RequestJournal';
 import { QueueRecoveryNotice } from './QueueRecoveryNotice';
-import { type RefObject, useCallback, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { type RefObject, useCallback, useLayoutEffect, useMemo, useState, useSyncExternalStore } from 'react';
 import { useTranslation } from 'react-i18next';
 import { ChatInputBox } from './ChatInputBox';
 import { useSessionSuppliers } from '../hooks/useSessionSuppliers';
@@ -35,7 +36,7 @@ import type { GetToolResultRawFn } from '../contexts/SubagentContext';
 import { CodexPetStatusBridge } from './codexPet/CodexPetStatusBridge';
 import { shouldToggleCodexPet } from './codexPet/petState';
 import { useCodexPetPreference } from './codexPet/useCodexPetPreference';
-import { reconcileMessageKeys, type MessageKeySnapshot } from '../utils/messageUtils';
+import { reconcileMessageKeys } from '../utils/messageUtils';
 import { getTranscriptSnapshot, subscribeTranscript } from '../utils/sessionTransitionState';
 import { StartupHistoryLoadBanner } from './StartupHistoryLoadBanner';
 import type { StartupHistoryLoadState } from '../types/startupHistory';
@@ -223,7 +224,7 @@ export const ChatScreen = ({
     const container = messagesContainerRef.current;
     if (container) container.scrollTop = container.scrollHeight;
   }, [directory.clear, isUserAtBottomRef, messagesContainerRef]);
-  const previousMessageKeySnapshotRef = useRef<MessageKeySnapshot | undefined>(undefined);
+  const previousMessageKeySnapshotRef = useJournalKeys();
   const { identity, firstSessionId } = useSyncExternalStore(subscribeTranscript, getTranscriptSnapshot);
   const messageKeySnapshot = useMemo(() => {
     const previous = previousMessageKeySnapshotRef.current;
@@ -236,10 +237,10 @@ export const ChatScreen = ({
       scope = keepsAnonymous ? anonymous : `${anonymous}:${currentSessionId}`;
     }
     return reconcileMessageKeys(mergedMessages, previous, scope);
-  }, [currentProvider, currentSessionId, identity, firstSessionId, mergedMessages]);
+  }, [currentProvider, currentSessionId, identity, firstSessionId, mergedMessages, previousMessageKeySnapshotRef]);
   useLayoutEffect(() => {
     previousMessageKeySnapshotRef.current = messageKeySnapshot;
-  }, [messageKeySnapshot]);
+  }, [messageKeySnapshot, previousMessageKeySnapshotRef]);
   const {
     currentView, setSettingsInitialTab, setCurrentView, setSettingsProviderSubTab,
     contextInfo, setContextInfo,

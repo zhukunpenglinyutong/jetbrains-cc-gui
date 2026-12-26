@@ -3548,6 +3548,11 @@ test('Claude retains an early AskUserQuestion answer only until the transcript c
   const prompt = page.locator('.message.user');
   const anchor = await prompt.getAttribute('data-message-anchor-id');
   await expect(page.locator('.message.assistant .request-record summary')).toContainText('Green');
+  await page.locator('.header .codicon-settings-gear').locator('..').click();
+  await expect(page.locator('.input-editable')).toHaveCount(0);
+  await page.locator('button:has(.codicon-arrow-left)').click();
+  await expect(prompt).toHaveAttribute('data-message-anchor-id', anchor!);
+  await expect(page.locator('.message.assistant .request-record summary')).toContainText('Green');
   await page.evaluate(() => window.clearMessages?.());
   await expect(prompt).toHaveCount(0);
   await restore();
@@ -3634,6 +3639,66 @@ for (const timing of ['before', 'after']) {
     await expect(group.locator('.inline-activity + .request-records summary')).toContainText('Execute Command');
   });
 }
+
+test('Claude associates an early answer with an attachment-only turn', async ({ page }) => {
+  const earlier = [{ type: 'user', content: 'Earlier' }, { type: 'assistant', content: 'Old answer' }];
+  const file = { type: 'attachment', fileName: 'notes.md', mediaType: 'text/markdown' };
+  const prompt = { type: 'user', content: '', raw: { clientMessageId: 'file', message: { content: [file] } } };
+  const publish = (rows: object[]) => page.evaluate(data => window.updateMessages?.(JSON.stringify(data)), rows);
+  await publish([...earlier, prompt]);
+  await expect(page.locator('.message.user')).toHaveCount(2);
+  await answerColorQuestion(page, 'file-question', 'late', 'Yellow');
+  await expect(page.locator('.message.user + .request-records .request-record')).toContainText('Yellow');
+  await publish([...earlier, prompt, { type: 'assistant', raw: { content: [
+    { type: 'tool_use', name: 'AskUserQuestion', id: 'late', input: { questions: colorQuestions } },
+  ] } }]);
+  await expect(page.locator('.message.assistant .request-record summary')).toContainText('Yellow');
+});
+
+test('Claude distinguishes grouped command decisions without copying arguments', async ({ page }) => {
+  const commands = ['ls', 'pwd'].map((command, i) => ({
+    type: 'tool_use', id: 'bash-' + i, name: 'Bash', input: { command: command + ' private-argument' },
+  }));
+  await page.evaluate(content => window.updateMessages?.(JSON.stringify([
+    { type: 'user', content: 'Check files' }, { type: 'assistant', raw: { content } },
+  ])), commands);
+  await expect(page.locator('[data-tool-id="bash-1"]')).toBeVisible();
+  for (const cmd of [...commands].reverse()) {
+    await page.evaluate(request => window.showPermissionDialog?.(JSON.stringify(request)),
+      { channelId: cmd.id, toolUseId: cmd.id, toolName: cmd.name, dialogToken: cmd.id, inputs: cmd.input });
+    await page.locator('.permission-dialog-v3-option').first().click();
+  }
+  const receipts = page.locator('.request-record');
+  await expect(receipts).toHaveCount(2);
+  await expect(receipts.first()).toContainText('#2 · pwd');
+  await expect(receipts.last()).toContainText('#1 · ls');
+  expect((await receipts.allTextContents()).join(' ')).not.toContain('private-argument');
+});
+
+test('Claude plan approval sends only the scoped response even after Stop', async ({ page }) => {
+  await page.evaluate(() => {
+    window.onStreamStart?.();
+    window.showPlanApprovalDialog?.(JSON.stringify({
+      requestId: 'plan', dialogToken: 'plan-token', toolName: 'ExitPlanMode', plan: 'Pending plan',
+    }));
+  });
+  const plan = page.locator('.plan-approval-dialog');
+  await expect(plan).toBeVisible();
+  await page.evaluate(() => {
+    window.onStreamEnd?.();
+    window.showLoading?.('false');
+    (window as InputTestWindow).__bridgeMessages = [];
+  });
+  await plan.locator('.mode-option').last().click();
+  await plan.locator('.action-button.primary').click();
+  const outgoing = await page.evaluate(() => (window as InputTestWindow).__bridgeMessages
+    .filter(m => /^(set_mode|plan_approval_response):/.test(m)));
+  expect(outgoing).toHaveLength(1);
+  expect(outgoing[0]).toMatch(/^plan_approval_response:/);
+  expect(JSON.parse(outgoing[0].slice('plan_approval_response:'.length))).toMatchObject({
+    requestId: 'plan', dialogToken: 'plan-token', targetMode: 'bypassPermissions',
+  });
+});
 
 test('bottom requests share one keyboard owner and preserve the answer, permissions and plan feedback', async ({ page }) => {
   await page.evaluate(() => {

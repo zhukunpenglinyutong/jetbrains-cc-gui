@@ -1,15 +1,39 @@
-import { createContext, memo, useContext, useLayoutEffect, useMemo, useState, type ReactNode, type Dispatch, type SetStateAction } from 'react';
+import { createContext, memo, useContext, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode, type Dispatch, type SetStateAction } from 'react';
 import { useTranslation } from 'react-i18next';
 import { DialogContext } from '../contexts/DialogContext';
+import type { MessageKeySnapshot } from '../utils/messageUtils';
+import { getTranscriptIdentity, subscribeTranscript } from '../utils/sessionTransitionState';
 import { deepEqual } from '../utils/deepEqual';
 import type { AssistantLayout } from './MessageItem/activityTimeline';
 import { groupSlotIndex, groupToolBlocks } from './MessageItem/groupBlocks';
 
 type Kind = 'permission' | 'question' | 'plan';
 interface RequestIdentity { id: string; kind: Kind; toolName: string; toolUseId?: string }
-interface Receipt extends RequestIdentity { label: string; detail?: string }
-interface Position { anchor?: string; turn?: string }
+interface Receipt extends RequestIdentity { label: string; detail?: string; callHint?: string }
+interface Position { anchor?: string; turn?: string; matched?: boolean }
 type RecordedRequest = Receipt & Position;
+interface RecordState {
+  session: string;
+  active?: RequestIdentity;
+  last?: Receipt;
+  detached: boolean;
+  records: RecordedRequest[];
+  slots: CallSlot[];
+  position: Position;
+}
+
+// Settings unmounts the message list. Keep its committed snapshot only for
+// the lifetime of this transcript, never in persistent history.
+interface JournalCache {
+  keys: { current: MessageKeySnapshot | undefined };
+  state?: RecordState;
+}
+const JournalCacheContext = createContext<JournalCache | null>(null);
+export function useJournalKeys() {
+  const local = useRef<MessageKeySnapshot | undefined>(undefined);
+  return useContext(JournalCacheContext)?.keys ?? local;
+}
+
 interface SheetControl {
   collapsed: boolean;
   setCollapsed: Dispatch<SetStateAction<boolean>>;
@@ -38,7 +62,9 @@ export function useSheetControl(open: boolean, collapsed: boolean, setCollapsed:
 
 // Each native queue owns its own deadlines, cancellation and retries. Select one
 // head here so two mounted key listeners can never answer the same keystroke.
-export function RequestJournalProvider({ children }: { children: ReactNode }) {
+export function RequestJournalProvider({ children, provider }: { children: ReactNode; provider?: string }) {
+  const identity = useSyncExternalStore(subscribeTranscript, getTranscriptIdentity);
+  const cache = useMemo<JournalCache>(() => ({ keys: { current: undefined } }), [identity, provider]);
   const dialogs = useContext(DialogContext);
   const permission = dialogs?.currentPermissionRequest;
   const question = dialogs?.currentAskUserQuestionRequest;
@@ -73,7 +99,9 @@ export function RequestJournalProvider({ children }: { children: ReactNode }) {
       if (active) setLast({ ...active, label, detail });
     },
   }), [active, queued, last, control, register]);
-  return <JournalContext.Provider value={journal}>{children}</JournalContext.Provider>;
+  return <JournalCacheContext.Provider value={cache}>
+    <JournalContext.Provider value={journal}>{children}</JournalContext.Provider>
+  </JournalCacheContext.Provider>;
 }
 
 interface CallSlot {
@@ -82,6 +110,7 @@ interface CallSlot {
   toolName: string;
   row: string;
   blockIndex: number;
+  callHint?: string;
 }
 
 export interface RequestSlot {
@@ -112,9 +141,16 @@ function collectSlots(
     const rowKey = keys[row];
     const rowTurn = turn < 0 ? undefined : keys[turns[turn]];
     for (const group of groups) {
-      for (const block of groupToolBlocks(group)) {
+      const blocks = groupToolBlocks(group);
+      for (const [index, block] of blocks.entries()) {
         if (!block.id || !tracked.has(block.id) || !block.name) continue;
+        // The ordinal disambiguates even identical commands. Do not copy
+        // arguments, paths or environment assignments into the receipt.
+        const command = block.input?.command;
+        const executable = typeof command === 'string' && command.trim().match(/^([\w.-]{1,40})(?:\s|$)/)?.[1];
+        const callHint = blocks.length > 1 ? '#' + (index + 1) + (executable ? ' · ' + executable : '') : undefined;
         slots.push({
+          callHint,
           toolUseId: block.id, toolName: block.name, row: rowKey, turn: rowTurn,
           blockIndex: groupSlotIndex(group),
         });
@@ -150,12 +186,15 @@ function buildRecordViews(
     const index = call?.blockIndex ?? FALLBACK_SLOT;
     const slot = groups.get(index) ?? { records: [], pending: false };
     groups.set(index, slot);
-    return slot;
+    return { slot, callHint: call?.callHint };
   }
-  for (const entry of entries) locate(entry, entry)?.records.push(entry);
+  for (const entry of entries) {
+    const target = locate(entry, entry);
+    if (target) target.slot.records.push(target.callHint ? { ...entry, callHint: target.callHint } : entry);
+  }
   if (active) {
     const open = locate(active, position);
-    if (open) open.pending = true;
+    if (open) open.slot.pending = true;
   }
   return rows.size ? rows : emptyRows;
 }
@@ -171,10 +210,26 @@ function restoredPosition(slots: readonly CallSlot[], request: RequestIdentity, 
   for (let i = slots.length - 1; i >= 0; i--) {
     const slot = slots[i];
     if (slot.toolUseId === request.toolUseId && slot.toolName === request.toolName) {
-      return { anchor: slot.row, turn: slot.turn };
+      return { anchor: slot.row, turn: slot.turn, matched: true };
     }
   }
   return tail;
+}
+
+// A partial replay can expose only the preceding turn at first. Once
+// matched, a later turn reusing the same tool ID cannot steal the decision.
+function resolvePosition<T extends Position>(
+  position: T, request: RequestIdentity, slots: readonly CallSlot[], keys: readonly string[],
+): T {
+  if (position.matched || !request.toolUseId) return position;
+  const matches = slots.filter(slot => slot.toolUseId === request.toolUseId && slot.toolName === request.toolName);
+  if (matches.some(slot => slot.turn === position.turn)) return { ...position, matched: true };
+  if (matches.length !== 1) return position;
+  const call = matches[0];
+  const previousTurn = position.turn ? keys.indexOf(position.turn) : -1;
+  if (position.turn && previousTurn < 0) return position;
+  if (!call.turn || keys.indexOf(call.turn) <= previousTurn) return position;
+  return { ...position, anchor: call.row, turn: call.turn, matched: true };
 }
 
 // Anchor UI-only decisions to the message present at request time. Do not
@@ -183,7 +238,9 @@ export function useRequestRecords(
   session: string, keys: readonly string[], turns: readonly number[], layouts: ReadonlyMap<number, AssistantLayout>,
 ) {
   const { active, last } = useRequestJournal();
-  const [state, setState] = useState(() => {
+  const cache = useContext(JournalCacheContext);
+  const [state, setState] = useState<RecordState>(() => {
+    if (cache?.state?.session === session) return cache.state;
     const tail = tailPosition(keys, turns);
     const tracked = new Set(active?.toolUseId ? [active.toolUseId] : []);
     const slots = collectSlots(layouts, keys, turns, tracked);
@@ -192,6 +249,9 @@ export function useRequestRecords(
       position: active ? restoredPosition(slots, active, tail) : tail,
     };
   });
+  useLayoutEffect(() => {
+    if (cache) cache.state = state;
+  }, [cache, state]);
   const restored = Boolean(!state.position.anchor && keys.length && session === state.session);
   const eventChanged = session !== state.session || active !== state.active || last !== state.last || restored;
   let nextRecords = session === state.session ? state.records : emptyEntries;
@@ -228,6 +288,10 @@ export function useRequestRecords(
     } else if (active !== state.active) {
       position = tail;
     }
+    if (active) position = resolvePosition(position, active, slots, keys);
+    if (nextRecords.some(entry => !entry.matched && entry.toolUseId)) {
+      nextRecords = nextRecords.map(entry => resolvePosition(entry, entry, slots, keys));
+    }
     setState({ session, active, position, last, detached, records: nextRecords, slots });
   }
   return useMemo(() => buildRecordViews(state.records, state.slots, keys, state.position,
@@ -240,7 +304,7 @@ const RequestRecord = memo(function RequestRecord({ entry }: { entry: Receipt })
   return <details className="request-record">
     <summary className="activity-summary">
       <span className={`codicon codicon-${symbols[kind]}`} />
-      <span className="activity-label">{label}</span>
+      <span className="activity-label">{label}{entry.callHint && ' · ' + entry.callHint}</span>
       <span className="codicon codicon-chevron-right" />
     </summary>
     <div className="activity-list">{detail || label}</div>

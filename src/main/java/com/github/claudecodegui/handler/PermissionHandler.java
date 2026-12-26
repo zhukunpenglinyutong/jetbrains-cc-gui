@@ -562,6 +562,7 @@ public class PermissionHandler extends BaseMessageHandler {
             synchronized (dialogLock) {
                 pendingPermissionRequests.put(channelId, pending);
             }
+            closeOnCancellation("forceClosePermissionDialog", channelId, pendingPermissionRequests, pending);
             LOG.info("[PERM_SHOW] Stored pending request, total pending: " + pendingPermissionRequests.size());
 
             scheduleSafetyNet(future, () -> {
@@ -812,6 +813,16 @@ public class PermissionHandler extends BaseMessageHandler {
                 + " askUser, " + planEntries.size() + " plan requests");
     }
 
+    private <T> void closeOnCancellation(String function, String id,
+                                         Map<String, PendingDialogShow<T>> requests, PendingDialogShow<T> pending) {
+        pending.future.whenComplete((value, error) -> {
+            if (pending.future.isCancelled()) {
+                removePending(requests, id, pending);
+                safeForceCloseFrontendDialog(function, id, pending.dialogToken);
+            }
+        });
+    }
+
     private <T> void removePending(
             Map<String, T> pendingMap,
             String requestKey,
@@ -854,6 +865,7 @@ public class PermissionHandler extends BaseMessageHandler {
             synchronized (dialogLock) {
                 pendingAskUserQuestionRequests.put(requestId, pending);
             }
+            closeOnCancellation("forceCloseAskUserQuestionDialog", requestId, pendingAskUserQuestionRequests, pending);
 
             // Remind the user (via the opt-in system toast and sound) that Claude is waiting for an
             // answer. Triggered here — before the JS dialog render — so the toast fires
@@ -966,6 +978,7 @@ public class PermissionHandler extends BaseMessageHandler {
             synchronized (dialogLock) {
                 pendingPlanApprovalRequests.put(requestId, pending);
             }
+            closeOnCancellation("forceClosePlanApprovalDialog", requestId, pendingPlanApprovalRequests, pending);
 
             scheduleSafetyNet(future, () -> {
                 JsonObject timeoutResponse = new JsonObject();

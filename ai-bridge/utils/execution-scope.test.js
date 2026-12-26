@@ -69,7 +69,7 @@ test('real permission/question/plan file exchange carries correlation without ch
   try {
     const script = `
       import assert from 'node:assert/strict';
-      import { readdirSync, readFileSync, writeFileSync, unlinkSync, symlinkSync } from 'node:fs';
+      import { readdirSync, readFileSync, writeFileSync, unlinkSync, renameSync, symlinkSync } from 'node:fs';
       import { join } from 'node:path';
       import { withExecutionScope } from './utils/execution-scope.js';
       import { canUseTool, requestPermissionFromJava, requestPlanApproval } from './permission-handler.js';
@@ -85,7 +85,8 @@ test('real permission/question/plan file exchange carries correlation without ch
         const request = JSON.parse(readFileSync(join(directory, filename), 'utf8'));
         assert.equal(request.executionScope, scope);
         assert.equal(request.toolUseId, toolUseId);
-        unlinkSync(join(directory, filename));
+        assert.equal(request.acknowledgeDecision, true);
+        renameSync(join(directory, filename), join(directory, filename + '.pending'));
         const responsePrefix = prefix === 'request-' ? 'response-' : prefix.replace(/-$/, '-response-');
         writeFileSync(join(directory, responsePrefix + process.env.CLAUDE_SESSION_ID + '-' + request.requestId + '.json'), JSON.stringify(response));
         return pending;
@@ -123,6 +124,24 @@ test('real permission/question/plan file exchange carries correlation without ch
         await expectDenied('Edit', { file_path: plan });
         unlinkSync(plan);
       }
+      const accepted = await exchange('request-', () => requestPermissionFromJava('Bash', bash), { allow: true });
+      assert.equal(accepted, true);
+      const consumeAck = () => {
+        const files = readdirSync(directory);
+        assert.equal(files.length, 1);
+        assert.ok(files[0].endsWith('.json.accepted'));
+        unlinkSync(join(directory, files[0]));
+      };
+      consumeAck();
+      const approval = { approved: true, targetMode: 'acceptEdits' };
+      const failed = await exchange('plan-approval-', () => requestPlanApproval({}, undefined, undefined,
+        async () => 'plan'), approval);
+      assert.equal(failed.approved, false);
+      assert.deepEqual(readdirSync(directory), []);
+      const confirmed = await exchange('plan-approval-', () => requestPlanApproval({}, undefined, undefined,
+        async mode => mode), approval);
+      assert.equal(confirmed.approved, true);
+      consumeAck();
       // Cancellation wins even when the reply is on disk before the next poll.
       const cancelled = [
         ['request-', options => canUseTool('Bash', bash, options), { allow: true }],

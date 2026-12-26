@@ -36,6 +36,12 @@ interface UserIdentity {
   uuid?: unknown;
 }
 
+export function userIdentityPair(raw: UserIdentity | null): string | undefined {
+  const { clientMessageId, uuid } = raw ?? {};
+  return typeof clientMessageId === 'string' && clientMessageId && typeof uuid === 'string' && uuid
+    ? JSON.stringify([clientMessageId, uuid]) : undefined;
+}
+
 /** A missing identity allows text fallback. A conflicting one rules it out. */
 export const sameUserIdentity = (
   a: UserIdentity | null,

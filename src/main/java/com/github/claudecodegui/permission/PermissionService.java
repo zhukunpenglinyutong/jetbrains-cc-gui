@@ -14,6 +14,7 @@ import javax.swing.*;
 import java.nio.file.*;
 import java.util.Set;
 import java.util.concurrent.*;
+import java.util.function.Consumer;
 import java.util.function.Supplier;
 
 /**
@@ -37,6 +38,23 @@ public class PermissionService {
 
     private <T> CompletableFuture<T> observeFileDialog(JsonObject request, Supplier<CompletableFuture<T>> create,
                                                        SessionExecutionState.WaitReason reason) {
+        SessionExecutionOwnership owner = currentOwner();
+        String correlation = jsonString(request, "executionScope");
+        return SessionInteractionScope.forFileRequest(correlation, owner, () -> {
+            CompletableFuture<T> future = create.get();
+            SessionExecutionOwnership matched = SessionInteractionScope.resolve(owner);
+            if (matched != null && future != null) {
+                try {
+                    matched.bindInteraction(reason, future);
+                } catch (RuntimeException error) {
+                    LOG.warn("[SessionExecution] Native review observation unavailable", error);
+                }
+            }
+            return future;
+        });
+    }
+
+    private SessionExecutionOwnership currentOwner() {
         SessionExecutionOwnership owner = null;
         try {
             Supplier<SessionExecutionOwnership> supplier = executionOwner;
@@ -46,21 +64,7 @@ public class PermissionService {
         } catch (RuntimeException error) {
             LOG.warn("[SessionExecution] Native review observation unavailable", error);
         }
-        String correlation = jsonString(request, "executionScope");
-        SessionExecutionOwnership captured = owner;
-        return SessionInteractionScope.forFileRequest(correlation, captured, () -> {
-            CompletableFuture<T> future = create.get();
-            SessionExecutionOwnership matched =
-                    SessionInteractionScope.resolve(captured);
-            if (matched != null && future != null) {
-                try {
-                    matched.bindInteraction(reason, future);
-                } catch (RuntimeException error) {
-                    LOG.warn("[SessionExecution] File dialog observation unavailable", error);
-                }
-            }
-            return future;
-        });
+        return owner;
     }
 
     private static String jsonString(JsonObject object, String key) {
@@ -80,6 +84,7 @@ public class PermissionService {
     private final PermissionRequestWatcher requestWatcher;
 
     // Track request files currently being processed to avoid duplicate handling
+    private final Set<PermissionExchange> exchanges = ConcurrentHashMap.newKeySet();
     private final Set<String> processingRequests = ConcurrentHashMap.newKeySet();
 
     private void debugLog(String tag, String message) {
@@ -159,6 +164,10 @@ public class PermissionService {
     }
 
     public interface PlanApprovalDialogShower {
+        default Consumer<String> captureModeChange() {
+            return mode -> { };
+        }
+
         CompletableFuture<JsonObject> showPlanApprovalDialog(String requestId, JsonObject planData);
     }
 
@@ -267,6 +276,7 @@ public class PermissionService {
     }
 
     public void clearDecisionMemory() {
+        exchanges.forEach(PermissionExchange::discardDecision);
         int paramSize = decisionStore.getParameterMemorySize();
         int toolSize = decisionStore.getToolMemorySize();
         decisionStore.clear();
@@ -276,6 +286,11 @@ public class PermissionService {
     public void start() {
         this.lastActivityTime = System.currentTimeMillis();
         requestWatcher.start(new PermissionRequestWatcher.RequestHandler() {
+            @Override
+            public void pollExchanges() {
+                exchanges.removeIf(PermissionExchange::finished);
+            }
+
             @Override
             public void handlePermissionRequest(Path requestFile) {
                 PermissionService.this.handlePermissionRequest(requestFile);
@@ -295,6 +310,29 @@ public class PermissionService {
 
     public void stop() {
         requestWatcher.stop();
+        closeExchanges();
+    }
+
+    private void closeExchanges() {
+        exchanges.removeIf(exchange -> {
+            exchange.close();
+            return true;
+        });
+    }
+
+    private PermissionExchange claim(Path file, JsonObject request) throws java.io.IOException {
+        boolean acknowledge = request.has("acknowledgeDecision") && request.get("acknowledgeDecision").getAsBoolean();
+        try {
+            SessionExecutionOwnership owner = currentOwner();
+            boolean matched = SessionInteractionScope.matches(jsonString(request, "executionScope"), owner);
+            PermissionExchange exchange = new PermissionExchange(file, acknowledge, matched ? owner : null);
+            if (acknowledge) {
+                exchanges.add(exchange);
+            }
+            return exchange;
+        } catch (NoSuchFileException cancelled) {
+            return null;
+        }
     }
 
     long getLastActivityTime() {
@@ -392,6 +430,9 @@ public class PermissionService {
             String toolName = request.get("toolName").getAsString();
             JsonObject inputs = request.get("inputs").getAsJsonObject();
 
+            PermissionExchange exchange = claim(requestFile, request);
+            if (exchange == null) { return; }
+
             // Check tool-level permission memory
             PermissionResponse toolDecision = decisionStore.getToolDecision(toolName);
             if (toolDecision != null) {
@@ -399,13 +440,12 @@ public class PermissionService {
                 debugLog("MEMORY_HIT", "Tool-level: " + toolName + " -> " + (allow ? "ALLOW" : "DENY"));
                 fileProtocol.writePermissionResponse(requestId, allow);
                 notifyDecision(toolName, inputs, toolDecision);
-                safeDeleteFile(requestFile, "PERM");
                 return;
             }
 
             // Diff review for file-modifying tools (Edit, Write)
             if (DiffReviewService.isFileModifyingTool(toolName)
-                    && tryDiffReview(request, requestFile, fileName, requestId, toolName, inputs)) {
+                    && tryDiffReview(request, exchange, requestId, toolName, inputs)) {
                 return;
             }
 
@@ -416,17 +456,15 @@ public class PermissionService {
                 debugLog("PARAM_MEMORY_HIT", toolName + " -> " + (allow ? "ALLOW" : "DENY"));
                 fileProtocol.writePermissionResponse(requestId, allow);
                 notifyDecision(toolName, inputs, remembered);
-                safeDeleteFile(requestFile, "PERM");
                 return;
             }
 
             // Route to frontend dialog or system dialog fallback
             PermissionDialogShower shower = dialogRouter.findPermissionDialogShower(request, "MATCH_PROJECT");
             if (shower != null) {
-                safeDeleteFile(requestFile, "PERM");
-                this.dispatchPermissionDialog(shower, requestId, toolName, inputs, fileName, request);
+                dispatchPermissionDialog(shower, requestId, toolName, inputs, exchange, request);
             } else {
-                dispatchPermissionFallback(requestId, toolName, inputs, requestFile, fileName, request);
+                dispatchPermissionFallback(requestId, toolName, inputs, exchange, request);
             }
         } catch (Exception e) {
             debugLog("HANDLE_ERROR", "Error handling request: " + e.getMessage());
@@ -437,60 +475,46 @@ public class PermissionService {
     }
 
     private void dispatchPermissionDialog(PermissionDialogShower shower, String requestId,
-                                          String toolName, JsonObject inputs, String fileName, JsonObject request) {
-        processingRequests.add(fileName); // re-add: caller's finally will remove, but async needs it
-        final long dialogStart = System.currentTimeMillis();
-
+                                          String toolName, JsonObject inputs, PermissionExchange exchange, JsonObject request) {
         CompletableFuture<Integer> future = observeFileDialog(request,
                 () -> shower.showPermissionDialog(toolName, inputs, jsonString(request, "toolUseId")),
                 SessionExecutionState.WaitReason.PERMISSION);
-        future.thenAccept(response -> {
-            LOG.info("[PERM_FUTURE] response=" + response + ", elapsed="
-                    + (System.currentTimeMillis() - dialogStart) + "ms, tool=" + toolName);
-            try {
-                PermissionResponse decision = resolveDecision(response);
-                boolean allow = decision.isAllow();
-                if (decision == PermissionResponse.ALLOW_ALWAYS) {
-                    decisionStore.rememberToolDecision(toolName, PermissionResponse.ALLOW_ALWAYS);
+        exchange.watch(future, (value, error) -> answerPermission(exchange, requestId, toolName, inputs,
+                error == null && value != null ? resolveDecision(value) : PermissionResponse.DENY, false));
+    }
+
+    private void answerPermission(PermissionExchange exchange, String requestId, String toolName,
+                                  JsonObject inputs, PermissionResponse decision, boolean parameterOnly) {
+        Runnable commit = () -> {
+            if (decision == PermissionResponse.ALLOW_ALWAYS) {
+                if (parameterOnly) {
+                    decisionStore.rememberParameterDecision(toolName, inputs, decision);
+                } else {
+                    decisionStore.rememberToolDecision(toolName, decision);
                 }
-                notifyDecision(toolName, inputs, decision);
-                fileProtocol.writePermissionResponse(requestId, allow);
-            } catch (Exception e) {
-                LOG.error("[PERM_FUTURE] Error: " + e.getMessage(), e);
-            } finally {
-                processingRequests.remove(fileName);
             }
-        }).exceptionally(ex -> {
-            LOG.error("[PERM_FUTURE] Exception: " + ex.getMessage(), ex);
-            fileProtocol.writePermissionResponse(requestId, false);
-            notifyDecision(toolName, inputs, PermissionResponse.DENY);
-            processingRequests.remove(fileName);
-            return null;
-        });
+            notifyDecision(toolName, inputs, decision);
+        };
+        if (decision.isAllow()) {
+            exchange.afterAcceptance(commit);
+        } else {
+            commit.run();
+        }
+        fileProtocol.writePermissionResponse(requestId, decision.isAllow());
     }
 
     private void dispatchPermissionFallback(String requestId, String toolName,
-                                            JsonObject inputs, Path requestFile, String fileName, JsonObject request) {
-        debugLog("FALLBACK_DIALOG", "Using JOptionPane for: " + toolName);
-        try {
-            CompletableFuture<Integer> future = observeFileDialog(request, CompletableFuture::new,
-                    SessionExecutionState.WaitReason.PERMISSION);
-            ApplicationManager.getApplication().invokeLater(
-                    () -> future.complete(showSystemPermissionDialog(toolName, inputs)));
-
-            int response = future.get(30, TimeUnit.SECONDS);
-            PermissionResponse decision = resolveDecision(response);
-            boolean allow = decision.isAllow();
-            if (decision == PermissionResponse.ALLOW_ALWAYS) {
-                decisionStore.rememberParameterDecision(toolName, inputs, PermissionResponse.ALLOW_ALWAYS);
+                                            JsonObject inputs, PermissionExchange exchange, JsonObject request) {
+        CompletableFuture<Integer> future = observeFileDialog(request, CompletableFuture::new,
+                SessionExecutionState.WaitReason.PERMISSION);
+        exchange.watch(future.completeOnTimeout(PermissionResponse.DENY.getValue(), 30, TimeUnit.SECONDS),
+                (value, error) -> answerPermission(exchange, requestId, toolName, inputs,
+                        error == null ? resolveDecision(value) : PermissionResponse.DENY, true));
+        ApplicationManager.getApplication().invokeLater(() -> {
+            if (!future.isDone()) {
+                future.complete(showSystemPermissionDialog(toolName, inputs));
             }
-            notifyDecision(toolName, inputs, decision);
-            fileProtocol.writePermissionResponse(requestId, allow);
-            Files.delete(requestFile);
-        } catch (Exception e) {
-            debugLog("FALLBACK_ERROR", "Error: " + e.getMessage());
-            LOG.error("Error occurred", e);
-        }
+        });
     }
 
     private int showSystemPermissionDialog(String toolName, JsonObject inputs) {
@@ -521,38 +545,33 @@ public class PermissionService {
         String content = acquireRequestContent(requestFile, "ASK");
         if (content == null) { return; }
 
-        // Track whether ownership has been transferred to an async dialog future.
-        // If the future is created successfully, its .thenAccept / .exceptionally
-        // callbacks own the processingRequests cleanup. Otherwise, the finally
-        // block below removes the entry so the Set cannot leak across a hundred
-        // turns (which would silently block any future request that happens to
-        // reuse the same generated filename — see issue #1360).
-        boolean dialogFutureOwnsCleanup = false;
-
         try {
-            // Delete immediately to prevent duplicate polling (polling interval is 500ms)
-            safeDeleteFile(requestFile, "ASK");
-
             JsonObject request;
             try {
                 request = gson.fromJson(content, JsonObject.class);
             } catch (Exception e) {
+                safeDeleteFile(requestFile, "ASK");
                 debugLog("ASK_PARSE_ERROR", "Failed to parse JSON: " + fileName);
                 return;
             }
 
             if (!request.has("requestId") || request.get("requestId").isJsonNull()
                     || !request.has("toolName") || request.get("toolName").isJsonNull()) {
+                safeDeleteFile(requestFile, "ASK");
                 debugLog("ASK_INVALID", "Missing required fields: " + fileName);
                 return;
             }
 
             String requestId = request.get("requestId").getAsString();
+            PermissionExchange exchange = claim(requestFile, request);
+            if (exchange == null) { return; }
             AskUserQuestionDialogShower shower = dialogRouter.findAskUserQuestionDialogShower(request);
 
             if (shower != null) {
-                dispatchAskQuestionDialog(shower, requestId, request, fileName);
-                dialogFutureOwnsCleanup = true;
+                CompletableFuture<JsonObject> future = observeFileDialog(request,
+                        () -> shower.showAskUserQuestionDialog(requestId, request), SessionExecutionState.WaitReason.QUESTION);
+                exchange.watch(future, (answers, error) -> fileProtocol.writeAskUserQuestionResponse(requestId,
+                        error == null ? answers : null));
             } else {
                 debugLog("ASK_NO_DIALOG", "No dialog shower, denying");
                 fileProtocol.writeAskUserQuestionResponse(requestId, new JsonObject());
@@ -561,33 +580,8 @@ public class PermissionService {
             debugLog("ASK_HANDLE_ERROR", "Unexpected error: " + e.getMessage());
             LOG.error("Error occurred", e);
         } finally {
-            if (!dialogFutureOwnsCleanup) {
-                processingRequests.remove(fileName);
-            }
-        }
-    }
-
-    private void dispatchAskQuestionDialog(AskUserQuestionDialogShower shower,
-                                           String requestId, JsonObject questionsData, String fileName) {
-        final long dialogStart = System.currentTimeMillis();
-        CompletableFuture<JsonObject> future = observeFileDialog(questionsData, () -> shower.showAskUserQuestionDialog(requestId, questionsData),
-                SessionExecutionState.WaitReason.QUESTION);
-
-        future.thenAccept(answers -> {
-            debugLog("ASK_RESPONSE", "Got answers after " + (System.currentTimeMillis() - dialogStart) + "ms");
-            try {
-                fileProtocol.writeAskUserQuestionResponse(requestId, answers);
-            } catch (Exception e) {
-                LOG.error("Error occurred", e);
-            } finally {
-                processingRequests.remove(fileName);
-            }
-        }).exceptionally(ex -> {
-            debugLog("ASK_EXCEPTION", "Dialog exception: " + ex.getMessage());
-            fileProtocol.writeAskUserQuestionResponse(requestId, new JsonObject());
             processingRequests.remove(fileName);
-            return null;
-        });
+        }
     }
 
     // ── PlanApproval Request Handling ──────────────────────────────────
@@ -599,22 +593,16 @@ public class PermissionService {
         String content = acquireRequestContent(requestFile, "PLAN");
         if (content == null) { return; }
 
-        // See handleAskUserQuestionRequest above for the rationale. The async
-        // dispatch path moves cleanup responsibility to the future callbacks; all
-        // other code paths must release the dedup entry in finally.
-        boolean dialogFutureOwnsCleanup = false;
-
         try {
             JsonObject request = gson.fromJson(content, JsonObject.class);
             String requestId = request.get("requestId").getAsString();
 
-            // Delete immediately to prevent duplicate processing
-            safeDeleteFile(requestFile, "PLAN");
+            PermissionExchange exchange = claim(requestFile, request);
+            if (exchange == null) { return; }
 
             PlanApprovalDialogShower shower = dialogRouter.findPlanApprovalDialogShower(request);
             if (shower != null) {
-                dispatchPlanApprovalDialog(shower, requestId, request, fileName);
-                dialogFutureOwnsCleanup = true;
+                dispatchPlanApprovalDialog(shower, requestId, request, exchange);
             } else {
                 debugLog("PLAN_NO_DIALOG", "No dialog shower, denying");
                 fileProtocol.writePlanApprovalResponse(requestId, false, "default");
@@ -623,42 +611,34 @@ public class PermissionService {
             debugLog("PLAN_ERROR", "Error: " + e.getMessage());
             LOG.error("Error occurred", e);
         } finally {
-            if (!dialogFutureOwnsCleanup) {
-                processingRequests.remove(fileName);
-            }
+            processingRequests.remove(fileName);
         }
     }
 
-    private void dispatchPlanApprovalDialog(PlanApprovalDialogShower shower,
-                                            String requestId, JsonObject request, String fileName) {
-        final long dialogStart = System.currentTimeMillis();
-        CompletableFuture<JsonObject> future = observeFileDialog(request, () -> shower.showPlanApprovalDialog(requestId, request),
-                SessionExecutionState.WaitReason.PLAN);
-
-        future.thenAccept(response -> {
-            debugLog("PLAN_RESPONSE", "Got response after " + (System.currentTimeMillis() - dialogStart) + "ms");
-            try {
-                boolean approved = response.has("approved") && response.get("approved").getAsBoolean();
-                String targetMode = response.has("targetMode") ? response.get("targetMode").getAsString() : "default";
-                String message = !approved && response.has("message") ? response.get("message").getAsString() : null;
-                fileProtocol.writePlanApprovalResponse(requestId, approved, targetMode, message);
-            } catch (Exception e) {
-                LOG.error("Error occurred", e);
+    private void dispatchPlanApprovalDialog(PlanApprovalDialogShower shower, String requestId,
+                                            JsonObject request, PermissionExchange exchange) {
+        Consumer<String> applyMode = shower.captureModeChange();
+        CompletableFuture<JsonObject> future = observeFileDialog(request,
+                () -> shower.showPlanApprovalDialog(requestId, request), SessionExecutionState.WaitReason.PLAN);
+        exchange.watch(future, (response, error) -> {
+            if (error != null || response == null) {
                 fileProtocol.writePlanApprovalResponse(requestId, false, "default");
-            } finally {
-                processingRequests.remove(fileName);
+                return;
             }
-        }).exceptionally(ex -> {
-            debugLog("PLAN_EXCEPTION", "Dialog exception: " + ex.getMessage());
-            fileProtocol.writePlanApprovalResponse(requestId, false, "default");
-            processingRequests.remove(fileName);
-            return null;
+            String mode = jsonString(response, "targetMode");
+            String targetMode = mode == null ? "default" : mode;
+            boolean approved = response.has("approved") && response.get("approved").getAsBoolean()
+                    && Set.of("default", "acceptEdits", "auto", "bypassPermissions").contains(targetMode);
+            if (approved) {
+                exchange.afterAcceptance(() -> applyMode.accept(targetMode));
+            }
+            fileProtocol.writePlanApprovalResponse(requestId, approved, targetMode, jsonString(response, "message"));
         });
     }
 
     // ── Diff Review ────────────────────────────────────────────────────
 
-    private boolean tryDiffReview(JsonObject request, Path requestFile, String fileName,
+    private boolean tryDiffReview(JsonObject request, PermissionExchange exchange,
                                   String requestId, String toolName, JsonObject inputs) {
         LOG.info("[DIFF_REVIEW] File-modifying tool: " + toolName
                 + ", showers=" + dialogRouter.getPermissionDialogCount());
@@ -676,18 +656,13 @@ public class PermissionService {
             return false;
         }
 
-        safeDeleteFile(requestFile, "DIFF_REVIEW");
-        reviewFuture.thenAccept(result -> {
-            handleDiffReviewResult(result, requestId, toolName, inputs);
-            processingRequests.remove(fileName);
-        }).exceptionally(ex -> {
-            LOG.error("Diff review failed", ex);
-            fileProtocol.writePermissionResponse(requestId, false);
-            notifyDecision(toolName, inputs, PermissionResponse.DENY);
-            processingRequests.remove(fileName);
-            return null;
+        exchange.watch(reviewFuture, (result, error) -> {
+            PermissionResponse decision = PermissionResponse.DENY;
+            if (error == null && result != null && result.isAccepted()) {
+                decision = result.isAlwaysAllow() ? PermissionResponse.ALLOW_ALWAYS : PermissionResponse.ALLOW;
+            }
+            answerPermission(exchange, requestId, toolName, inputs, decision, false);
         });
-
         return true;
     }
 
@@ -714,26 +689,5 @@ public class PermissionService {
         LOG.info("[DIFF_REVIEW] Retry after " + waited + "ms: "
                 + (matched != null ? matched.getName() : "null"));
         return matched;
-    }
-
-    private void handleDiffReviewResult(DiffReviewResult result, String requestId,
-                                        String toolName, JsonObject inputs) {
-        try {
-            if (result.isAccepted()) {
-                if (result.isAlwaysAllow()) {
-                    decisionStore.rememberToolDecision(toolName, PermissionResponse.ALLOW_ALWAYS);
-                }
-                fileProtocol.writePermissionResponse(requestId, true);
-                notifyDecision(toolName, inputs,
-                        result.isAlwaysAllow() ? PermissionResponse.ALLOW_ALWAYS : PermissionResponse.ALLOW);
-            } else {
-                fileProtocol.writePermissionResponse(requestId, false);
-                notifyDecision(toolName, inputs, PermissionResponse.DENY);
-            }
-        } catch (Exception e) {
-            LOG.error("Error processing diff review result", e);
-            fileProtocol.writePermissionResponse(requestId, false);
-            notifyDecision(toolName, inputs, PermissionResponse.DENY);
-        }
     }
 }
