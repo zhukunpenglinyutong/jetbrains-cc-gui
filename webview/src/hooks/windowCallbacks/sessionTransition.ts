@@ -113,6 +113,7 @@ export const buildResetTransientUiState = (opts: ResetTransientUiStateOptions) =
     window.__resetActiveInterTurnId?.();
     // Clear stream-end idempotency guard to avoid stale state across sessions.
     window.__streamEndProcessedTurnId = undefined;
+    window.__tabCompletion = undefined;
     if (opts.contentUpdateTimeoutRef.current != null) {
       clearTimeout(opts.contentUpdateTimeoutRef.current);
       opts.contentUpdateTimeoutRef.current = null;

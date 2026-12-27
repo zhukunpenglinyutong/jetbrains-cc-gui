@@ -133,6 +133,9 @@ interface Window {
     */
    __streamEndProcessedTurnId?: number;
 
+  /** Last completion announced to the tab. Unnumbered stops use sequence zero. */
+  __tabCompletion?: { sequence: number; streamed: boolean };
+
    /**
    * Timestamp when the current streaming turn started.
    * Used to calculate durationMs on the assistant message when the stream ends.

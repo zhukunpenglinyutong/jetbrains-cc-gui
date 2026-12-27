@@ -39,16 +39,8 @@ function createEndGuard(options: UseWindowCallbacksOptions, state: StreamReplay[
       state.closedThroughSequence = parsedSequence;
     }
 
-    // Idempotency guard: dual-path delivery (primary via flush callback +
-    // fallback via Alarm) may send onStreamEnd twice for the same turn.
-    // Only the first arrival may finalize the streaming row.
-    //
-    // After the first onStreamEnd processes, streamingTurnIdRef is cleared to -1
-    // and isStreamingRef is set to false. The second arrival sees these cleared
-    // refs. An unsequenced terminal can still run provider-specific cleanup
-    // (e.g. Codex sends a completion status on the minimal path). We check:
-    // 1. If the current turn ID was already processed (before refs were cleared)
-    // 2. If streaming is already inactive (refs were already cleared by first call)
+    // The row guard only applies while the positive turn ID is still live.
+    // An unsequenced stop may still need provider cleanup after the refs clear.
     const currentTurnId = streamingTurnIdRef.current;
     const handlingMode = getStreamEndHandlingMode(
       options.currentProviderRef.current,
@@ -60,6 +52,35 @@ function createEndGuard(options: UseWindowCallbacksOptions, state: StreamReplay[
     }
     return { currentTurnId, parsedSequence, handlingMode };
   };
+}
+
+/** Deduplicate only the notification. Late snapshots still need minimal cleanup. */
+function notifyTabCompletion(
+  mode: 'full' | 'minimal',
+  parsedSequence: number | null,
+  streamId?: string,
+  activeStreamId?: string,
+) {
+  const sequence = Math.max(0, parsedSequence ?? 0);
+  if (mode === 'minimal') {
+    const previous = window.__tabCompletion;
+    // A tagged echo cannot claim the next request while it is booting.
+    const closedStream = streamId && streamId === activeStreamId;
+    // A startup failure can follow a stopped stream even when the queue
+    // coalesced loading=true. Legacy hosts may send only numbered replies.
+    const startup = previous?.streamed && streamId === '0';
+    const newer = previous && previous.sequence > 0 && sequence > previous.sequence;
+    if (closedStream || (previous && !startup && !newer)) {
+      // Stop can precede the numbered final snapshot. Record its sequence so
+      // the next independently numbered reply can still announce completion.
+      if (previous?.sequence === 0 && sequence > 0 && (!closedStream || previous.streamed)) {
+        previous.sequence = sequence;
+      }
+      return;
+    }
+  }
+  window.__tabCompletion = { sequence, streamed: mode === 'full' };
+  sendBridgeEvent('tab_status_changed', JSON.stringify({ status: 'completed' }));
 }
 
 function settleSteers(options: UseWindowCallbacksOptions) {
@@ -114,6 +135,7 @@ export function registerStreamEnd(
     setMessages, setStreamingActive, setLoading, setLoadingStartTime,
     setIsThinking, setExpandedThinking, findLastAssistantIndex,
   } = options;
+  window.__tabCompletion = undefined;
   const acceptTerminal = createEndGuard(options, replay.state);
   const ctx = createStreamEndContext(options, replay, rendering);
 
@@ -159,8 +181,7 @@ export function registerStreamEnd(
     clearStallWatchdog();
     const captured = captureReplay(ctx, currentTurnId);
     acceptFinalSequence(parsedSequence);
-    // Notify backend about stream completion for tab status indicator
-    sendBridgeEvent('tab_status_changed', JSON.stringify({ status: 'completed' }));
+    notifyTabCompletion(handlingMode, parsedSequence, streamId, replay.state.activeStreamId);
 
     if (handlingMode === 'minimal') {
       finishMinimal(currentTurnId, suppressLoadingReset);

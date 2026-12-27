@@ -36,6 +36,8 @@ function registerLoading({ isStreamingRef, setLoading, setLoadingStartTime, setM
       return;
     }
     if (!isLoading) clearPendingStreamStart();
+    // Streaming can be disabled, or startup can fail before onStreamStart.
+    if (isLoading && !isStreamingRef.current) window.__tabCompletion = undefined;
 
     // Notify backend about loading state change for tab indicator
     sendBridgeEvent('tab_loading_changed', JSON.stringify({ loading: isLoading }));
