@@ -15,6 +15,9 @@ const DRAFT_URL_PREFIX = 'https://cc-gui-webview.local/drafts/';
 const DRAFT_SESSION_PREFIX = 'ccgui-draft:';
 const RELOAD_TOKEN_PREFIX = 'ccgui-draft-reload:';
 const RECOVERY_MAX_AGE_MS = 60_000;
+const RECOVERY_TIME_HEADER = 'X-CCGUI-Recovery-At';
+// Maintenance must leave room for the actual writes within Java's three-second deadline.
+const DRAFT_SCAN_TIMEOUT_MS = 250;
 export const FLUSH_RECOVERY_DRAFT = 'ccgui:flush-recovery-draft';
 export const DRAFT_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
 export const DRAFT_MAX_ENTRIES = 32;
@@ -24,8 +27,14 @@ interface DraftSnapshot {
   savedAt: number;
 }
 
+interface PendingHandoff {
+  key: string;
+  token: string;
+  text?: string;
+}
+
 let draftWrites: Promise<void> = Promise.resolve();
-let preparingToken: string | undefined;
+let preparing: PendingHandoff | undefined;
 let handedOff: { key: string; token: string; text: string; url: string; cache: Cache } | undefined;
 
 export function draftCacheKey(): string | null {
@@ -73,15 +82,18 @@ export function readSessionDraft(): string {
   return key ? readSessionSnapshot(key, Date.now())?.text ?? '' : '';
 }
 
+function newestText(session: DraftSnapshot | null, cached: DraftSnapshot | null): string {
+  const newest = session && (!cached || session.savedAt >= cached.savedAt) ? session : cached;
+  return newest?.text ?? '';
+}
+
 /** Resolves the newest unexpired draft for the current window; never rejects. */
 export async function readDraft(): Promise<string> {
   const key = draftCacheKey();
   if (!key) return '';
   const now = Date.now();
   const session = readSessionSnapshot(key, now);
-  const cached = await readCacheSnapshot(key, now);
-  const newest = session && (!cached || session.savedAt >= cached.savedAt) ? session : cached;
-  return newest?.text ?? '';
+  return newestText(session, await readCacheSnapshot(key, now));
 }
 
 /** A separate entry lets pagehide update the ordinary text draft without erasing the images. */
@@ -97,9 +109,9 @@ function expiredRecovery(url: string, now: number): boolean {
 
 /** A queued native replacement can lose the race with another edit or submission. */
 export function invalidateRecoveryDraft(): void {
-  if (preparingToken) {
-    const token = preparingToken;
-    preparingToken = undefined;
+  if (preparing) {
+    const { token } = preparing;
+    preparing = undefined;
     cancelRecovery(token);
   }
   const previous = handedOff;
@@ -133,9 +145,10 @@ export async function prepareRecoveryDraft(
   // A second watchdog replacement cannot safely capture a still-pending handoff.
   if (!key || !token || deferredRestore) return;
   invalidateRecoveryDraft();
-  preparingToken = token;
+  const pending: PendingHandoff = { key, token };
+  preparing = pending;
   const owner = getDraftIdentity();
-  const current = () => preparingToken === token && key === draftCacheKey()
+  const current = () => preparing === pending && key === draftCacheKey()
     && owner === getDraftIdentity() && !getSessionTransitionPending();
   try {
     // An edit or submission can overtake Cache.put. Retry once with the current draft.
@@ -143,14 +156,18 @@ export async function prepareRecoveryDraft(
       const draft = capture();
       if (!draft || !current()) break;
       const { text, attachments } = draft;
-      const snapshot = { ...snapshotOf(text), attachments };
-      await writeDraft(text);
+      // One timestamp lets a fresh browser find the ticket without listing every draft.
+      pending.text = text;
+      const snapshot = snapshotOf(text);
+      await persistDraft(key, snapshot, true);
       if (!current()) break;
       const cache = await caches.open(DRAFT_CACHE_NAME);
       const url = recoveryPrefix(key, token) + snapshot.savedAt;
-      await cache.put(url, new Response(JSON.stringify(snapshot)));
+      await cache.put(url, new Response(JSON.stringify({ ...snapshot, attachments }), {
+        headers: { [RECOVERY_TIME_HEADER]: String(snapshot.savedAt) },
+      }));
       const latest = current() ? capture() : null;
-      if (!latest || !current() || text !== latest.text
+      if (!latest || !current() || pending.text !== text || text !== latest.text
         || attachments.length !== latest.attachments.length
         || attachments.some((item, i) => item.id !== latest.attachments[i].id)) {
         await cache.delete(url);
@@ -158,15 +175,15 @@ export async function prepareRecoveryDraft(
         continue;
       }
       if (reload) window.sessionStorage.setItem(RELOAD_TOKEN_PREFIX + key, token);
-      preparingToken = undefined;
+      preparing = undefined;
       handedOff = { key, token, text, url, cache };
       window.sendToJava?.('recovery_draft_ready:' + token);
       return;
     }
-    if (preparingToken === token) invalidateRecoveryDraft();
+    if (preparing === pending) invalidateRecoveryDraft();
   } catch {
     // Without an acknowledgement Java keeps the live editor and its unsaved images.
-    if (preparingToken === token) preparingToken = undefined;
+    if (preparing === pending) preparing = undefined;
   }
 }
 
@@ -228,36 +245,107 @@ export function completeDraftRestore(): void {
   retireSnapshot = undefined;
 }
 
+/** Bound read-only scans. A late result must not delete newer entries or hold the write queue. */
+async function boundedRead<T>(read: () => Promise<T>, timeout = DRAFT_SCAN_TIMEOUT_MS): Promise<T | undefined> {
+  if (timeout <= 0) return;
+  let timer: number | undefined;
+  try {
+    return await Promise.race([
+      read(),
+      new Promise<undefined>(resolve => { timer = window.setTimeout(() => resolve(undefined), timeout); }),
+    ]);
+  } catch {
+    return undefined;
+  } finally {
+    window.clearTimeout(timer);
+  }
+}
+
+async function findRecovery(cache: Cache, prefix: string, pending: Promise<DraftSnapshot | null>) {
+  const match = async (request: Request) => {
+    const response = await cache.match(request);
+    if (response) return { request, response };
+  };
+  const locator = await boundedRead(() => pending);
+  if (locator) {
+    const direct = await match(new Request(prefix + locator.savedAt));
+    if (direct) return direct;
+  }
+
+  // A replacement may already have saved another edit. Use only this window's timestamp hints,
+  // then require an exact ticket match before reading any attachment data.
+  const candidates = await boundedRead(() => cache.matchAll(new Request(prefix), { ignoreSearch: true }));
+  // An empty path also rules out older image-only tickets; no need for a global scan.
+  if (locator === null && candidates?.length === 0) return;
+  for (const candidate of candidates ?? []) {
+    const time = Number(candidate.headers.get(RECOVERY_TIME_HEADER));
+    if (!Number.isSafeInteger(time) || time <= 0 || time === locator?.savedAt) continue;
+    const hinted = await match(new Request(prefix + time));
+    if (hinted) return hinted;
+  }
+
+  // Older pages wrote separate timestamps and deleted the text entry for image-only drafts.
+  const legacy = Promise.resolve().then(() => cache.keys())
+    .then(keys => keys.find(entry => entry.url.startsWith(prefix))).catch(() => undefined);
+  if (locator === undefined) {
+    // Only race the two addresses. A late result cannot fetch or consume a second image.
+    const first = await Promise.race([pending, legacy]);
+    if (first && 'url' in first) return match(first);
+    const late = await pending;
+    if (late) {
+      const direct = await match(new Request(prefix + late.savedAt));
+      if (direct) return direct;
+    }
+  }
+  const request = await legacy;
+  return request && match(request);
+}
+
+async function readRecovery(cache: Cache, prefix: string, locator: Promise<DraftSnapshot | null>) {
+  const handoff = await findRecovery(cache, prefix, locator);
+  if (!handoff || expiredRecovery(handoff.request.url, Date.now())) return;
+  const raw = await handoff.response.json();
+  // Reading a large response can outlive its ticket. Check the payload against that exact URL.
+  const now = Date.now();
+  const snapshot = toSnapshot(raw, now);
+  if (!snapshot || handoff.request.url !== prefix + snapshot.savedAt
+    || expiredRecovery(handoff.request.url, now) || !Array.isArray(raw.attachments)) return;
+  const retire = () => { void cache.delete(handoff.request).catch(() => {}); };
+  return { snapshot, attachments: raw.attachments, retire };
+}
+
 export async function readInitialDraft(
   token = recoveryDraftToken(), canRestore = () => true, isLate = () => false,
 ): Promise<InitialDraft> {
   const key = draftCacheKey();
   if (!key) return { text: '' };
-  if (token) {
-    try {
-      const cache = await caches.open(DRAFT_CACHE_NAME);
-      const prefix = recoveryPrefix(key, token);
-      const request = (await cache.keys()).find(entry => entry.url.startsWith(prefix));
-      if (!request) return { text: await readDraft() };
-      const response = await cache.match(request);
-      if (!response || expiredRecovery(request.url, Date.now())) return { text: await readDraft() };
-      const raw = await response.json();
-      const now = Date.now();
-      const snapshot = toSnapshot(raw, now);
-      if (!snapshot || !Array.isArray(raw.attachments)) return { text: await readDraft() };
-      // The mounted editor owns any merge with edits made during a slow read.
-      if (!canRestore() || draftCacheKey() !== key) return { text: '' };
-      retireSnapshot = () => { void cache.delete(request).catch(() => {}); };
-      if (isLate()) return { text: snapshot.text, attachments: raw.attachments };
-      const current = readSessionSnapshot(key, now);
-      if (current && current.savedAt >= snapshot.savedAt && current.text !== snapshot.text) return { text: current.text };
-      storeSessionSnapshot(key, snapshot);
-      return { text: snapshot.text, attachments: raw.attachments };
-    } catch {
-      // Fall through to the regular, per-window restore.
-    }
+  if (!token) return { text: await readDraft() };
+
+  // A remounted editor owns the incoming ticket. Its edits must not cancel the pending read.
+  if (handedOff?.key === key && handedOff.token === token) handedOff = undefined;
+  // A legacy lookup can finish after the editor opens. Keep it eligible until the ticket expires.
+  let cached: DraftSnapshot | null = null;
+  const recovery = await boundedRead(async () => {
+    const cache = await caches.open(DRAFT_CACHE_NAME);
+    const locator = readEntry(cache, new Request(draftUrl(key)), Date.now()).then(snapshot => {
+      cached = snapshot ?? null;
+      return cached;
+    });
+    const ticket = await readRecovery(cache, recoveryPrefix(key, token), locator).catch(() => undefined);
+    // A stale, corrupt or removed ticket can finish before valid ordinary text.
+    if (!ticket) await locator;
+    return ticket;
+  }, RECOVERY_MAX_AGE_MS);
+  if (!canRestore() || draftCacheKey() !== key) return { text: '' };
+  if (!recovery) return { text: newestText(readSessionSnapshot(key, Date.now()), cached) };
+  const { snapshot, attachments, retire } = recovery;
+  retireSnapshot = retire;
+  if (!isLate()) {
+    const current = readSessionSnapshot(key, Date.now());
+    if (current && current.savedAt >= snapshot.savedAt && current.text !== snapshot.text) return { text: current.text };
+    storeSessionSnapshot(key, snapshot);
   }
-  return { text: await readDraft() };
+  return { text: snapshot.text, attachments };
 }
 
 function storeSessionSnapshot(key: string, snapshot: DraftSnapshot): void {
@@ -288,25 +376,36 @@ export function mirrorDraft(text: string): void {
 
 /** Mirrors the draft synchronously and queues the Cache Storage copy used after recreation. */
 export function writeDraft(text: string): Promise<void> {
-  if (handedOff && handedOff.text !== text) invalidateRecoveryDraft();
   const key = draftCacheKey();
+  // A debounce or pagehide after capture must not replace the matching timestamp.
+  const outgoing = preparing ?? handedOff;
+  if (outgoing && outgoing.key === key && outgoing.text === text) return draftWrites;
+  if (handedOff) invalidateRecoveryDraft();
+  if (preparing) preparing.text = undefined;
   if (!key) return draftWrites;
-  const snapshot = snapshotOf(text);
+  return persistDraft(key, snapshotOf(text), false);
+}
+
+function persistDraft(key: string, snapshot: DraftSnapshot, recovery: boolean): Promise<void> {
   storeSessionSnapshot(key, snapshot);
   const url = draftUrl(key);
-  draftWrites = draftWrites.then(async () => {
+  const write = draftWrites.then(async () => {
     const cache = await caches.open(DRAFT_CACHE_NAME);
-    if (!snapshot.text) {
+    if (!snapshot.text && !recovery) {
       await cache.delete(url);
       return;
     }
     await cache.put(url, new Response(JSON.stringify(snapshot), {
       headers: { 'Content-Type': 'application/json' },
     }));
-    const keys = (await cache.keys()).filter(request => !request.url.includes('?recovery='));
-    await Promise.all(keys.slice(0, -DRAFT_MAX_ENTRIES).map((request) => cache.delete(request)));
-  }).catch(() => {});
-  return draftWrites;
+    const keys = await boundedRead(() => cache.keys());
+    if (!keys) return;
+    const regular = keys.filter(request => !request.url.includes('?recovery='));
+    await Promise.all(regular.slice(0, -DRAFT_MAX_ENTRIES).map((request) => cache.delete(request)));
+  });
+  // A failed handoff must not close the live editor or prevent later ordinary saves.
+  draftWrites = write.catch(() => {});
+  return recovery ? write : draftWrites;
 }
 
 /**
@@ -355,16 +454,25 @@ async function readEntry(cache: Cache, request: Request, now: number): Promise<D
 export function pruneDrafts(windows?: OpenDraftWindows): Promise<void> {
   const isClosedWindow = closedWindowMatcher(windows);
   draftWrites = draftWrites.then(async () => {
-    const cache = await caches.open(DRAFT_CACHE_NAME);
+    // Share one budget across all entries. Never race deletions against the next write.
+    const deadline = performance.now() + DRAFT_SCAN_TIMEOUT_MS;
+    const scan = <T>(read: () => Promise<T>) => boundedRead(read, deadline - performance.now());
+    const cache = await scan(() => caches.open(DRAFT_CACHE_NAME));
+    if (!cache) return;
+    const keys = await scan(() => cache.keys());
+    if (!keys) return;
+    // A ticket may have been created by another window while keys() was in flight.
     const now = Date.now();
     const live: Array<{ request: Request; savedAt: number }> = [];
-    for (const request of await cache.keys()) {
+    for (const request of keys) {
+      if (performance.now() >= deadline) return;
       const [owner, recovery] = request.url.split('?recovery=');
       if (recovery) {
         if (isClosedWindow(owner) || expiredRecovery(request.url, now)) await cache.delete(request);
         continue;
       }
-      const snapshot = isClosedWindow(owner) ? null : await readEntry(cache, request, now);
+      const snapshot = isClosedWindow(owner) ? null : await scan(() => readEntry(cache, request, now));
+      if (snapshot === undefined) return;
       if (snapshot) live.push({ request, savedAt: snapshot.savedAt });
       else await cache.delete(request);
     }

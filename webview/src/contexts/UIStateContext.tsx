@@ -161,6 +161,8 @@ export function UIStateProvider({ children }: { children: ReactNode }) {
         const changed = images?.length !== initialImageIds.length
           || images.some((image, index) => image.id !== initialImageIds[index] || !saved.some(item => item.id === image.id));
         if (!images || (!manual && (draftDirtyRef.current || changed))) {
+          // A missed or expired ticket only has a regular draft. Do not offer it over a new edit.
+          if (!attachments) return discard();
           setPendingRecovery({ restore: () => apply(true), discard });
           return;
         }

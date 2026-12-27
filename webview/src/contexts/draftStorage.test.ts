@@ -103,6 +103,93 @@ describe('draftStorage', () => {
     expect(fake.entries().size).toBe(1);
   });
 
+  it.each(['latest', ''])('restores the exact handoff for "%s" when enumeration stalls on both pages', async text => {
+    const cache = await fake.open(CACHE_NAME);
+    fake.open.mockResolvedValue(cache);
+    const keys = cache.keys;
+    let release!: () => void;
+    const blocked = new Promise<void>(resolve => { release = resolve; });
+    cache.keys = async () => { await blocked; return keys(); };
+    window.sendToJava = vi.fn();
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    try {
+      const pruning = pruneDrafts();
+      const capture = () => ({ text, attachments: [attachment] });
+      const prepare = prepareRecoveryDraft(token, false, capture);
+      // The debounced save can run while a handoff is waiting for earlier maintenance.
+      setTimeout(() => { void writeDraft(text); }, 200);
+      await vi.advanceTimersByTimeAsync(2500);
+      expect(window.sendToJava).toHaveBeenCalledExactlyOnceWith('recovery_draft_ready:' + token);
+      await Promise.all([prepare, pruning]);
+
+      // The old page's pagehide must not rewrite the locator or start another cache operation.
+      const calls = fake.open.mock.calls.length;
+      const hide = writeDraft(text);
+      await vi.advanceTimersByTimeAsync(500);
+      expect(fake.open).toHaveBeenCalledTimes(calls);
+      await hide;
+
+      window.sessionStorage.clear();
+      window.__CCGUI_RECOVERY_DRAFT_TOKEN__ = token;
+      const restored = vi.fn();
+      void readInitialDraft().then(restored);
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(restored).toHaveBeenCalledExactlyOnceWith({ text, attachments: [attachment] });
+      completeDraftRestore();
+      expect(window.sendToJava).toHaveBeenLastCalledWith('recovery_draft_consumed:' + token);
+      expect([...fake.entries().keys()].some(url => url.includes('?recovery='))).toBe(false);
+    } finally {
+      release();
+      await vi.runAllTimersAsync();
+      vi.useRealTimers();
+    }
+  });
+
+  it('recovers images when the cache permits matching but rejects enumeration', async () => {
+    const cache = await fake.open(CACHE_NAME);
+    fake.open.mockResolvedValue({ ...cache, keys: async () => { throw new Error('denied'); } });
+    window.sendToJava = vi.fn();
+    await prepareRecoveryDraft(token, false, () => ({ text: 'live', attachments: [attachment] }));
+    expect(window.sendToJava).toHaveBeenCalledExactlyOnceWith('recovery_draft_ready:' + token);
+    window.sessionStorage.clear();
+    expect(await readInitialDraft(token)).toEqual({ text: 'live', attachments: [attachment] });
+  });
+
+  it.each([true, false])('offers only a matching late legacy handoff, match=%s', async valid => {
+    const now = Date.now();
+    fake.seed('project:window-a', 'plain', now - 200);
+    const url = urlFor('project:window-a') + '?recovery=' + token + '&at=' + (now - 500);
+    fake.entries().set(url, JSON.stringify({ text: 'saved', savedAt: now - 500, attachments: [attachment] }));
+    window.__CCGUI_RECOVERY_DRAFT_TOKEN__ = valid ? token : 'foreign';
+    const cache = await fake.open(CACHE_NAME);
+    let release!: () => void;
+    const blocked = new Promise<void>(resolve => { release = resolve; });
+    fake.open.mockResolvedValue({ ...cache, keys: async () => { await blocked; return cache.keys(); } });
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    const hook = renderHook(useUIState, { wrapper: UIStateProvider });
+    try {
+      await act(async () => { await vi.advanceTimersByTimeAsync(3100); });
+      completeDraftRestore();
+      expect(recoveryDraftToken()).toBe(valid ? token : 'foreign');
+      act(() => hook.result.current.setDraftInput('new'));
+      await act(async () => {
+        if (valid) release();
+        else await vi.advanceTimersByTimeAsync(60_000);
+      });
+      expect(hook.result.current.draftInput).toBe('new');
+      if (valid) act(() => hook.result.current.pendingRecovery?.restore());
+      expect(hook.result.current.draftInput).toBe(valid ? 'new\n\nsaved' : 'new');
+      expect(hook.result.current.pendingRecovery).toBeUndefined();
+      expect(recoveryDraftToken()).toBeNull();
+      expect(fake.entries().has(url)).toBe(!valid);
+    } finally {
+      hook.unmount();
+      release();
+      await vi.runAllTimersAsync();
+      vi.useRealTimers();
+    }
+  });
+
   it('honors a cleared draft during handoff even if the ordinary draft still has stale text', async () => {
     await writeDraft('already sent');
     await prepareRecoveryDraft(token, false, () => ({ text: '', attachments: [] }));
@@ -263,6 +350,19 @@ describe('draftStorage', () => {
     await pruneDrafts();
     expect(fake.entries().size).toBe(1);
     expect(await readInitialDraft()).toEqual({ text: 'text' });
+  });
+
+  it('keeps the live page if the text locator cannot be saved and allows the next write', async () => {
+    window.sendToJava = vi.fn();
+    const cache = await fake.open(CACHE_NAME);
+    vi.spyOn(cache, 'put').mockRejectedValueOnce(new DOMException('Full', 'QuotaExceededError'));
+    fake.open.mockResolvedValue(cache);
+    await prepareRecoveryDraft(token, false, () => ({ text: 'live', attachments: [attachment] }));
+    expect(window.sendToJava).not.toHaveBeenCalledWith('recovery_draft_ready:' + token);
+    expect(readSessionDraft()).toBe('live');
+    await writeDraft('retry');
+    window.sessionStorage.clear();
+    expect(await readDraft()).toBe('retry');
   });
 
   it('does not acknowledge an unavailable cache', async () => {
