@@ -3241,8 +3241,7 @@ public class ClaudeChatWindow {
         ClaudeSDKToolWindow.registerWindow(project, this);
     }
 
-    private void interruptDueToPermissionDenial() {
-        ClaudeSession owner = session;
+    private void interruptDueToPermissionDenial(ClaudeSession owner) {
         interruptDeniedTurn(owner, () -> !disposed && session == owner,
                 task -> ApplicationManager.getApplication().invokeLater(task), () -> {
                     callJavaScript("onPermissionDenied");
@@ -4049,7 +4048,12 @@ public class ClaudeChatWindow {
 
             @Override
             public void interruptDueToPermissionDenial() {
-                ClaudeChatWindow.this.interruptDueToPermissionDenial();
+                interruptDueToPermissionDenial(session);
+            }
+
+            @Override
+            public void interruptDueToPermissionDenial(ClaudeSession owner) {
+                ClaudeChatWindow.this.interruptDueToPermissionDenial(owner);
             }
 
             @Override

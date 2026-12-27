@@ -64,17 +64,23 @@ public class PermissionRequest {
      * Deny the permission request.
      */
     public void reject(String message, boolean interrupt) {
-        if (!resolved) {
-            resolved = true;
-            PermissionResult result = new PermissionResult(
+        tryReject(message, interrupt);
+    }
+
+    /** Only the winning decision can request an additional host interrupt. */
+    public boolean tryReject(String message, boolean interrupt) {
+        if (resolved) {
+            return false;
+        }
+        resolved = true;
+        PermissionResult result = new PermissionResult(
                 PermissionResult.Behavior.DENY,
                 null,
                 null,
                 message != null ? message : "Denied by user",
                 interrupt
-            );
-            resultFuture.complete(result);
-        }
+        );
+        return resultFuture.complete(result);
     }
 
     /**

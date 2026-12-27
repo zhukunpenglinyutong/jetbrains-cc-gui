@@ -254,11 +254,12 @@ public class SessionCallbackAdapter implements ClaudeSession.SessionCallback {
         if (isInactive()) {
             return;
         }
+        Runnable show = permissionHandler.preparePermissionDialog(request);
         ApplicationManager.getApplication().invokeLater(() -> {
             if (isInactive()) {
                 return;
             }
-            permissionHandler.showPermissionDialog(request);
+            show.run();
         });
     }
 

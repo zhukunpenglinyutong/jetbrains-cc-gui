@@ -2,12 +2,16 @@ package com.github.claudecodegui.permission;
 
 import com.github.claudecodegui.session.SessionExecutionOwnership;
 import com.github.claudecodegui.session.SessionExecutionState;
+import com.github.claudecodegui.session.SessionInteractionScope;
 import com.intellij.openapi.diagnostic.Logger;
 
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.DateTimeException;
+import java.time.Instant;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionStage;
 import java.util.function.BiConsumer;
 
 /**
@@ -22,12 +26,16 @@ final class PermissionExchange {
     private final Path response;
     private final long started = System.currentTimeMillis();
     private final SessionExecutionOwnership owner;
+    private final SessionExecutionOwnership denialOwner;
+    private final CompletableFuture<SessionExecutionOwnership> delivered = new CompletableFuture<>();
     private volatile CompletableFuture<?> dialog;
     private Runnable onAccepted;
     private boolean discarded;
 
-    PermissionExchange(Path request, boolean acknowledge, SessionExecutionOwnership owner) throws IOException {
-        this.owner = owner;
+    PermissionExchange(Path request, boolean acknowledge, SessionExecutionOwnership current,
+                       String scope, String timestamp) throws IOException {
+        owner = SessionInteractionScope.matches(scope, current) ? current : null;
+        denialOwner = isFreshLegacyRequest(acknowledge, scope, timestamp, current, started) ? current : owner;
         String name = request.getFileName().toString();
         pending = acknowledge ? request.resolveSibling(name + ".pending") : null;
         accepted = request.resolveSibling(name + ".accepted");
@@ -40,20 +48,43 @@ final class PermissionExchange {
         }
     }
 
+    // DSH, Grok and OMP can omit the scope. Keep only the owner captured by this window at claim.
+    // The timestamp bounds a legacy denial. It never grants approval or establishes a wait.
+    static boolean isFreshLegacyRequest(boolean acknowledge, String scope, String timestamp,
+                                        SessionExecutionOwnership current, long receivedAt) {
+        if (!acknowledge || !"".equals(scope) || timestamp == null || current == null) {
+            return false;
+        }
+        try {
+            long sentAt = Instant.parse(timestamp).toEpochMilli();
+            return sentAt > current.state().snapshot().startedAt() && sentAt <= receivedAt;
+        } catch (DateTimeException | ArithmeticException invalid) {
+            return false;
+        }
+    }
+
+    CompletionStage<SessionExecutionOwnership> denialTarget() {
+        return delivered;
+    }
+
     <T> void watch(CompletableFuture<T> future, BiConsumer<T, Throwable> reply) {
         dialog = future;
-        future.whenComplete((value, error) -> {
-            synchronized (this) {
-                if (pending != null && !Files.exists(pending)) {
-                    return;
-                }
-                if (stopped()) {
-                    reply.accept(null, new java.util.concurrent.CancellationException());
-                } else {
-                    reply.accept(value, error);
-                }
-            }
-        });
+        // A decision can arrive even before watch() runs. Publish outside the exchange lock,
+        // only after the still-pending request has reached the response writer.
+        future.whenComplete((value, error) -> delivered.complete(replyIfPending(value, error, reply)));
+    }
+
+    private synchronized <T> SessionExecutionOwnership replyIfPending(T value, Throwable error,
+                                                                      BiConsumer<T, Throwable> reply) {
+        if (pending != null && !Files.exists(pending)) {
+            return null;
+        }
+        if (stopped()) {
+            reply.accept(null, new java.util.concurrent.CancellationException());
+            return null;
+        }
+        reply.accept(value, error);
+        return denialOwner;
     }
 
     synchronized void discardDecision() {
