@@ -61,21 +61,6 @@ function readSessionSnapshot(key: string, now: number): DraftSnapshot | null {
   }
 }
 
-async function readCacheSnapshot(key: string, now: number): Promise<DraftSnapshot | null> {
-  try {
-    const cache = await caches.open(DRAFT_CACHE_NAME);
-    const url = draftUrl(key);
-    const response = await cache.match(url);
-    if (!response) return null;
-    const snapshot = toSnapshot(await response.json(), now);
-    if (!snapshot) await cache.delete(url);
-    return snapshot;
-  } catch {
-    // A denied or unavailable browser cache must not disable editing.
-    return null;
-  }
-}
-
 /** The reload copy alone, for when Cache Storage does not answer in time. */
 export function readSessionDraft(): string {
   const key = draftCacheKey();
@@ -87,13 +72,22 @@ function newestText(session: DraftSnapshot | null, cached: DraftSnapshot | null)
   return newest?.text ?? '';
 }
 
-/** Resolves the newest unexpired draft for the current window; never rejects. */
+/** Return the newer unexpired draft. A denied cache leaves the session copy available. */
 export async function readDraft(): Promise<string> {
   const key = draftCacheKey();
   if (!key) return '';
   const now = Date.now();
   const session = readSessionSnapshot(key, now);
-  return newestText(session, await readCacheSnapshot(key, now));
+  const pending = draftWrites;
+  try {
+    const cache = await caches.open(DRAFT_CACHE_NAME);
+    const url = draftUrl(key);
+    const snapshot = await readEntry(cache, url, now);
+    if (snapshot === null && pending === draftWrites) await queuePruning(undefined, new Request(url));
+    return newestText(session, snapshot ?? null);
+  } catch {
+    return session?.text ?? '';
+  }
 }
 
 /** A separate entry lets pagehide update the ordinary text draft without erasing the images. */
@@ -415,6 +409,8 @@ function persistDraft(key: string, snapshot: DraftSnapshot, recovery: boolean): 
 export interface OpenDraftWindows {
   scope: string;
   open: string[];
+  /** Older hosts do not include the time at which they started listing open windows. */
+  capturedAt?: number;
 }
 
 /** Java's open-window list, or null if malformed; an empty scope would match every host's drafts. */
@@ -423,27 +419,35 @@ export function parseOpenDraftWindows(json: string): OpenDraftWindows | null {
     const value = JSON.parse(json) as Partial<OpenDraftWindows> | null;
     if (typeof value?.scope !== 'string' || !value.scope || !Array.isArray(value.open)) return null;
     const open = value.open.filter((key): key is string => typeof key === 'string');
-    return { scope: value.scope, open };
+    const { capturedAt } = value;
+    if (capturedAt !== undefined && (!Number.isSafeInteger(capturedAt) || capturedAt <= 0)) return null;
+    return { scope: value.scope, open, capturedAt };
   } catch {
     return null;
   }
 }
 
 /** Other hosts sharing this client's storage use other scopes and keep their drafts. */
-function closedWindowMatcher(windows?: OpenDraftWindows): (url: string) => boolean {
-  if (!windows) return () => false;
+function closedWindowMatcher(windows?: OpenDraftWindows): (url: string, savedAt: number) => boolean {
+  const now = Date.now();
+  // A remote host's clock may be ahead. In that case only prune by age and validity.
+  if (!windows || (windows.capturedAt !== undefined && windows.capturedAt > now)) return () => false;
   const scopeUrl = draftUrl(windows.scope);
   const ownKey = draftCacheKey();
   const openUrls = new Set([...windows.open, ...(ownKey ? [ownKey] : [])].map(draftUrl));
-  return (url) => url.startsWith(scopeUrl) && !openUrls.has(url);
+  // With older hosts only a write after this call can be identified as new.
+  const before = windows.capturedAt ?? now + 1;
+  return (url, savedAt) => savedAt < before && url.startsWith(scopeUrl) && !openUrls.has(url);
 }
 
-async function readEntry(cache: Cache, request: Request, now: number): Promise<DraftSnapshot | null> {
+/** Only confirmed corruption or expiry (null) authorizes deletion. A failed read proves neither. */
+async function readEntry(cache: Cache, request: Request | string, now: number): Promise<DraftSnapshot | null | undefined> {
+  const response = await cache.match(request).catch(() => undefined);
+  if (!response) return;
   try {
-    const response = await cache.match(request);
-    return response ? toSnapshot(await response.json(), now) : null;
-  } catch {
-    return null;
+    return toSnapshot(await response.json(), now);
+  } catch (error) {
+    return error instanceof SyntaxError ? null : undefined;
   }
 }
 
@@ -452,14 +456,18 @@ async function readEntry(cache: Cache, request: Request, now: number): Promise<D
  * in that scope, then keeps only the newest entries.
  */
 export function pruneDrafts(windows?: OpenDraftWindows): Promise<void> {
+  return queuePruning(windows);
+}
+
+function queuePruning(windows?: OpenDraftWindows, only?: Request): Promise<void> {
   const isClosedWindow = closedWindowMatcher(windows);
   draftWrites = draftWrites.then(async () => {
-    // Share one budget across all entries. Never race deletions against the next write.
+    // Recheck stale reads within the shared scan budget. Keep deletions ordered with writes.
     const deadline = performance.now() + DRAFT_SCAN_TIMEOUT_MS;
     const scan = <T>(read: () => Promise<T>) => boundedRead(read, deadline - performance.now());
     const cache = await scan(() => caches.open(DRAFT_CACHE_NAME));
     if (!cache) return;
-    const keys = await scan(() => cache.keys());
+    const keys = only ? [only] : await scan(() => cache.keys());
     if (!keys) return;
     // A ticket may have been created by another window while keys() was in flight.
     const now = Date.now();
@@ -468,12 +476,13 @@ export function pruneDrafts(windows?: OpenDraftWindows): Promise<void> {
       if (performance.now() >= deadline) return;
       const [owner, recovery] = request.url.split('?recovery=');
       if (recovery) {
-        if (isClosedWindow(owner) || expiredRecovery(request.url, now)) await cache.delete(request);
+        const savedAt = Number(new URL(request.url).searchParams.get('at'));
+        if (isClosedWindow(owner, savedAt) || expiredRecovery(request.url, now)) await cache.delete(request);
         continue;
       }
-      const snapshot = isClosedWindow(owner) ? null : await scan(() => readEntry(cache, request, now));
-      if (snapshot === undefined) return;
-      if (snapshot) live.push({ request, savedAt: snapshot.savedAt });
+      const snapshot = await scan(() => readEntry(cache, request, now));
+      if (snapshot === undefined) continue;
+      if (snapshot && !isClosedWindow(owner, snapshot.savedAt)) live.push({ request, savedAt: snapshot.savedAt });
       else await cache.delete(request);
     }
     const overflow = [...live]
