@@ -23,6 +23,7 @@
  * - Persistent session state across requests
  */
 
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { execFileSync } from 'node:child_process';
 import path from 'node:path';
 import { createInterface } from 'readline';
@@ -96,7 +97,9 @@ const DAEMON_IDLE_CHECK_INTERVAL_MS = 15 * 1000;
 // State
 // =============================================================================
 
-let activeRequestId = null;
+// Keep only the identity in async resources. SDK readers can outlive a turn.
+const commandScope = new AsyncLocalStorage();
+let activeRequest = null;
 let isDaemonMode = true;
 let sdkPreloaded = false;
 let lastCommandActivityAt = Date.now();
@@ -247,12 +250,12 @@ process.stdout.write = function (chunk, encoding, callback) {
   // Convert Buffer to string if needed
   const text = typeof chunk === 'string' ? chunk : chunk.toString(encoding || 'utf8');
 
-  if (activeRequestId) {
+  if (activeRequest) {
     // Tag output with request ID for demuxing on Java side
     const lines = text.split('\n');
     for (const line of lines) {
       if (line.length > 0) {
-        writeRawLine({ id: activeRequestId, line });
+        writeRawLine({ id: activeRequest.id, line });
       }
     }
     if (typeof callback === 'function') callback();
@@ -282,7 +285,7 @@ process.stdout.write = function (chunk, encoding, callback) {
 };
 
 // Expose the pre-interception writer so out-of-band emitters can write
-// process-level NDJSON that must NOT be wrapped with activeRequestId.
+// process-level NDJSON that must NOT be wrapped with activeRequest.
 // The per-runtime perpetual reader (runtime-lifecycle.js) uses this to emit
 // inter-turn 'session_updated' events; without it those events would be
 // misrouted to whatever request happens to be active. See startPerpetualReader().
@@ -290,7 +293,7 @@ process.stdout._originalStdoutWrite = _originalStdoutWrite;
 // Expose the pre-interception stderr writer so out-of-band code (notably the
 // queue-bypassing setPermissionMode path, which runs while another turn's
 // processRequest is active) can log without being tagged with that turn's
-// activeRequestId and corrupting its stdout stream.
+// activeRequest and corrupting its stdout stream.
 process.stderr._originalStderrWrite = _originalStderrWrite;
 
 /**
@@ -310,8 +313,8 @@ console.error = function (...args) {
   const text = args
     .map((a) => (typeof a === 'string' ? a : JSON.stringify(a)))
     .join(' ');
-  if (activeRequestId) {
-    writeRawLine({ id: activeRequestId, stderr: text });
+  if (activeRequest) {
+    writeRawLine({ id: activeRequest.id, stderr: text });
   } else {
     _originalStderrWrite(text + '\n', 'utf8');
   }
@@ -321,32 +324,24 @@ console.error = function (...args) {
 // Prevent process.exit() from killing the daemon
 // =============================================================================
 
+function finishCommand(owner, outcome) {
+  // An intercepted exit may have settled this operation already. Compare
+  // identities even if a later request has reused the same wire ID.
+  if (!owner || owner !== activeRequest) return;
+  writeRawLine({ id: owner.id, done: true, ...outcome });
+  activeRequest = null;
+}
+
 const _originalExit = process.exit;
 process.exit = function (code) {
-  if (isDaemonMode) {
-    // Capture the current request ID before clearing it, so the catch block
-    // in processRequest() won't try to send a duplicate done signal.
-    const capturedId = activeRequestId;
-    activeRequestId = null;
+  if (!isDaemonMode) return _originalExit(code);
 
-    if (capturedId) {
-      if (code === 0) {
-        writeRawLine({ id: capturedId, done: true, success: true });
-      } else {
-        writeRawLine({
-          id: capturedId,
-          done: true,
-          success: false,
-          error: `process.exit(${code}) intercepted by daemon`,
-        });
-      }
-    }
-    // Throw to unwind the current call stack instead of actually exiting.
-    // processRequest's catch block checks activeRequestId === null and
-    // will skip sending a duplicate done signal.
-    throw new Error(`[daemon] process.exit(${code}) intercepted`);
-  }
-  _originalExit(code);
+  // Only the command that called exit may complete. Background callbacks
+  // and out-of-band controls can run while another provider owns stdout.
+  finishCommand(commandScope.getStore(), code === 0
+    ? { success: true }
+    : { success: false, error: `process.exit(${code}) intercepted by daemon` });
+  throw new Error(`[daemon] process.exit(${code}) intercepted`);
 };
 
 // Best-effort guard for process.exitCode writes.
@@ -407,7 +402,7 @@ function runtimeSnapshots() {
   };
 }
 
-// Heartbeats and status do not own activeRequestId. Keep the async boundary
+// Heartbeats and status do not own activeRequest. Keep the async boundary
 // for probe failures while responding synchronously on the input line.
 async function respondToProbe({ id, method }) {
   // --- Heartbeat (no request ID needed) ---
@@ -499,7 +494,8 @@ async function processRequest(request, signal) {
     return;
   }
 
-  activeRequestId = id;
+  const owner = { id };
+  activeRequest = owner;
 
   // Save original env values for restoration after request completes
   const savedEnv = {};
@@ -507,32 +503,29 @@ async function processRequest(request, signal) {
   try {
     applyRequestEnvironment(params, savedEnv);
 
-    const { provider, operation, returnsResult } = startSerialCommand(method, params, signal);
+    const { provider, operation, returnsResult } = commandScope.run(
+      owner, startSerialCommand, method, params, signal
+    );
     const result = await operation;
     const providerResult = returnsResult ? result : undefined;
     const success = !providerResult?.outcome || providerResult.outcome === 'completed';
     const aborted = ['cancelled', 'interrupted'].includes(providerResult?.outcome);
-    const terminal = { id, done: true, success };
+    const terminal = { success };
     if (providerResult) terminal.result = providerResult;
     if (aborted) {
       terminal.aborted = true;
     } else if (!success) {
       terminal.error = providerResult.error || `${provider} operation ${providerResult.outcome}`;
     }
-    writeRawLine(terminal);
+    finishCommand(owner, terminal);
   } catch (error) {
-    // Only send done if not already sent (e.g., by process.exit interceptor)
-    if (activeRequestId !== null) {
-      writeRawLine({
-        id,
-        done: true,
-        success: false,
-        error: error.message || String(error),
-        code: error.code,
-      });
-    }
+    finishCommand(owner, {
+      success: false,
+      error: error?.message || String(error),
+      code: error?.code,
+    });
   } finally {
-    activeRequestId = null;
+    activeRequest = null;
     restoreRequestEnvironment(savedEnv);
   }
 }
@@ -542,37 +535,17 @@ async function processRequest(request, signal) {
 // =============================================================================
 
 async function runDaemonMain() {
-  // --- Error Handlers ---
+  // A process-level error has no reliable request owner. The awaited
+  // operation still determines the result, even if a background task fails.
   process.on('uncaughtException', (error) => {
     _originalStderrWrite(
-      `[daemon] Uncaught exception: ${error.message}\n${error.stack}\n`,
+      `[daemon] Uncaught exception: ${error?.message || String(error)}\n${error?.stack || ''}\n`,
       'utf8'
     );
-    if (activeRequestId) {
-      writeRawLine({
-        id: activeRequestId,
-        done: true,
-        success: false,
-        error: `Uncaught exception: ${error.message}`,
-      });
-      activeRequestId = null;
-    }
   });
 
   process.on('unhandledRejection', (reason) => {
-    _originalStderrWrite(
-      `[daemon] Unhandled rejection: ${reason}\n`,
-      'utf8'
-    );
-    if (activeRequestId) {
-      writeRawLine({
-        id: activeRequestId,
-        done: true,
-        success: false,
-        error: `Unhandled rejection: ${String(reason)}`,
-      });
-      activeRequestId = null;
-    }
+    _originalStderrWrite(`[daemon] Unhandled rejection: ${String(reason)}\n`, 'utf8');
   });
 
   // --- Startup ---
@@ -614,7 +587,7 @@ async function runDaemonMain() {
     crlfDelay: Infinity,
   });
 
-  // Command requests must be serialized because they share `activeRequestId`
+  // Command requests must be serialized because they share `activeRequest`
   // for stdout interception. Heartbeats/status are safe to run concurrently.
   let commandQueue = Promise.resolve();
   const queuedClaudeSends = new Set();
@@ -644,7 +617,7 @@ async function runDaemonMain() {
   // released, keep the lightweight bridge around briefly for quick reuse and
   // then terminate it. Heartbeats/status probes do not refresh this timer.
   const idleReaper = setInterval(async () => {
-    if (idleShutdownInFlight || activeRequestId || pendingCommandCount > 0) return;
+    if (idleShutdownInFlight || activeRequest || pendingCommandCount > 0) return;
     const idleFor = Date.now() - lastCommandActivityAt;
     if (idleFor < DAEMON_IDLE_TIMEOUT_MS) return;
 
@@ -696,7 +669,7 @@ async function runDaemonMain() {
   idleReaper.unref();
 
   const enqueueCommand = (request) => {
-    // Command requests are serialized to prevent activeRequestId conflicts
+    // Command requests are serialized to prevent activeRequest conflicts
     const queuedClaudeSend = ['claude.send', 'claude.sendWithAttachments'].includes(request.method)
       ? { request, cancelled: false } : null;
     if (queuedClaudeSend) queuedClaudeSends.add(queuedClaudeSend);
@@ -817,13 +790,13 @@ async function runDaemonMain() {
       }
     }
 
-    // Heartbeats and status queries don't use activeRequestId — safe to run immediately
+    // Heartbeats and status queries don't use activeRequest — safe to run immediately
     if (request.method === 'heartbeat' || request.method === 'status') {
       respondToProbe(request);
       return;
     }
 
-    if (dispatchRuntimeControl(request, controls, activeRequestId)) return;
+    if (dispatchRuntimeControl(request, controls, activeRequest?.id)) return;
     if (dispatchClaudeControl(request, controls)) return;
     if (dispatchCodexControl(request, controls)) return;
     if (dispatchReadOnly(request)) return;

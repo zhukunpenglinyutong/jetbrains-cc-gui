@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
@@ -10,8 +10,9 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const daemon = fileURLToPath(new URL('./daemon.js', import.meta.url));
 
-async function startDaemon(t, preload) {
+async function startDaemon(t, preload, install) {
   const home = mkdtempSync(join(tmpdir(), 'ccgui-daemon-dispatch-'));
+  install?.(home);
   const setup = join(home, 'setup.mjs');
   writeFileSync(setup, preload);
   const child = spawn(process.execPath, ['--import', pathToFileURL(setup).href, daemon], {
@@ -57,7 +58,7 @@ async function startDaemon(t, preload) {
     child.stdin.write(requests.map(request => JSON.stringify(request)).join('\n') + '\n');
   };
   await readUntil(message => message.event === 'ready');
-  return { child, write, readUntil, messages, samples, closed };
+  return { child, write, readUntil, messages, samples, closed, home, stderr: () => stderr };
 }
 
 // Drive the real idle reaper without sleeping for three minutes. The parent
@@ -163,5 +164,122 @@ test('request environment lasts through done and is restored after success and f
     { id: 'error', phase: 'after', existing: 'original' },
     { id: 'next', phase: 'done', existing: 'original' },
     { id: 'next', phase: 'after', existing: 'original' },
+  ]);
+});
+
+// Keep a real provider turn open across a process-level error. The SDK does
+// not settle its query until the parent has observed the unrelated failure.
+function installControlledQuery(home) {
+  const sdk = join(home, '.codemoss/dependencies/claude-sdk/node_modules/@anthropic-ai/claude-agent-sdk');
+  mkdirSync(sdk, { recursive: true });
+  writeFileSync(join(home, '.codemoss/config.json'), JSON.stringify({
+    claude: { current: '__cli_login__', providers: {} },
+  }));
+  writeFileSync(join(sdk, 'package.json'), JSON.stringify({
+    type: 'module', main: 'sdk.mjs', version: '0.3.296',
+  }));
+  const fixture = new URL('./services/claude/testing/scripted-query.js', import.meta.url);
+  writeFileSync(join(sdk, 'sdk.mjs'), `
+    import { createScriptedQuery } from ${JSON.stringify(fixture)};
+    export function query(args) {
+      const query = createScriptedQuery(args);
+      query.waitForInput().then(input => {
+        const finish = () => query.channel.enqueue({ type: 'result', is_error: false });
+        const text = input.message.content[0].text;
+        if (text === 'schedule exit') {
+          // The continuation belongs to this query even when another turn
+          // triggers it after this runtime has been retired.
+          new Promise(resolve => process.once('message', resolve)).then(() => {
+            try { process.exit(8); } catch { process.send('observed'); }
+          });
+          finish();
+          return;
+        }
+        if (text === 'exit') {
+          try { process.exit(7); } catch { /* The SDK recovers and returns a result. */ }
+          finish();
+          return;
+        }
+        function resume(action) {
+          if (action !== 'resume') return;
+          process.off('message', resume);
+          console.log('provider resumed');
+          finish();
+        }
+        process.on('message', resume);
+        console.log('provider waiting');
+      });
+      return query;
+    }
+  `);
+}
+
+const detachedError = `
+  process.once('message', fault => {
+    // The listener is registered after the daemon's own listeners.
+    process.once(fault === 'exit' ? 'uncaughtException' : fault, () => process.send('observed'));
+    if (fault === 'unhandledRejection') void Promise.reject(new Error('background task'));
+    else if (fault === 'exit') process.exit(2);
+    else setImmediate(() => { throw new Error('background task'); });
+  });
+`;
+
+for (const fault of ['unhandledRejection', 'uncaughtException', 'exit']) {
+  test(`an unrelated ${fault} cannot finish or detach a running turn`, async t => {
+    const d = await startDaemon(t, detachedError, installControlledQuery);
+    d.write(
+      { id: 'turn', method: 'claude.send', params: { cwd: d.home, message: 'wait' } },
+      { id: 'queued', method: 'claude.resetRuntime' },
+    );
+    await d.readUntil(m => m.line === 'provider waiting');
+    const observed = once(d.child, 'message');
+    d.child.send(fault);
+    assert.equal((await Promise.race([observed, d.closed]))[0], 'observed');
+    d.write({ id: 'ping', method: 'heartbeat' });
+    await d.readUntil(m => m.id === 'ping');
+    d.child.send('resume');
+    d.write({ id: 'exit', method: 'shutdown' });
+    await d.readUntil(m => m.id === 'exit' && m.done);
+    assert.deepEqual(await d.closed, [0, null]);
+    assert.match(d.stderr(), fault === 'exit' ? /process\.exit\(2\) intercepted/ : /background task/);
+    assert.deepEqual(d.messages.filter(m => m.done).map(m => [m.id, m.success]), [
+      ['turn', true], ['queued', true], ['exit', true],
+    ]);
+    const resumed = d.messages.findIndex(m => m.id === 'turn' && m.line === 'provider resumed');
+    assert.ok(resumed > d.messages.findIndex(m => m.id === 'ping'));
+    assert.ok(resumed < d.messages.findIndex(m => m.done));
+  });
+}
+
+test('a late exit from a retired query cannot finish another turn reusing its request ID', async t => {
+  const d = await startDaemon(t, '', installControlledQuery);
+  const send = message => ({ id: 'same', method: 'claude.send', params: { cwd: d.home, message } });
+  d.write(send('schedule exit'), { id: 'reset', method: 'claude.resetRuntime' });
+  await d.readUntil(m => m.id === 'reset' && m.done);
+  d.write(send('wait'));
+  await d.readUntil(m => m.line === 'provider waiting');
+  const observed = once(d.child, 'message');
+  d.child.send('trigger old exit');
+  assert.equal((await Promise.race([observed, d.closed]))[0], 'observed');
+  d.child.send('resume');
+  d.write({ id: 'exit', method: 'shutdown' });
+  await d.readUntil(m => m.id === 'exit' && m.done);
+  assert.deepEqual(await d.closed, [0, null]);
+  assert.deepEqual(d.messages.filter(m => m.done).map(m => [m.id, m.success]), [
+    ['same', true], ['reset', true], ['same', true], ['exit', true],
+  ]);
+});
+
+test('a provider that catches process.exit cannot send a second terminal', async t => {
+  const d = await startDaemon(t, '', installControlledQuery);
+  d.write(
+    { id: 'turn', method: 'claude.send', params: { cwd: d.home, message: 'exit' } },
+    { id: 'exit', method: 'shutdown' },
+  );
+  await d.readUntil(m => m.id === 'exit' && m.done);
+  assert.deepEqual(await d.closed, [0, null]);
+  assert.deepEqual(d.messages.filter(m => m.done), [
+    { id: 'turn', done: true, success: false, error: 'process.exit(7) intercepted by daemon' },
+    { id: 'exit', done: true, success: true },
   ]);
 });
