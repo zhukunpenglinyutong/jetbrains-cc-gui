@@ -1,4 +1,5 @@
 import type { UseWindowCallbacksOptions } from '../../useWindowCallbacks';
+import type { ClaudeMessage } from '../../../types';
 import { isStartupHistoryLoadState } from '../../../types/startupHistory';
 import {
   advanceTranscriptIdentity,
@@ -129,7 +130,7 @@ export function registerTranscriptClear(
 }
 
 export function registerHistoryCompletion(
-  { setMessages, addToast }: UseWindowCallbacksOptions,
+  { setMessages, addToast, historyTools }: UseWindowCallbacksOptions,
   requestNativeHistoryRefresh: () => void,
 ) {
   // History load complete callback — triggers Markdown re-rendering
@@ -138,29 +139,19 @@ export function registerHistoryCompletion(
   const refreshLoadedHistoryMessages = () => {
     window.__lastStreamEndedTurnId = undefined;
     window.__lastStreamEndedAt = undefined;
-    // FIX: A replayed session may include aborted turns where some function_call
-    // entries never received a function_call_output (user pressed STOP, write_stdin
-    // was filtered out, etc.). Without this scan, BashToolGroupBlock / EditToolGroupBlock
-    // render those tool_use blocks as perpetual loading spinners because parseBashItem
-    // treats `result == null` as "still running". onStreamEnd is NEVER fired during
-    // history replay, so the equivalent cleanup there does not help here.
-    if (!window.__deniedToolIds) {
-      window.__deniedToolIds = new Set<string>();
+    if (historyTools) {
+      historyTools.schedule();
+      return;
     }
-    // Compute orphans inside the updater (needs the latest message list) but keep
-    // the __deniedToolIds mutation OUTSIDE it — a setMessages updater must stay
-    // pure, and React StrictMode double-invokes it. Mirrors onStreamEnd's pattern.
-    let orphanIds: string[] = [];
-    setMessages((prev) => {
-      if (prev.length === 0) return prev;
-      orphanIds = findUnresolvedToolUseIds(prev, 'all', window.__deniedToolIds);
-      // Shallow copy forces ChatMessages to re-render so the now-denied IDs are
-      // picked up by BashToolGroupBlock's deniedToolIds prop.
-      return prev.map(m => ({ ...m }));
+    // Standalone registrations can supply a synchronous message store.
+    // Keep all writes to the denied set outside the state updater.
+    let snapshot: ClaudeMessage[] = [];
+    setMessages(rows => {
+      snapshot = rows;
+      return rows.length ? rows.map(row => ({ ...row })) : rows;
     });
-    for (const id of orphanIds) {
-      window.__deniedToolIds.add(id);
-    }
+    const denied = window.__deniedToolIds ??= new Set<string>();
+    for (const id of findUnresolvedToolUseIds(snapshot, 'all', denied)) denied.add(id);
   };
 
   window.codexHistoryPageRenderComplete = refreshLoadedHistoryMessages;

@@ -13,14 +13,17 @@ import { findLatestConversationTurnStart, isCompactionRow } from '../../utils/tu
 const harvestToolResultIdsInto = (
   message: ClaudeMessage | undefined,
   target: Set<string>,
+  protectLiveUses = false,
 ): void => {
   if (!message?.raw) return;
   const rawObj = typeof message.raw === 'string' ? JSON.parse(message.raw) : message.raw;
   const content = rawObj?.content ?? rawObj?.message?.content;
   if (!Array.isArray(content)) return;
-  for (const block of content as Array<{ type?: string; tool_use_id?: string }>) {
+  for (const block of content as Array<{ type?: string; tool_use_id?: string; id?: string }>) {
     if (block?.type === 'tool_result' && block.tool_use_id) {
       target.add(block.tool_use_id);
+    } else if (protectLiveUses && block?.type === 'tool_use' && block.id) {
+      target.add(block.id);
     }
   }
 };
@@ -28,21 +31,23 @@ const harvestToolResultIdsInto = (
 /** A late result can resolve a call from any segment of the same prompt. */
 export function findUnresolvedToolUseIds(
   messages: readonly ClaudeMessage[],
-  scope: 'lastTurn' | 'all',
+  scope: 'lastTurn' | 'all' | 'previousTurns',
   deniedIds: ReadonlySet<string> | undefined,
 ): string[] {
   const idsToAdd: string[] = [];
   try {
     const prompt = scope === 'lastTurn' ? findLatestConversationTurnStart(messages) : -1;
-    if (scope === 'all' || prompt >= 0 || messages.some(isCompactionRow)) {
+    if (scope !== 'lastTurn' || prompt >= 0 || messages.some(isCompactionRow)) {
       const rows = prompt >= 0 ? messages.slice(prompt + 1) : messages;
-      // Pass 1: gather every tool_result id in the selected turn or history.
+      // A late receipt or reuse of the same ID by the live turn prevents a
+      // global denial. Only earlier turns can be interrupted during a prepend.
+      const limit = scope === 'previousTurns' ? Math.max(0, findLatestConversationTurnStart(rows)) : rows.length;
       const resolvedIds = new Set<string>();
-      for (const msg of rows) {
-        harvestToolResultIdsInto(msg, resolvedIds);
+      for (let index = 0; index < rows.length; index++) {
+        harvestToolResultIdsInto(rows[index], resolvedIds, index >= limit);
       }
-      // Pass 2: flag every assistant tool_use without a matching result.
-      for (const msg of rows) {
+      for (let index = 0; index < limit; index++) {
+        const msg = rows[index];
         if (msg.type !== 'assistant' || !msg.raw) continue;
         const rawObj = typeof msg.raw === 'string' ? JSON.parse(msg.raw) : msg.raw;
         const content = rawObj?.content ?? rawObj?.message?.content;
