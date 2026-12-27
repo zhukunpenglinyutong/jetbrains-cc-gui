@@ -28,6 +28,31 @@ export const SYNC_LOADING_STATE_EVENT = 'sync_loading_state';
 let loadingResyncTimer: ReturnType<typeof setTimeout> | null = null;
 let loadingResyncMarkedAt: number | undefined;
 
+// Node verification runs after the browser hands work to the bridge but
+// before the host starts a turn. Retain only that submission until startup.
+let pendingPreflight: { id: string; rollback: () => void; restore?: () => void } | undefined;
+
+export function trackSendPreflight(id: string, rollback: () => void): void {
+  if (window.__pendingStreamStartAt != null) pendingPreflight = { id, rollback };
+}
+
+export function hasPendingSendPreflight(): boolean {
+  return pendingPreflight !== undefined;
+}
+
+export function restoreOnPreflightRejection(restore: () => void): void {
+  if (pendingPreflight) pendingPreflight.restore = restore;
+}
+
+export function rejectSendPreflight(id: string): boolean {
+  const pending = pendingPreflight;
+  if (pending?.id !== id) return false;
+  pendingPreflight = undefined;
+  pending.restore?.();
+  pending.rollback();
+  return true;
+}
+
 declare global {
   interface Window {
     __pendingStreamStartAt?: number;
@@ -45,12 +70,14 @@ function cancelLoadingResync(): void {
 
 export function markPendingStreamStart(clientMessageId?: string): void {
   cancelLoadingResync();
+  pendingPreflight = undefined;
   window.__pendingStreamStartAt = Date.now();
   window.__pendingStreamClientMessageId = clientMessageId;
 }
 
 export function clearPendingStreamStart(): void {
   cancelLoadingResync();
+  pendingPreflight = undefined;
   window.__pendingStreamStartAt = undefined;
   window.__pendingStreamClientMessageId = undefined;
 }

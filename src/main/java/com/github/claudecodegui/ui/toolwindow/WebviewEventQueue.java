@@ -519,6 +519,13 @@ final class WebviewEventQueue<T> {
             // dropped to make room for another.
             return eventClass == EventClass.RESET_BOUNDARY || eventClass == EventClass.LIFECYCLE;
         }
+        // Only a correlated preflight rejection settles a pending submission.
+        // Ordinary error toasts keep their existing backpressure policy.
+        if ("addErrorMessage".equals(call.functionName) && call.args.length == 2
+                && call.args[1] != null && !call.args[1].isBlank()) {
+            return eventClass == EventClass.LIFECYCLE || eventClass == EventClass.CRITICAL
+                    || eventClass == EventClass.UNLOSSABLE;
+        }
         Set<EventClass> classes = EVENT_CLASSES.get(call.functionName);
         return classes != null && classes.contains(eventClass);
     }

@@ -7,7 +7,7 @@ import { getClaudeModelMappingPending } from '../../utils/claudeModelMapping';
 import { isOversizedReview, messageText } from '../../utils/claudeMessageText';
 import { getCodexReasoningCapabilities, isCodexUltraCapabilityUnconfirmed } from '../../utils/codexReasoningCapabilities';
 import { getSessionTransitionPending, isTabRecoveryPending } from '../../utils/sessionTransitionState';
-import { clearPendingStreamStart, markPendingStreamStart } from '../../utils/streamLifecycle';
+import { clearPendingStreamStart, markPendingStreamStart, trackSendPreflight } from '../../utils/streamLifecycle';
 import { codexRequiresManualFileReview } from '../modelProviderStateHelpers';
 import type { MessageDispatchResult } from '../useMessageQueue';
 import type { UseMessageSenderOptions } from '../useMessageSender';
@@ -152,9 +152,9 @@ function beginOptimisticTurn({
 }
 
 function rollbackTurn({
-  setMessages, setLoading, setLoadingStartTime, setStreamingActive, addToast, t,
+  setMessages, setLoading, setLoadingStartTime, setStreamingActive,
 }: Pick<UseMessageSenderOptions,
-  'setMessages' | 'setLoading' | 'setLoadingStartTime' | 'setStreamingActive' | 'addToast' | 't'
+  'setMessages' | 'setLoading' | 'setLoadingStartTime' | 'setStreamingActive'
 >, userMessage: ClaudeMessage) {
   clearPendingStreamStart();
   setLoading(false);
@@ -162,8 +162,9 @@ function rollbackTurn({
   setStreamingActive(false);
   // The queue/draft still owns refused work; remove only this speculative
   // bubble so retrying it cannot produce a duplicate user message.
-  setMessages(prev => prev.filter(message => message !== userMessage));
-  notifyBridgeUnavailable({ addToast, t });
+  const id = typeof userMessage.raw === 'object' ? userMessage.raw?.clientMessageId : undefined;
+  setMessages(prev => prev.filter(message => message !== userMessage
+    && !(id && message.isOptimistic && typeof message.raw === 'object' && message.raw?.clientMessageId === id)));
 }
 
 /** Both direct and queued submissions reach this same turn boundary. */
@@ -225,9 +226,14 @@ export function useExecuteMessage(options: UseMessageSenderOptions) {
       text, attachments, agent, fileTags: fileTags.length ? fileTags : null,
       permissionMode: turnMode, clientMessageId, skills: metadata?.skills,
     });
-    if (sent) return 'started';
+    const rollback = () => rollbackTurn({ setMessages, setLoading, setLoadingStartTime, setStreamingActive }, userMessage);
+    if (sent) {
+      trackSendPreflight(clientMessageId, rollback);
+      return 'started';
+    }
 
-    rollbackTurn({ setMessages, setLoading, setLoadingStartTime, setStreamingActive, addToast, t }, userMessage);
+    rollback();
+    notifyBridgeUnavailable({ addToast, t });
     return 'refused';
   }, [
     sdkStatusLoading, currentSdkInstalled, tabRecoveryApplied, currentProvider, selectedModel, reasoningEffort,

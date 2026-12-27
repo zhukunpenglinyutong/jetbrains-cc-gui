@@ -17,6 +17,7 @@ export interface LiveQueue {
   commitQueue: (items: QueuedMessage[], persist?: boolean) => void;
   save: (items: QueuedMessage[]) => void;
   setQueue: (items: QueuedMessage[]) => void;
+  trackSubmission: (item: QueuedMessage) => void;
 }
 
 export interface DispatchState {
@@ -86,7 +87,10 @@ export function dispatchNextMessage(live: LiveQueue, state: DispatchState, retry
       return;
     }
     // Only a started turn needs a loading cycle to open the gate again.
-    if (result === 'started') state.dispatchedAt = Date.now();
+    if (result === 'started') {
+      state.dispatchedAt = Date.now();
+      live.trackSubmission(item);
+    }
     commitQueue(queueRef.current.filter(row => row !== item), !persist);
   };
 

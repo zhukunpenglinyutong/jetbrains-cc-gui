@@ -7,6 +7,7 @@ import { handleSideQuestionResult } from '../../../utils/sideQuestion';
 import {
   clearPendingStreamStart,
   shouldSuppressLoadingReset,
+  rejectSendPreflight,
   scheduleLoadingResyncAfterImmunity,
 } from '../../../utils/streamLifecycle';
 
@@ -129,7 +130,11 @@ export function registerMessageStatus(options: UseWindowCallbacksOptions) {
 export function registerMessageDialogs(
   { addToast, updateContextUsageData, closeContextUsageDialog }: UseWindowCallbacksOptions,
 ) {
-  window.addErrorMessage = (message) => {
+  window.addErrorMessage = (message, rejectedClientMessageId) => {
+    if (rejectedClientMessageId) {
+      if (!rejectSendPreflight(rejectedClientMessageId)) return;
+      sendBridgeEvent('tab_loading_changed', JSON.stringify({ loading: false }));
+    }
     addToast(message, 'error');
   };
 

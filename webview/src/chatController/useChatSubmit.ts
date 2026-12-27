@@ -148,7 +148,7 @@ export function useChatSubmit({
     if (dispatch === 'blocked' || dispatch === 'refused') {
       enqueueMessage(content, attachments, metadata, dispatch === 'refused' ? 'refused' : { retryKey: queueRetryKey });
     } else if (dispatch === 'started') {
-      noteDirectSend();
+      noteDirectSend(content, attachments, metadata);
     }
   }, [
     shouldEnqueue, turnBlocksSend, enqueueMessage, noteDirectSend, hookHandleSubmit, queueRetryKey,

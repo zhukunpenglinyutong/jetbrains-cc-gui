@@ -1,4 +1,5 @@
 import { useState, useCallback, useEffect, useMemo, useRef } from 'react';
+import { hasPendingSendPreflight, restoreOnPreflightRejection } from '../utils/streamLifecycle';
 import { invalidateRecoveryDraft } from '../contexts/draftStorage';
 import { useRecoveryDraftGuard } from '../components/ChatInputBox/hooks/useAttachmentPersistence';
 import type { Attachment, QueueMessageMetadata } from '../components/ChatInputBox/types';
@@ -122,7 +123,7 @@ export interface UseMessageQueueReturn {
   /** Request an explicit send on the next idle cycle. False if the row is gone. */
   prioritizeForSend: (id: string) => boolean;
   /** A direct send started; earlier refused direct sends now wait for an edit instead of overtaking it later. */
-  noteDirectSend: () => void;
+  noteDirectSend: (content?: string, attachments?: Attachment[], metadata?: QueueMessageMetadata) => void;
   /** Whether queue has items */
   hasQueuedMessages: boolean;
   shouldEnqueue: () => boolean;
@@ -207,13 +208,9 @@ export function useMessageQueue({
     return `queue-${Date.now()}-${Math.random().toString(36).substr(2, 9)}`;
   }, []);
 
-  // Add message to queue
-  const enqueue = useCallback((content: string, attachments?: Attachment[], options?: QueueMessageMetadata | DirectRefusal, explicitRefusal?: DirectRefusal) => {
-    const isRefusal = options === 'refused' || (options != null && 'retryKey' in options);
-    const metadata = isRefusal ? undefined : options;
-    const refusal = isRefusal ? options : explicitRefusal;
+  const makeItem = useCallback((content: string, attachments?: Attachment[], metadata?: QueueMessageMetadata): QueuedMessage => {
     const quotes = metadata?.quotes ?? snapshotQuotes(content);
-    const newItem: QueuedMessage = {
+    return {
       id: generateId(),
       content,
       attachments,
@@ -230,6 +227,27 @@ export function useMessageQueue({
       } : {}),
       queuedAt: Date.now(),
     };
+  }, [generateId, recoveryScope?.provider]);
+
+  const trackSubmission = useCallback((item: QueuedMessage) => {
+    restoreOnPreflightRejection(() => {
+      // The bridge refused the send before starting any work. Keep it and
+      // later rows paused until the user fixes Node and explicitly resumes.
+      const next = [item, ...queueRef.current.filter(row => row.id !== item.id)];
+      for (const row of next) {
+        if (!row.dispatching && (!row.status || row.status === 'queued')) state.restoredIds.add(row.id);
+      }
+      state.dispatchedAt = null;
+      commitQueue(next);
+    });
+  }, [commitQueue, state]);
+
+  // Add message to queue
+  const enqueue = useCallback((content: string, attachments?: Attachment[], options?: QueueMessageMetadata | DirectRefusal, explicitRefusal?: DirectRefusal) => {
+    const isRefusal = options === 'refused' || (options != null && 'retryKey' in options);
+    const metadata = isRefusal ? undefined : options;
+    const refusal = isRefusal ? options : explicitRefusal;
+    const newItem = makeItem(content, attachments, metadata);
     if (refusal) {
       if (refusal === 'refused') state.bridgeRefusals.add(newItem);
       state.directRefusals.set(newItem, {
@@ -238,7 +256,7 @@ export function useMessageQueue({
     }
     commitQueue([...queueRef.current, newItem]);
     return newItem.id;
-  }, [generateId, commitQueue, recoveryScope?.provider, state]);
+  }, [makeItem, commitQueue, state]);
 
   // Remove a message for editing: the caller gets its payload back so the
   // draft can be restored in the same interaction (same semantics as dequeue
@@ -289,8 +307,8 @@ export function useMessageQueue({
   }, [commitQueue]);
 
   const live = useMemo(() => ({
-    queueRef, latest, commitQueue, save, setQueue,
-  }), [commitQueue, save]);
+    queueRef, latest, commitQueue, save, setQueue, trackSubmission,
+  }), [commitQueue, save, trackSubmission]);
   const recovery = useQueueRestoration(live, state, recoveryScope?.sessionId);
   const steering = useQueueSteering(live);
 
@@ -324,7 +342,10 @@ export function useMessageQueue({
     backend.enabled, backend.ready, backend.status, backend.generation, recoveryScope?.transitioning,
   ]);
 
-  const noteDirectSend = useCallback(() => { state.directSendEpoch += 1; }, [state]);
+  const noteDirectSend = useCallback<UseMessageQueueReturn['noteDirectSend']>((content, attachments, metadata) => {
+    state.directSendEpoch += 1;
+    if (content !== undefined) trackSubmission(makeItem(content, attachments, metadata));
+  }, [state, trackSubmission, makeItem]);
 
   return {
     queue,
@@ -338,7 +359,9 @@ export function useMessageQueue({
     prioritizeForSend,
     noteDirectSend,
     hasQueuedMessages: queue.length > 0,
-    shouldEnqueue: () => state.restoredIds.size > 0 || state.dispatching || state.restoring
+    // A second submit can use the same render before loading becomes visible.
+    // Do not replace the first request's rejection handler in that gap.
+    shouldEnqueue: () => hasPendingSendPreflight() || state.restoredIds.size > 0 || state.dispatching || state.restoring
       || queueRef.current.some(item => !state.directRefusals.has(item) && (!item.status || item.status === 'queued')),
     recovery,
   };

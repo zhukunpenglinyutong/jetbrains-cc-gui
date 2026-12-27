@@ -101,7 +101,7 @@ interface Window {
   /**
    * Add error message
    */
-  addErrorMessage?: (message: string) => void;
+  addErrorMessage?: (message: string, rejectedClientMessageId?: string) => void;
 
   /**
    * Context usage dialog callback - receives JSON string with context usage data to show in a dialog.

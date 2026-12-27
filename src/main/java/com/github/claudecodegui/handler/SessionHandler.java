@@ -5,7 +5,6 @@ import com.github.claudecodegui.handler.core.HandlerContext;
 
 import com.github.claudecodegui.session.ClaudeSession;
 import com.github.claudecodegui.bridge.NodeDetector;
-import com.github.claudecodegui.model.NodeDetectionResult;
 import com.github.claudecodegui.notifications.ClaudeNotifier;
 import com.github.claudecodegui.session.SessionState;
 import com.github.claudecodegui.session.TurnSendPreferences;
@@ -27,7 +26,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.atomic.AtomicInteger;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -61,12 +59,7 @@ public class SessionHandler extends BaseMessageHandler {
             // Note: create_new_session should not be handled here; it should be handled by ClaudeSDKToolWindow.createNewSession()
     };
 
-    /**
-     * Sends accepted from the webview whose turn has not begun yet. The Node
-     * check runs first and may take seconds; the session still reports the
-     * previous turn's idle state until send() begins the new turn.
-     */
-    private final AtomicInteger sendsBeforeTurnStart = new AtomicInteger();
+    private final SessionSendPreflight sendPreflight;
 
     // Chain only dispatch calls. Waiting for receipts would block later steers.
     private final Map<String, CompletableFuture<Void>> steerTails = new ConcurrentHashMap<>();
@@ -165,6 +158,7 @@ public class SessionHandler extends BaseMessageHandler {
 
     public SessionHandler(HandlerContext context, Runnable clearPendingPermissions) {
         super(context);
+        this.sendPreflight = new SessionSendPreflight(context);
         this.clearPendingPermissions = clearPendingPermissions;
     }
 
@@ -200,7 +194,7 @@ public class SessionHandler extends BaseMessageHandler {
                 handleRestartSession();
                 return true;
             case "sync_loading_state":
-                handleSyncLoadingState();
+                sendPreflight.syncLoadingState();
                 return true;
             case "sync_completion_title":
                 this.handleSyncCompletionTitle(content);
@@ -208,57 +202,6 @@ public class SessionHandler extends BaseMessageHandler {
             default:
                 return false;
         }
-    }
-
-    /**
-     * Resolves the cached Node.js version, attempting recovery when the cache is stale.
-     * If the version is absent but a cached path exists, re-verifies the path to restore
-     * the detection result (e.g. after a new window resets the cache via setNodeExecutable).
-     *
-     * @return the Node.js version string, or null if detection fails entirely
-     */
-    private String resolveNodeVersion() {
-        String nodeVersion = context.getClaudeSDKBridge().getCachedNodeVersion();
-        if (nodeVersion != null) {
-            return nodeVersion;
-        }
-        // Version absent — try to recover using the cached path (path may still be valid).
-        String cachedPath = context.getClaudeSDKBridge().getCachedNodePath();
-        if (cachedPath == null || cachedPath.isEmpty()) {
-            return null;
-        }
-        LOG.info("[SessionHandler] Node version cache miss, re-verifying path: " + cachedPath);
-        NodeDetectionResult recovery = context.getClaudeSDKBridge().verifyAndCacheNodePath(cachedPath);
-        if (recovery != null && recovery.isFound()) {
-            return recovery.getNodeVersion();
-        }
-        return null;
-    }
-
-    /**
-     * Validates the Node.js version and reports failures to the webview. Must
-     * run on a pooled thread: the cache-miss recovery in resolveNodeVersion
-     * spawns probe processes with up to 5s waits, and message dispatch enters
-     * this handler synchronously on the JCEF UI thread — an inline call would
-     * freeze the webview on the first send after a cache reset.
-     */
-    private boolean ensureNodeVersionReady() {
-        String nodeVersion = resolveNodeVersion();
-        if (nodeVersion == null) {
-            ApplicationManager.getApplication().invokeLater(() -> {
-                callJavaScript("addErrorMessage", escapeJs("未检测到有效的 Node.js 版本，请在设置中配置或重新打开工具窗口。"));
-            });
-            return false;
-        }
-        if (!NodeDetector.isVersionSupported(nodeVersion)) {
-            int minVersion = NodeDetector.MIN_NODE_MAJOR_VERSION;
-            ApplicationManager.getApplication().invokeLater(() -> {
-                callJavaScript("addErrorMessage", escapeJs(
-                        "Node.js 版本过低 (" + nodeVersion + ")，插件需要 v" + minVersion + " 或更高版本才能正常运行。请在设置中配置正确的 Node.js 路径。"));
-            });
-            return false;
-        }
-        return true;
     }
 
     /**
@@ -317,10 +260,7 @@ public class SessionHandler extends BaseMessageHandler {
         final TurnSendPreferences finalPreferences =
                 preferences.withResolvedClaudeUltracode(context.getSession().isClaudeUltracode());
 
-        runSendTask(() -> {
-            if (!ensureNodeVersionReady()) {
-                return;
-            }
+        sendPreflight.run(finalPreferences.clientMessageId(), () -> {
             String currentWorkingDir = determineWorkingDirectory();
             String previousCwd = context.getSession().getCwd();
 
@@ -441,18 +381,12 @@ public class SessionHandler extends BaseMessageHandler {
         java.util.List<String> fileTagPaths,
         TurnSendPreferences preferences
     ) {
-        // Version check (consistent with handleSendMessage) — runs inside the
-        // async block below; see ensureNodeVersionReady for why it must not
-        // block the JCEF UI thread.
         final String finalAgentPrompt = agentPrompt;
         final java.util.List<String> finalFileTagPaths = fileTagPaths;
         final TurnSendPreferences finalPreferences =
                 preferences.withResolvedClaudeUltracode(context.getSession().isClaudeUltracode());
 
-        runSendTask(() -> {
-            if (!ensureNodeVersionReady()) {
-                return;
-            }
+        sendPreflight.run(finalPreferences.clientMessageId(), () -> {
             String currentWorkingDir = determineWorkingDirectory();
             String previousCwd = context.getSession().getCwd();
             if (!currentWorkingDir.equals(previousCwd)) {
@@ -493,21 +427,6 @@ public class SessionHandler extends BaseMessageHandler {
                     });
                     return null;
                     });
-        });
-    }
-
-    /**
-     * Run a send off the UI thread, counting it as pending until send() has
-     * begun its turn (send() does that synchronously) or the send gave up.
-     */
-    private void runSendTask(Runnable task) {
-        sendsBeforeTurnStart.incrementAndGet();
-        CompletableFuture.runAsync(() -> {
-            try {
-                task.run();
-            } finally {
-                sendsBeforeTurnStart.decrementAndGet();
-            }
         });
     }
 
@@ -857,22 +776,6 @@ public class SessionHandler extends BaseMessageHandler {
     }
 
     /**
-     * Re-send the real loading state. The webview asks when a send it
-     * dispatched has not started streaming within its immunity window: the
-     * loading reset it swallowed meanwhile may have been that turn's only one.
-     */
-    private void handleSyncLoadingState() {
-        ClaudeSession session = context.getSession();
-        if (session == null) {
-            return;
-        }
-        // runSendTask publishes the turn before dropping its pending count.
-        // Read in the opposite order so a handoff cannot look like an idle gap.
-        boolean loading = sendsBeforeTurnStart.get() > 0 || session.isLoading();
-        callJavaScript("showLoading", String.valueOf(loading));
-    }
-
-    /**
      * Interrupt the current session.
      */
     private void handleInterruptSession() {
@@ -888,7 +791,7 @@ public class SessionHandler extends BaseMessageHandler {
             synchronized (state.getMessageStateLock()) {
                 // Native activity can release queued input before the Stop reply
                 // reaches the EDT. Only the interrupted turn may consume this cleanup.
-                if (this.context.getSession() != session || !state.isCurrentTurn(turnOwner) || this.sendsBeforeTurnStart.get() > 0) {
+                if (this.context.getSession() != session || !state.isCurrentTurn(turnOwner) || sendPreflight.hasPendingSend()) {
                     return;
                 }
                 // The Gemini bridge has already answered agy's pending approval as cancelled.

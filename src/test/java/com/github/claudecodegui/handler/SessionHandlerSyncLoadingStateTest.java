@@ -1,6 +1,7 @@
 package com.github.claudecodegui.handler;
 
 import com.github.claudecodegui.handler.core.HandlerContext;
+import com.github.claudecodegui.provider.claude.ClaudeSDKBridge;
 import com.github.claudecodegui.session.ClaudeSession;
 import com.intellij.openapi.application.Application;
 import com.intellij.openapi.application.ApplicationManager;
@@ -10,7 +11,9 @@ import java.lang.reflect.Proxy;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertTrue;
@@ -45,27 +48,44 @@ public class SessionHandlerSyncLoadingStateTest {
     }
 
     @Test
-    public void neverReportsIdleDuringHandoffFromPendingSendToLiveTurn() throws ReflectiveOperationException {
+    public void neverReportsIdleDuringHandoffFromPendingSendToLiveTurn() throws Exception {
         RecordingJsCallback js = new RecordingJsCallback();
-        HandlerContext context = new HandlerContext(null, null, null, null, js);
-        SessionHandler handler = new SessionHandler(context);
-        var field = SessionHandler.class.getDeclaredField("sendsBeforeTurnStart");
-        field.setAccessible(true);
-        AtomicInteger pending = (AtomicInteger) field.get(handler);
-        pending.incrementAndGet();
-        context.setSession(new ClaudeSession(null, null, null, null) {
+        ClaudeSDKBridge bridge = new ClaudeSDKBridge() {
+            @Override public String getCachedNodeVersion() { return "v22.24.0"; }
+        };
+        HandlerContext context = new HandlerContext(null, bridge, null, null, js);
+        SessionSendPreflight preflight = new SessionSendPreflight(context);
+        CompletableFuture<Void> release = new CompletableFuture<>();
+        AtomicReference<CompletableFuture<Void>> worker = new AtomicReference<>();
+        ClaudeSession session = new ClaudeSession(null, null, null, null) {
             @Override
             public boolean isLoading() {
-                // Reproduce runSendTask finishing just after a read of the old idle state.
+                // A session-first read would see the old idle state, then let
+                // the real worker start its turn and drop the pending count.
                 boolean sampled = super.isLoading();
-                getState().beginTurn();
-                pending.decrementAndGet();
+                release.complete(null);
+                worker.get().orTimeout(5, TimeUnit.SECONDS).join();
                 return sampled;
             }
-        });
+        };
+        context.setSession(session);
+        worker.set(preflight.run("handoff", () -> {
+            release.join();
+            session.getState().beginTurn();
+        }));
+        try {
+            preflight.syncLoadingState();
+            assertEquals(List.of("showLoading:true"), js.calls);
+        } finally {
+            release.complete(null);
+            worker.get().get(5, TimeUnit.SECONDS);
+        }
 
+        SessionHandler handler = new SessionHandler(context);
         assertTrue(handler.handle("sync_loading_state", ""));
-        assertEquals(List.of("showLoading:true"), js.calls);
+        session.getState().setLoading(false);
+        assertTrue(handler.handle("sync_loading_state", ""));
+        assertEquals(List.of("showLoading:true", "showLoading:true", "showLoading:false"), js.calls);
     }
 
     /** Without a session there is no state to report. */
