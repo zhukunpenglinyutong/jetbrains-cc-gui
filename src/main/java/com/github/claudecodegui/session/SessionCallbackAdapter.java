@@ -159,6 +159,7 @@ public class SessionCallbackAdapter implements ClaudeSession.SessionCallback {
         if (isInactive()) {
             return;
         }
+        StreamDelivery delivery = streamDelivery;
         boolean wasActive = requestActive;
         requestActive = busy;
         if (busy && !wasActive) {
@@ -174,7 +175,7 @@ public class SessionCallbackAdapter implements ClaudeSession.SessionCallback {
             LOG.debug("Suppressing showLoading(false) during active streaming");
             return;
         }
-        jsTarget.callJavaScript("showLoading", String.valueOf(loading));
+        publishLoading(loading, delivery);
         // Show error in status bar only (not as toast) to avoid duplicate notifications.
         if (error != null && !error.isEmpty()) {
             jsTarget.callJavaScript("updateStatus", JsUtils.escapeJs("Error: " + error));
@@ -192,6 +193,16 @@ public class SessionCallbackAdapter implements ClaudeSession.SessionCallback {
                     VirtualFileManager.getInstance().asyncRefresh(null);
                 }
             });
+        }
+    }
+
+    private void publishLoading(boolean loading, StreamDelivery delivery) {
+        // The state change and the delayed snapshot can reach the browser in
+        // separate batches. Both resets belong to the same finished stream.
+        if (!loading && delivery.streamId > 0 && delivery.ending.get()) {
+            jsTarget.callJavaScript("showLoading", "false", String.valueOf(delivery.streamId));
+        } else {
+            jsTarget.callJavaScript("showLoading", String.valueOf(loading));
         }
     }
 
@@ -395,8 +406,7 @@ public class SessionCallbackAdapter implements ClaudeSession.SessionCallback {
             if (delivery != streamDelivery || isInactive()) {
                 return;
             }
-            safeRun("callJavaScript(showLoading, false)", () ->
-                    jsTarget.callJavaScript("showLoading", "false"));
+            safeRun("callJavaScript(showLoading, false)", () -> publishLoading(false, delivery));
         }
         if (streamEndCallback != null) {
             ApplicationManager.getApplication().invokeLater(() -> {

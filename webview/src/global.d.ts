@@ -67,9 +67,9 @@ interface Window {
   updateStatus?: (text: string) => void;
 
   /**
-   * Show loading indicator
+   * Show loading indicator. A stream-owned reset carries the ID from onStreamStart.
    */
-  showLoading?: (value: string | boolean) => void;
+  showLoading?: (value: string | boolean, streamId?: string) => void;
 
   /**
    * Show thinking status

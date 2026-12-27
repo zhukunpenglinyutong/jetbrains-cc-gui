@@ -110,6 +110,22 @@ public class SessionCallbackAdapterOwnershipTest {
     }
 
     @Test
+    public void identifiesLateLoadingResetsEvenWhenTheSnapshotAndStateChangeArriveSeparately() {
+        try (Fixture f = new Fixture()) {
+            f.adapter.onStreamStart();
+            f.adapter.onStreamEnd();
+            f.events.clear();
+
+            // A native operationDone may already have released queued work in the browser.
+            f.adapter.onStateChange(true, false, null);
+            f.snapshots.completions.get(0).accept(11);
+            String id = f.starts.get(0);
+            assertEquals(List.of("showLoading:false," + id, "onStreamEnd:11," + id,
+                    "showLoading:false," + id), f.events);
+        }
+    }
+
+    @Test
     public void startupFailureDoesNotReuseThePreviousStreamId() {
         try (Fixture f = new Fixture()) {
             f.adapter.onStreamStart();

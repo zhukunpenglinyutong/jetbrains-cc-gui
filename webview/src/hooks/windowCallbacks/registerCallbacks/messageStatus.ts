@@ -3,18 +3,17 @@ import type { ContextUsageData } from '../../../components/ContextUsageDialog';
 import { sendBridgeEvent } from '../../../utils/bridge';
 import { debugError } from '../../../utils/debug';
 import { historyForProvider } from '../../../utils/historyProvider';
-import { isSessionTransitionPreparing } from '../../../utils/sessionTransitionState';
 import { handleSideQuestionResult } from '../../../utils/sideQuestion';
 import {
   clearPendingStreamStart,
-  isPendingStreamStartActive,
+  shouldSuppressLoadingReset,
   scheduleLoadingResyncAfterImmunity,
 } from '../../../utils/streamLifecycle';
 
 const isTruthy = (v: unknown) => v === true || v === 'true';
 
 function registerLoading({ isStreamingRef, setLoading, setLoadingStartTime, setMessages }: UseWindowCallbacksOptions) {
-  window.showLoading = (value) => {
+  window.showLoading = (value, streamId) => {
     const isLoading = isTruthy(value);
 
     // FIX: Ignore loading=false during streaming — onStreamEnd handles it uniformly.
@@ -31,7 +30,7 @@ function registerLoading({ isStreamingRef, setLoading, setLoadingStartTime, setM
     // previous send is still booting (overlapping turns on one Codex thread).
     // The swallowed reset may also be the new turn's own, so re-check with
     // the backend once the window closes.
-    if (!isLoading && isPendingStreamStartActive() && !isSessionTransitionPreparing()) {
+    if (!isLoading && shouldSuppressLoadingReset(streamId)) {
       scheduleLoadingResyncAfterImmunity();
       return;
     }

@@ -2,7 +2,7 @@ import type { UseWindowCallbacksOptions } from '../../useWindowCallbacks';
 import { sendBridgeEvent } from '../../../utils/bridge';
 import {
   clearPendingStreamStart,
-  isPendingStreamStartActive,
+  shouldSuppressLoadingReset,
   scheduleLoadingResyncAfterImmunity,
 } from '../../../utils/streamLifecycle';
 import { isSessionTransitionPreparing } from '../../../utils/sessionTransitionState';
@@ -91,6 +91,7 @@ function settleSteers(options: UseWindowCallbacksOptions) {
 function finishWithoutStream(
   options: UseWindowCallbacksOptions,
   setMessages: UseWindowCallbacksOptions['setMessages'],
+  suppressLoadingReset: boolean,
   flushDeferredInterTurnOutput?: () => void,
 ) {
   // No active stream to finalize (refs already cleared by a prior
@@ -104,7 +105,7 @@ function finishWithoutStream(
   // stop waiting for a receipt (R1-1). Settlement is delivered, not requeue.
   // While a freshly dispatched turn is still booting this end belongs to an
   // older turn, so its attempts stay pending.
-  if (!(isPendingStreamStartActive() && !isSessionTransitionPreparing())) settleSteers(options);
+  if (!suppressLoadingReset) settleSteers(options);
   flushDeferredInterTurnOutput?.();
 }
 
@@ -164,18 +165,15 @@ export function registerStreamEnd(
     const terminal = acceptTerminal(sequence, streamId);
     if (!terminal) return;
     const { currentTurnId, parsedSequence, handlingMode } = terminal;
+    // Finalize the interrupted bubble, but do not clear the new request's
+    // loading marker or rearm the queue. A known stream can still finish
+    // after an unusually slow startup outlasts the legacy timer.
+    const suppressLoadingReset = shouldSuppressLoadingReset(streamId);
     if (handlingMode === 'skip') {
-      finishWithoutStream(options, setMessages, flushDeferredInterTurnOutput);
+      finishWithoutStream(options, setMessages, suppressLoadingReset, flushDeferredInterTurnOutput);
       return;
     }
 
-    // A dispatched turn that has not streamed yet owns the loading state; an
-    // onStreamEnd arriving within that window belongs to an older (e.g.
-    // interrupted) turn — its loading reset would tear the new turn's state
-    // down and re-arm the message-queue drain mid-boot (repeat sends).
-    // Finalize the old turn's bubble below, but keep the marker and the
-    // loading state; the dispatched turn's own stream end will reset both.
-    const suppressLoadingReset = isPendingStreamStartActive() && !isSessionTransitionPreparing();
     if (suppressLoadingReset) scheduleLoadingResyncAfterImmunity();
 
     clearStallWatchdog();

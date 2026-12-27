@@ -12,12 +12,13 @@
  *
  * Marked by the send path (executeMessage), cleared when the dispatched
  * turn's stream actually starts or when a genuine error snapshot lands.
- * Only cleanup immunity is time-boxed. Keep the submission identity until a
+ * Only unidentified resets need a time limit. Keep the submission identity until a
  * terminal event retires it: a large error snapshot can arrive after immunity
  * expires, following the only loading reset that was suppressed during boot.
  */
 
 import { sendBridgeEvent } from './bridge';
+import { isSessionTransitionPreparing } from './sessionTransitionState';
 
 const PENDING_STREAM_IMMUNITY_MS = 8000;
 
@@ -55,8 +56,8 @@ export function clearPendingStreamStart(): void {
 }
 
 /**
- * Whether late backend cleanup echoes must not reset the loading state right
- * now: a dispatched turn is still waiting for its stream to start.
+ * The initial wait also protects unresolved tools in the current turn
+ * during a history refresh, even while a session swap is being prepared.
  */
 export function isPendingStreamStartActive(): boolean {
   const since = window.__pendingStreamStartAt;
@@ -64,6 +65,16 @@ export function isPendingStreamStartActive(): boolean {
     return false;
   }
   return Date.now() - since < PENDING_STREAM_IMMUNITY_MS;
+}
+
+/** Suppress a reset when it could release a newer pending submission. */
+export function shouldSuppressLoadingReset(streamId?: string): boolean {
+  // An older stream cannot release a pending request until the host
+  // accepts the swap, even if startup has already outlasted the timer.
+  if (streamId && streamId !== '0') return window.__pendingStreamStartAt != null;
+  // A startup failure (ID zero) or a legacy reset can end the outgoing
+  // request during preparation. Otherwise keep the original time limit.
+  return !isSessionTransitionPreparing() && isPendingStreamStartActive();
 }
 
 /**
