@@ -1,7 +1,9 @@
 package com.github.claudecodegui.handler;
 
 import com.google.gson.Gson;
+import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
+import com.google.gson.JsonPrimitive;
 
 import java.util.Set;
 
@@ -88,11 +90,13 @@ final class CodexInteractionPayload {
             settings.addProperty("approvalPreset", preset);
         } else {
             JsonObject selection = parseObject(content);
-            String value = selection == null ? "" : stringValue(selection, "selection");
-            if (!Set.of("read-only", "workspace-write", "danger-full-access").contains(value)) {
+            JsonElement value = selection == null ? null : selection.get("selection");
+            // Gson also coerces single-element arrays to strings. Require an explicit policy string.
+            if (!(value instanceof JsonPrimitive policy) || !policy.isString()
+                    || !Set.of("read-only", "workspace-write", "danger-full-access").contains(policy.getAsString())) {
                 return new NativePreference(null, "Unsupported sandbox selection");
             }
-            settings.addProperty("sandboxSelection", value);
+            settings.add("sandboxSelection", policy);
             if (selection.has("source")) {
                 settings.add("sandboxSource", selection.get("source"));
             }
