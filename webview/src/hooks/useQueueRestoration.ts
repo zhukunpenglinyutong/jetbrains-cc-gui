@@ -3,7 +3,7 @@ import { invalidateRecoveryDraft } from '../contexts/draftStorage';
 import type { DispatchState, LiveQueue } from './queueDispatch';
 import { checkPendingRows } from './queueRecoveryPending';
 import type { QueueBackup } from './queueRecoveryBridge';
-import { rekeyRestoredQuotes, requeuedCopy } from './queueRows';
+import { applyLocalRecovery, rekeyRestoredQuotes } from './queueRows';
 import type { QueuedMessage, UseMessageQueueReturn } from './useMessageQueue';
 
 interface RestoreRequest {
@@ -65,12 +65,7 @@ export function useQueueRestoration(
   const recover = useCallback(async (action: 'restore' | 'retryItem' | 'discard' | 'list', owner?: string, itemId?: string) => {
     if (owner === '' && itemId) {
       if (action === 'retryItem') state.restoredIds.add(itemId);
-      commitQueue(action === 'discard' ? queueRef.current.filter(item => item.id !== itemId)
-        // A live row put back through the recovery surface is an explicit retry
-        // behind its confirm dialog: clear the steer outcome AND the recovery
-        // marker in one step so it becomes a plain queued row immediately
-        // (one Requeue, not two), keeping id / attachments / quotes / position.
-        : queueRef.current.map(item => item.id === itemId ? requeuedCopy(item) : item));
+      commitQueue(applyLocalRecovery(queueRef.current, itemId, action === 'discard'));
       return;
     }
     if ((state.restoring && action !== 'list') || state.dispatching) return;

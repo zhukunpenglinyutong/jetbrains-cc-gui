@@ -3,13 +3,11 @@ import { hasPendingSendPreflight, restoreOnPreflightRejection } from '../utils/s
 import { invalidateRecoveryDraft } from '../contexts/draftStorage';
 import { useRecoveryDraftGuard } from '../components/ChatInputBox/hooks/useAttachmentPersistence';
 import type { Attachment, QueueMessageMetadata } from '../components/ChatInputBox/types';
-import { snapshotQuotes } from '../components/ChatInputBox/utils/quoteRegistry';
 import { setQueuePending } from './queueRecoveryPending';
 import { dispatchNextMessage, type DispatchState } from './queueDispatch';
-import { applyQueueOrder } from './queueRows';
+import { applyQueueOrder, createQueueRow } from './queueRows';
 import { useQueueRestoration, type RestoreState } from './useQueueRestoration';
 import { useQueueSteering } from './useQueueSteering';
-import { selectedCodexSkillInputs } from '../components/ChatInputBox/providers/codexSkillSelection';
 import { useQueueRecovery } from './useQueueRecovery';
 import type { QueueRecoveryScope } from './useQueueRecovery';
 import type { QueueBackup } from './queueRecoveryBridge';
@@ -147,6 +145,7 @@ export function useMessageQueue({
   recoveryScope,
 }: UseMessageQueueOptions): UseMessageQueueReturn {
   const backend = useQueueRecovery(recoveryScope);
+  const provider = recoveryScope?.provider;
   const state = useRef<DispatchState & RestoreState>({
     restoredIds: new Set(),
     unresolvedRestore: null,
@@ -203,32 +202,6 @@ export function useMessageQueue({
     if (persist) save(next);
   }, [save, state]);
 
-  // Generate unique ID
-  const generateId = useCallback(() => {
-    return `queue-${Date.now()}-${Math.random().toString(36).substr(2, 9)}`;
-  }, []);
-
-  const makeItem = useCallback((content: string, attachments?: Attachment[], metadata?: QueueMessageMetadata): QueuedMessage => {
-    const quotes = metadata?.quotes ?? snapshotQuotes(content);
-    return {
-      id: generateId(),
-      content,
-      attachments,
-      ...(quotes ? { quotes } : {}),
-      ...(metadata?.draftContent !== undefined ? {
-        draftContent: metadata.draftContent,
-        ...(metadata.draftFileReferences ? { draftFileReferences: { ...metadata.draftFileReferences } } : {}),
-      } : {}),
-      ...(metadata?.draftFileSpans ? { draftFileSpans: metadata.draftFileSpans } : {}),
-      ...(metadata?.fileReferences ? { fileReferences: { ...metadata.fileReferences } } : {}),
-      ...(metadata?.fileTags ? { fileTags: metadata.fileTags.map(tag => ({ ...tag })) } : {}),
-      ...(metadata?.skills || (recoveryScope?.provider === 'codex' && content.includes('$')) ? {
-        skills: (metadata?.skills ?? selectedCodexSkillInputs(content)).map(skill => ({ ...skill })),
-      } : {}),
-      queuedAt: Date.now(),
-    };
-  }, [generateId, recoveryScope?.provider]);
-
   const trackSubmission = useCallback((item: QueuedMessage) => {
     restoreOnPreflightRejection(() => {
       // The bridge refused the send before starting any work. Keep it and
@@ -247,7 +220,7 @@ export function useMessageQueue({
     const isRefusal = options === 'refused' || (options != null && 'retryKey' in options);
     const metadata = isRefusal ? undefined : options;
     const refusal = isRefusal ? options : explicitRefusal;
-    const newItem = makeItem(content, attachments, metadata);
+    const newItem = createQueueRow(content, attachments, metadata, provider);
     if (refusal) {
       if (refusal === 'refused') state.bridgeRefusals.add(newItem);
       state.directRefusals.set(newItem, {
@@ -256,7 +229,7 @@ export function useMessageQueue({
     }
     commitQueue([...queueRef.current, newItem]);
     return newItem.id;
-  }, [makeItem, commitQueue, state]);
+  }, [commitQueue, state, provider]);
 
   // Remove a message for editing: the caller gets its payload back so the
   // draft can be restored in the same interaction (same semantics as dequeue
@@ -344,8 +317,8 @@ export function useMessageQueue({
 
   const noteDirectSend = useCallback<UseMessageQueueReturn['noteDirectSend']>((content, attachments, metadata) => {
     state.directSendEpoch += 1;
-    if (content !== undefined) trackSubmission(makeItem(content, attachments, metadata));
-  }, [state, trackSubmission, makeItem]);
+    if (content !== undefined) trackSubmission(createQueueRow(content, attachments, metadata, provider));
+  }, [state, trackSubmission, provider]);
 
   return {
     queue,

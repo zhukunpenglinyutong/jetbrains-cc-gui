@@ -1,6 +1,37 @@
-import type { FileTagSpan } from '../components/ChatInputBox/types';
-import { makeQuoteToken, quoteTokenRegex, registerQuote } from '../components/ChatInputBox/utils/quoteRegistry';
+import { selectedCodexSkillInputs } from '../components/ChatInputBox/providers/codexSkillSelection';
+import type { Attachment, FileTagSpan, QueueMessageMetadata } from '../components/ChatInputBox/types';
+import { makeQuoteToken, quoteTokenRegex, registerQuote, snapshotQuotes } from '../components/ChatInputBox/utils/quoteRegistry';
 import type { QueuedMessage } from './useMessageQueue';
+
+/**
+ * Capture the draft for both an enqueued message and a direct send that
+ * might need to be restored. The ID and queuedAt have separate timestamps.
+ */
+export function createQueueRow(
+  content: string,
+  attachments?: Attachment[],
+  metadata?: QueueMessageMetadata,
+  provider?: string,
+): QueuedMessage {
+  const quotes = metadata?.quotes ?? snapshotQuotes(content);
+  return {
+    id: `queue-${Date.now()}-${Math.random().toString(36).substr(2, 9)}`,
+    content,
+    attachments,
+    ...(quotes ? { quotes } : {}),
+    ...(metadata?.draftContent !== undefined ? {
+      draftContent: metadata.draftContent,
+      ...(metadata.draftFileReferences ? { draftFileReferences: { ...metadata.draftFileReferences } } : {}),
+    } : {}),
+    ...(metadata?.draftFileSpans ? { draftFileSpans: metadata.draftFileSpans } : {}),
+    ...(metadata?.fileReferences ? { fileReferences: { ...metadata.fileReferences } } : {}),
+    ...(metadata?.fileTags ? { fileTags: metadata.fileTags.map(tag => ({ ...tag })) } : {}),
+    ...(metadata?.skills || (provider === 'codex' && content.includes('$')) ? {
+      skills: (metadata?.skills ?? selectedCodexSkillInputs(content)).map(skill => ({ ...skill })),
+    } : {}),
+    queuedAt: Date.now(),
+  };
+}
 
 // A recovered quote must not overwrite a token still in the open draft.
 export function rekeyRestoredQuotes(item: QueuedMessage): void {
@@ -60,6 +91,14 @@ export function requeuedCopy(item: QueuedMessage): QueuedMessage {
   const next = withoutStatus(item);
   delete next.dispatching;
   return next;
+}
+
+export function applyLocalRecovery(queue: QueuedMessage[], itemId: string, discard: boolean): QueuedMessage[] {
+  if (discard) return queue.filter(item => item.id !== itemId);
+  // A live row put back through the recovery surface is an explicit retry.
+  // Clear the steer outcome and the recovery marker in one confirmation,
+  // keeping its ID, attachments, quotes and position.
+  return queue.map(item => item.id === itemId ? requeuedCopy(item) : item);
 }
 
 /**
