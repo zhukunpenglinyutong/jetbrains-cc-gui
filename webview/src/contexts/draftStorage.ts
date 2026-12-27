@@ -1,6 +1,12 @@
 import { expandQuoteTokens } from '../components/ChatInputBox/utils/quoteRegistry';
 import type { Attachment } from '../components/ChatInputBox/types';
 import { getDraftIdentity, getSessionTransitionPending } from '../utils/sessionTransitionState';
+import {
+  DRAFT_CACHE_NAME, DRAFT_MAX_ENTRIES, DRAFT_SCAN_TIMEOUT_MS, type DraftSnapshot,
+  boundedRead, readEntry, removeUnchanged, toSnapshot, writeEntry,
+} from './draftCache';
+
+export { DRAFT_MAX_AGE_MS, DRAFT_MAX_ENTRIES } from './draftCache';
 
 /**
  * Text draft persistence for the chat input.
@@ -10,22 +16,12 @@ import { getDraftIdentity, getSessionTransitionPending } from '../utils/sessionT
  * also mirrored synchronously to sessionStorage, which survives a reload of the same browser.
  * Reads take the newer of the two snapshots.
  */
-const DRAFT_CACHE_NAME = 'ccgui-drafts-v1';
 const DRAFT_URL_PREFIX = 'https://cc-gui-webview.local/drafts/';
 const DRAFT_SESSION_PREFIX = 'ccgui-draft:';
 const RELOAD_TOKEN_PREFIX = 'ccgui-draft-reload:';
 const RECOVERY_MAX_AGE_MS = 60_000;
 const RECOVERY_TIME_HEADER = 'X-CCGUI-Recovery-At';
-// Maintenance must leave room for the actual writes within Java's three-second deadline.
-const DRAFT_SCAN_TIMEOUT_MS = 250;
 export const FLUSH_RECOVERY_DRAFT = 'ccgui:flush-recovery-draft';
-export const DRAFT_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
-export const DRAFT_MAX_ENTRIES = 32;
-
-interface DraftSnapshot {
-  text: string;
-  savedAt: number;
-}
 
 interface PendingHandoff {
   key: string;
@@ -43,13 +39,6 @@ export function draftCacheKey(): string | null {
 
 function draftUrl(key: string): string {
   return `${DRAFT_URL_PREFIX}${encodeURIComponent(key)}`;
-}
-
-function toSnapshot(value: unknown, now: number): DraftSnapshot | null {
-  const candidate = value as Partial<DraftSnapshot> | null;
-  if (typeof candidate?.text !== 'string' || typeof candidate.savedAt !== 'number') return null;
-  if (now - candidate.savedAt > DRAFT_MAX_AGE_MS) return null;
-  return { text: candidate.text, savedAt: candidate.savedAt };
 }
 
 function readSessionSnapshot(key: string, now: number): DraftSnapshot | null {
@@ -239,22 +228,6 @@ export function completeDraftRestore(): void {
   retireSnapshot = undefined;
 }
 
-/** Bound read-only scans. A late result must not delete newer entries or hold the write queue. */
-async function boundedRead<T>(read: () => Promise<T>, timeout = DRAFT_SCAN_TIMEOUT_MS): Promise<T | undefined> {
-  if (timeout <= 0) return;
-  let timer: number | undefined;
-  try {
-    return await Promise.race([
-      read(),
-      new Promise<undefined>(resolve => { timer = window.setTimeout(() => resolve(undefined), timeout); }),
-    ]);
-  } catch {
-    return undefined;
-  } finally {
-    window.clearTimeout(timer);
-  }
-}
-
 async function findRecovery(cache: Cache, prefix: string, pending: Promise<DraftSnapshot | null>) {
   const match = async (request: Request) => {
     const response = await cache.match(request);
@@ -385,17 +358,7 @@ function persistDraft(key: string, snapshot: DraftSnapshot, recovery: boolean): 
   const url = draftUrl(key);
   const write = draftWrites.then(async () => {
     const cache = await caches.open(DRAFT_CACHE_NAME);
-    if (!snapshot.text && !recovery) {
-      await cache.delete(url);
-      return;
-    }
-    await cache.put(url, new Response(JSON.stringify(snapshot), {
-      headers: { 'Content-Type': 'application/json' },
-    }));
-    const keys = await boundedRead(() => cache.keys());
-    if (!keys) return;
-    const regular = keys.filter(request => !request.url.includes('?recovery='));
-    await Promise.all(regular.slice(0, -DRAFT_MAX_ENTRIES).map((request) => cache.delete(request)));
+    await writeEntry(cache, url, snapshot, recovery);
   });
   // A failed handoff must not close the live editor or prevent later ordinary saves.
   draftWrites = write.catch(() => {});
@@ -428,27 +391,18 @@ export function parseOpenDraftWindows(json: string): OpenDraftWindows | null {
 }
 
 /** Other hosts sharing this client's storage use other scopes and keep their drafts. */
-function closedWindowMatcher(windows?: OpenDraftWindows): (url: string, savedAt: number) => boolean {
+function draftWindowState(windows?: OpenDraftWindows) {
+  const own = draftCacheKey();
+  const ownUrl = own ? draftUrl(own) : null;
+  const peers = new Set(windows?.open.filter(key => key !== own).map(draftUrl));
   const now = Date.now();
   // A remote host's clock may be ahead. In that case only prune by age and validity.
-  if (!windows || (windows.capturedAt !== undefined && windows.capturedAt > now)) return () => false;
-  const scopeUrl = draftUrl(windows.scope);
-  const ownKey = draftCacheKey();
-  const openUrls = new Set([...windows.open, ...(ownKey ? [ownKey] : [])].map(draftUrl));
+  const scope = windows && (windows.capturedAt ?? now) <= now ? draftUrl(windows.scope) : null;
   // With older hosts only a write after this call can be identified as new.
-  const before = windows.capturedAt ?? now + 1;
-  return (url, savedAt) => savedAt < before && url.startsWith(scopeUrl) && !openUrls.has(url);
-}
-
-/** Only confirmed corruption or expiry (null) authorizes deletion. A failed read proves neither. */
-async function readEntry(cache: Cache, request: Request | string, now: number): Promise<DraftSnapshot | null | undefined> {
-  const response = await cache.match(request).catch(() => undefined);
-  if (!response) return;
-  try {
-    return toSnapshot(await response.json(), now);
-  } catch (error) {
-    return error instanceof SyntaxError ? null : undefined;
-  }
+  const before = windows?.capturedAt ?? now + 1;
+  const isClosedWindow = (url: string, savedAt: number) => scope !== null && savedAt < before
+    && url.startsWith(scope) && url !== ownUrl && !peers.has(url);
+  return { isClosedWindow, peers };
 }
 
 /**
@@ -460,18 +414,19 @@ export function pruneDrafts(windows?: OpenDraftWindows): Promise<void> {
 }
 
 function queuePruning(windows?: OpenDraftWindows, only?: Request): Promise<void> {
-  const isClosedWindow = closedWindowMatcher(windows);
+  const { isClosedWindow, peers } = draftWindowState(windows);
   draftWrites = draftWrites.then(async () => {
     // Recheck stale reads within the shared scan budget. Keep deletions ordered with writes.
     const deadline = performance.now() + DRAFT_SCAN_TIMEOUT_MS;
     const scan = <T>(read: () => Promise<T>) => boundedRead(read, deadline - performance.now());
     const cache = await scan(() => caches.open(DRAFT_CACHE_NAME));
     if (!cache) return;
-    const keys = only ? [only] : await scan(() => cache.keys());
+    if (only) return removeUnchanged(cache, only, null, Date.now(), deadline);
+    const keys = await scan(() => cache.keys());
     if (!keys) return;
     // A ticket may have been created by another window while keys() was in flight.
     const now = Date.now();
-    const live: Array<{ request: Request; savedAt: number }> = [];
+    const live: Array<{ request: Request; snapshot: DraftSnapshot }> = [];
     for (const request of keys) {
       if (performance.now() >= deadline) return;
       const [owner, recovery] = request.url.split('?recovery=');
@@ -482,13 +437,19 @@ function queuePruning(windows?: OpenDraftWindows, only?: Request): Promise<void>
       }
       const snapshot = await scan(() => readEntry(cache, request, now));
       if (snapshot === undefined) continue;
-      if (snapshot && !isClosedWindow(owner, snapshot.savedAt)) live.push({ request, savedAt: snapshot.savedAt });
-      else await cache.delete(request);
+      if (snapshot && !isClosedWindow(owner, snapshot.savedAt)) {
+        live.push({ request, snapshot });
+      } else {
+        const reason = peers.has(owner) ? 'livePeer' : 'cleanup';
+        await removeUnchanged(cache, request, snapshot, now, deadline, reason);
+      }
     }
     const overflow = [...live]
-      .sort((left, right) => right.savedAt - left.savedAt)
+      .sort((left, right) => right.snapshot.savedAt - left.snapshot.savedAt)
       .slice(DRAFT_MAX_ENTRIES);
-    await Promise.all(overflow.map(({ request }) => cache.delete(request)));
+    for (const { request, snapshot } of overflow) {
+      await removeUnchanged(cache, request, snapshot, now, deadline, 'overflow');
+    }
   }).catch(() => {});
   return draftWrites;
 }

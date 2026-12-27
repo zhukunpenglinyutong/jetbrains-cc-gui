@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
-  DRAFT_MAX_AGE_MS, completeDraftRestore, invalidateRecoveryDraft, prepareRecoveryDraft,
+  DRAFT_MAX_AGE_MS, DRAFT_MAX_ENTRIES, completeDraftRestore, invalidateRecoveryDraft, prepareRecoveryDraft,
   pruneClosedDrafts, pruneDrafts, readDraft, readInitialDraft, writeDraft,
 } from './draftStorage';
 
@@ -173,9 +173,143 @@ describe('draft cache maintenance during handoff', () => {
     const gone = new Request(draft + 'gone');
     const corrupt = new Request(draft + 'corrupt');
     cache.keys.mockResolvedValueOnce([gone, corrupt]);
-    cache.match.mockResolvedValueOnce(undefined).mockResolvedValueOnce(new Response('not JSON'));
+    cache.match.mockImplementation(async key => key === corrupt ? new Response('not JSON') : undefined);
     await pruneDrafts();
     expect(cache.delete).toHaveBeenCalledExactlyOnceWith(corrupt);
+  });
+
+  it('leaves a live peer’s unreadable row to its owner without Web Locks', async () => {
+    vi.stubGlobal('navigator', {});
+    cache.keys.mockResolvedValue([new Request(draft + encodeURIComponent('scope:peer'))]);
+    cache.match.mockImplementation(async () => new Response('{'));
+    await pruneDrafts({ scope: 'scope:', open: ['scope:peer'] });
+    expect(cache.delete).not.toHaveBeenCalled();
+  });
+
+  it.each(['expired', 'corrupt', 'closed'])('keeps another page’s replacement of a %s row', async reason => {
+    const key = new Request(draft + encodeURIComponent('scope:peer'));
+    const capture = Date.now() - 10;
+    const stale = new Response(reason === 'corrupt' ? '{' : JSON.stringify({
+      text: 'before', savedAt: reason === 'expired' ? 1 : capture - 1,
+    }));
+    cache.keys.mockResolvedValue([key]);
+    cache.match.mockResolvedValueOnce(stale).mockImplementation(async () =>
+      new Response(JSON.stringify({ text: 'after', savedAt: capture + 1 })));
+
+    await pruneDrafts({ scope: 'scope:', open: reason === 'closed' ? [] : ['scope:peer'], capturedAt: capture });
+
+    expect(cache.delete).not.toHaveBeenCalled();
+  });
+
+  it.each(['missing', 'failed', 'slow'])('retains the row on a %s last check within the scan budget', async reason => {
+    const key = new Request(draft + 'peer');
+    cache.keys.mockResolvedValueOnce([key]);
+    cache.match.mockImplementationOnce(async () => { await delay(200); return new Response('{'); });
+    cache.match.mockImplementationOnce(async () => {
+      if (reason === 'failed') throw new Error('denied');
+      if (reason === 'missing') return undefined;
+      await delay(100);
+      return new Response('{');
+    });
+
+    const pruning = pruneDrafts();
+    const saving = writeDraft('save after cleanup');
+    await vi.advanceTimersByTimeAsync(275);
+    expect(cache.put).toHaveBeenCalledOnce();
+    await vi.advanceTimersByTimeAsync(100);
+    await Promise.all([pruning, saving]);
+
+    expect(cache.delete).not.toHaveBeenCalled();
+  });
+
+  it('rechecks only the oldest row before pruning it by age, even if two edits share a timestamp', async () => {
+    const keys = Array.from({ length: DRAFT_MAX_ENTRIES + 1 }, (_, i) => new Request(draft + i));
+    cache.keys.mockResolvedValue(keys);
+    let replaced = false;
+    cache.match.mockImplementation(async key => {
+      const index = keys.indexOf(key as Request);
+      const text = replaced && index === 0 ? 'edited' : 'before';
+      if (index === DRAFT_MAX_ENTRIES) replaced = true;
+      return new Response(JSON.stringify({ text, savedAt: Date.now() - 500 + index }));
+    });
+
+    await pruneDrafts();
+
+    expect(cache.match).toHaveBeenCalledTimes(keys.length + 1);
+    expect(cache.delete).not.toHaveBeenCalled();
+  });
+
+  it('does not evict by age when a peer cleared another row during the scan', async () => {
+    const keys = Array.from({ length: DRAFT_MAX_ENTRIES + 1 }, (_, i) => new Request(draft + i));
+    const ticket = new Request(draft + 'peer?recovery=ticket&at=' + Date.now());
+    cache.keys.mockResolvedValueOnce(keys).mockResolvedValue([ticket, keys[0], ...keys.slice(2)]);
+    cache.match.mockImplementation(async key => new Response(JSON.stringify({
+      text: 'draft', savedAt: Date.now() - 500 + keys.indexOf(key as Request),
+    })));
+
+    await pruneDrafts();
+
+    expect(cache.delete).not.toHaveBeenCalled();
+  });
+
+  it.each([true, false])('checks insertion order again before trimming after a write, replaced=%s', async replaced => {
+    const keys = Array.from({ length: DRAFT_MAX_ENTRIES + 1 }, (_, i) => new Request(draft + i));
+    const ticket = new Request(draft + 'peer?recovery=ticket&at=' + Date.now());
+    const latest = replaced ? [...keys.slice(1), keys[0]] : keys;
+    cache.keys.mockResolvedValueOnce([ticket, ...keys]).mockResolvedValue([ticket, ...latest]);
+
+    await writeDraft('my edit');
+
+    expect(cache.delete).toHaveBeenCalledExactlyOnceWith(latest[0]);
+    expect(cache.match).not.toHaveBeenCalled();
+  });
+
+  it('gives up trimming after a write if the second listing stalls', async () => {
+    const keys = Array.from({ length: DRAFT_MAX_ENTRIES + 1 }, (_, i) => new Request(draft + i));
+    cache.keys.mockImplementationOnce(async () => { await delay(200); return keys; })
+      .mockImplementationOnce(async () => { await delay(100); return keys; });
+
+    const done = vi.fn();
+    void writeDraft('save').then(done);
+    await vi.advanceTimersByTimeAsync(275);
+    expect(done).toHaveBeenCalledOnce();
+    await vi.advanceTimersByTimeAsync(100);
+    expect(cache.delete).not.toHaveBeenCalled();
+  });
+
+  it('uses the same Web Lock for maintenance and saves of a given window only', async () => {
+    let active = '';
+    const operations: string[] = [];
+    const request = async (name: string, _options: LockOptions, run: () => Promise<unknown>) => {
+      active = name;
+      try { return await run(); } finally { active = ''; }
+    };
+    vi.stubGlobal('navigator', { locks: { request } });
+    cache.keys.mockResolvedValueOnce([new Request(draft + 'peer')]);
+    cache.match.mockImplementation(async () => new Response('{'));
+    cache.put.mockImplementation(async () => { operations.push(active); });
+    cache.delete.mockImplementation(async () => { operations.push(active); return true; });
+
+    await pruneDrafts();
+    await writeDraft('own');
+    window.__CCGUI_DRAFT_CACHE_KEY__ = 'peer';
+    await writeDraft('new edit');
+
+    expect(operations).toHaveLength(3);
+    expect(operations).not.toContain('');
+    expect(operations[0]).toBe(operations[2]);
+    expect(operations[0]).not.toBe(operations[1]);
+  });
+
+  it('does not retry a failed write after acquiring a lock', async () => {
+    const request = async (_name: string, _options: LockOptions, run: () => Promise<unknown>) => run();
+    vi.stubGlobal('navigator', { locks: { request } });
+    cache.put.mockRejectedValueOnce(new DOMException('full', 'QuotaExceededError'));
+
+    await prepareRecoveryDraft('saved', false, () => ({ text: 'draft', attachments: [] }));
+
+    expect(cache.put).toHaveBeenCalledOnce();
+    expect(window.sendToJava).not.toHaveBeenCalled();
   });
 
   it('keeps another window’s ticket created while its keys were being listed', async () => {
