@@ -41,9 +41,10 @@ interface Window {
   onCompactionBoundary?: () => void;
 
   /**
-   * Stream end callback - called when streaming ends
+   * Stream ends carry the ID from onStreamStart, or '0' for a failed startup.
+   * Older hosts, synchronous stops and local watchdogs can omit the ID.
    */
-  onStreamEnd?: (sequence?: string | number) => void;
+  onStreamEnd?: (sequence?: string | number, streamId?: string) => void;
 
   /**
    * Streaming heartbeat callback - lightweight signal from backend during

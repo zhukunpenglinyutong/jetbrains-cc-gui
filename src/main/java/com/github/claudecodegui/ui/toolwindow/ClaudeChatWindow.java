@@ -76,6 +76,7 @@ import java.awt.event.WindowAdapter;
 import java.awt.event.WindowEvent;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.BooleanSupplier;
@@ -3241,11 +3242,35 @@ public class ClaudeChatWindow {
     }
 
     private void interruptDueToPermissionDenial() {
-        this.session.interrupt().thenRun(() -> ApplicationManager.getApplication().invokeLater(() -> {
-            callJavaScript("onPermissionDenied");
-            callJavaScript("onStreamEnd");
-            callJavaScript("showLoading", "false");
-            com.github.claudecodegui.notifications.ClaudeNotifier.clearStatus(project);
+        ClaudeSession owner = session;
+        interruptDeniedTurn(owner, () -> !disposed && session == owner,
+                task -> ApplicationManager.getApplication().invokeLater(task), () -> {
+                    callJavaScript("onPermissionDenied");
+                    callJavaScript("onStreamEnd");
+                    callJavaScript("showLoading", "false");
+                    com.github.claudecodegui.notifications.ClaudeNotifier.clearStatus(project);
+                });
+    }
+
+    static void interruptDeniedTurn(ClaudeSession owner, BooleanSupplier currentSession,
+                                    Consumer<Runnable> schedule, Runnable publish) {
+        SessionState state = owner.getState();
+        Object turn;
+        CompletableFuture<Void> interrupted;
+        synchronized (state.getMessageStateLock()) {
+            if (!currentSession.getAsBoolean()) {
+                return;
+            }
+            turn = state.getTurnOwner();
+            interrupted = owner.interrupt();
+        }
+        interrupted.thenRun(() -> schedule.accept(() -> {
+            // A queued send can already own this window when the interrupt reaches the EDT.
+            synchronized (state.getMessageStateLock()) {
+                if (currentSession.getAsBoolean() && state.isCurrentTurn(turn)) {
+                    publish.run();
+                }
+            }
         }));
     }
 

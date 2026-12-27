@@ -11,7 +11,6 @@ import com.intellij.util.Alarm;
 
 import java.util.List;
 import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BooleanSupplier;
 
@@ -49,11 +48,20 @@ public class SessionCallbackAdapter implements ClaudeSession.SessionCallback {
     private final StreamDeltaThrottler thinkingDeltaThrottler;
     private final Alarm streamEndFallbackAlarm;
     private volatile boolean active = true;
-    /** Lock making deactivate() atomic with onMessageUpdate()'s active-check-then-enqueue. */
+    /** Orders deactivation, message publication and turn handoff with terminal queue writes. */
     private final Object lifecycleLock = new Object();
-    private final AtomicBoolean streamEndStarted = new AtomicBoolean();
-    private final AtomicBoolean streamEndSignalSent = new AtomicBoolean();
-    private final AtomicLong streamGeneration = new AtomicLong();
+
+    // A previous alarm can still be checking its snapshot while the next turn
+    // starts. Never let that alarm claim the successor's one-shot delivery.
+    private static final class StreamDelivery {
+        // Remains zero if the request fails before its first stream start.
+        volatile long streamId;
+        final AtomicBoolean ending = new AtomicBoolean();
+        // Written under lifecycleLock, also read by the fallback scheduler.
+        volatile boolean sent;
+    }
+
+    private volatile StreamDelivery streamDelivery = new StreamDelivery();
     private final AtomicReference<String> lastSessionId = new AtomicReference<>();
     /** Latest state callback, retained so stream end can capture the post-boundary raw tree. */
     private volatile List<ClaudeSession.Message> latestMessages;
@@ -158,13 +166,8 @@ public class SessionCallbackAdapter implements ClaudeSession.SessionCallback {
         } else if (wasActive && !busy && !loading && assistantActivityObserved) {
             notifyAssistantActivity();
         }
-        if (busy && loading && this.streamEndStarted.get() && !this.streamCoalescer.isStreamActive()) {
-            // A new submission can fail before the provider emits its first stream-start.
-            this.streamEndFallbackAlarm.cancelAllRequests();
-            this.streamEndStarted.set(false);
-            this.streamEndSignalSent.set(false);
-            this.streamGeneration.incrementAndGet();
-            this.assistantActivityObserved = false;
+        if (busy && loading) {
+            prepareSubmission();
         }
         // The webview queue owns JS-thread marshalling; only the VFS refresh needs the EDT.
         if (!loading && streamCoalescer.isStreamActive()) {
@@ -189,6 +192,27 @@ public class SessionCallbackAdapter implements ClaudeSession.SessionCallback {
                     VirtualFileManager.getInstance().asyncRefresh(null);
                 }
             });
+        }
+    }
+
+    private void prepareSubmission() {
+        StreamDelivery previous = streamDelivery;
+        if (!previous.ending.get() || streamCoalescer.isStreamActive()) {
+            return;
+        }
+        streamEndFallbackAlarm.cancelAllRequests();
+        synchronized (lifecycleLock) {
+            if (isInactive() || previous != streamDelivery) {
+                return;
+            }
+            streamDelivery = new StreamDelivery();
+            assistantActivityObserved = false;
+            // Native Stop can release a queued send before the old snapshot
+            // finishes. Close its row before publishing the next loading=true.
+            // The new submission might fail without ever starting a stream.
+            if (previous.streamId > 0 && !previous.sent) {
+                queueStreamEnd(-1L, previous);
+            }
         }
     }
 
@@ -285,9 +309,13 @@ public class SessionCallbackAdapter implements ClaudeSession.SessionCallback {
             return;
         }
         streamEndFallbackAlarm.cancelAllRequests();
-        streamEndStarted.set(false);
-        streamEndSignalSent.set(false);
-        streamGeneration.incrementAndGet();
+        StreamDelivery delivery = new StreamDelivery();
+        synchronized (lifecycleLock) {
+            if (isInactive()) {
+                return;
+            }
+            streamDelivery = delivery;
+        }
         latestMessages = null;
         assistantActivityObserved = false;
         this.awaitingBlockDelta = false;
@@ -295,18 +323,18 @@ public class SessionCallbackAdapter implements ClaudeSession.SessionCallback {
         thinkingDeltaThrottler.reset();
         // The queue preserves this lifecycle edge ahead of all following deltas.
         jsTarget.callJavaScript("showLoading", "true");
-        long streamId = this.streamCoalescer.onStreamStart();
-        this.jsTarget.callJavaScript("onStreamStart", "", "", "", String.valueOf(streamId));
+        delivery.streamId = this.streamCoalescer.onStreamStart();
+        this.jsTarget.callJavaScript("onStreamStart", "", "", "", String.valueOf(delivery.streamId));
         LOG.debug("Stream started - notified frontend with loading=true");
     }
 
     @Override
     public void onStreamEnd() {
-        if (isInactive() || !streamEndStarted.compareAndSet(false, true)) {
+        StreamDelivery delivery = streamDelivery;
+        if (isInactive() || !delivery.ending.compareAndSet(false, true)) {
             return;
         }
         this.thinking = false;
-        final long generation = streamGeneration.get();
 
         safeRun("contentDeltaThrottler.flushNow", contentDeltaThrottler::flushNow);
         safeRun("thinkingDeltaThrottler.flushNow", thinkingDeltaThrottler::flushNow);
@@ -317,60 +345,61 @@ public class SessionCallbackAdapter implements ClaudeSession.SessionCallback {
         // leave streamActive true and the frontend waiting on a stream-end signal
         // that never comes. Contain the failure so the cleanup and the fallback
         // alarm always run — the alarm is what delivers the signal in that case.
-        safeRun("streamCoalescer.flush", () -> streamCoalescer.flush(finalMessages, sequence -> {
-            if (generation != streamGeneration.get()
-                    || !streamEndSignalSent.compareAndSet(false, true)) {
-                return;
-            }
-            streamEndFallbackAlarm.cancelAllRequests();
-            sendStreamEndToFrontend(sequence, generation);
-        }));
+        safeRun("streamCoalescer.flush", () -> streamCoalescer.flush(finalMessages,
+                sequence -> sendStreamEndToFrontend(sequence, delivery)));
         safeRun("streamCoalescer.onStreamEnd", streamCoalescer::onStreamEnd);
 
-        streamEndFallbackAlarm.cancelAllRequests();
-        scheduleStreamEndFallback(generation);
+        if (delivery == streamDelivery && !delivery.sent) {
+            scheduleStreamEndFallback(delivery);
+        }
     }
 
-    private void scheduleStreamEndFallback(long generation) {
+    private void scheduleStreamEndFallback(StreamDelivery delivery) {
         streamEndFallbackAlarm.addRequest(() -> {
-            if (generation != streamGeneration.get()
-                    || streamEndSignalSent.get()
-                    || isInactive()) {
+            if (delivery != streamDelivery || delivery.sent || isInactive()) {
                 return;
             }
             if (streamCoalescer.isSnapshotBuildPending()) {
-                scheduleStreamEndFallback(generation);
+                scheduleStreamEndFallback(delivery);
                 return;
             }
-            if (!streamEndSignalSent.compareAndSet(false, true)) {
-                return;
-            }
-            LOG.warn("Stream end signal delivered via fallback after snapshot serialization stalled");
-            sendStreamEndToFrontend(-1L, generation);
+            sendStreamEndToFrontend(-1L, delivery);
         }, STREAM_END_FALLBACK_DELAY_MS);
     }
 
-    /**
-     * Send the stream-end signal after the final snapshot has been accepted by the webview queue.
-     *
-     * @param sequence final snapshot sequence, or -1 when the fallback is used
-     * @param generation stream generation that owns the signal
-     */
-    private void sendStreamEndToFrontend(long sequence, long generation) {
-        if (isInactive() || generation != streamGeneration.get()) {
-            LOG.debug("Skipping stale stream-end signal (sequence=" + sequence + ")");
-            return;
-        }
-        if (assistantActivityObserved) {
-            notifyAssistantActivity();
-        }
+    /** Called under lifecycleLock, before any successor may publish loading=true. */
+    private void queueStreamEnd(long sequence, StreamDelivery delivery) {
+        delivery.sent = true;
         safeRun("callJavaScript(onStreamEnd)", () ->
-                jsTarget.callJavaScript("onStreamEnd", String.valueOf(sequence)));
-        safeRun("callJavaScript(showLoading, false)", () ->
-                jsTarget.callJavaScript("showLoading", "false"));
+                jsTarget.callJavaScript("onStreamEnd", String.valueOf(sequence), String.valueOf(delivery.streamId)));
+    }
+
+    /** A final snapshot and its fallback compete only within their original turn. */
+    private void sendStreamEndToFrontend(long sequence, StreamDelivery delivery) {
+        synchronized (lifecycleLock) {
+            if (isInactive() || delivery != streamDelivery || delivery.sent) {
+                return;
+            }
+            if (sequence < 0) {
+                LOG.warn("Stream end signal delivered without a final snapshot sequence");
+            }
+            if (assistantActivityObserved) {
+                notifyAssistantActivity();
+                if (delivery != streamDelivery || isInactive()) {
+                    return;
+                }
+            }
+            queueStreamEnd(sequence, delivery);
+            // Even a reentrant queue callback can start a successor.
+            if (delivery != streamDelivery || isInactive()) {
+                return;
+            }
+            safeRun("callJavaScript(showLoading, false)", () ->
+                    jsTarget.callJavaScript("showLoading", "false"));
+        }
         if (streamEndCallback != null) {
             ApplicationManager.getApplication().invokeLater(() -> {
-                if (generation == streamGeneration.get() && !isInactive()) {
+                if (delivery == streamDelivery && !isInactive()) {
                     safeRun("streamEndCallback", streamEndCallback);
                 }
             });

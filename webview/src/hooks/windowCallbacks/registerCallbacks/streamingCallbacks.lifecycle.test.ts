@@ -337,3 +337,67 @@ it.each([
   expect(events.filter(event => event === 'settle')).toHaveLength(1);
   expect(events.filter(event => event === 'reset')).toHaveLength(1);
 });
+
+it.each(['claude', 'codex'])('checks the %s stream owner before consuming a terminal sequence or pending snapshot', (provider) => {
+  const { refs, events, state } = register(provider);
+  window.onStreamStart!(false, undefined, undefined, '21');
+  window.onContentDelta!('first');
+  window.onStreamEnd!();
+  window.onStreamStart!(false, undefined, undefined, '22');
+  window.onContentDelta!('second');
+  const active = state.rows;
+  const pending = JSON.stringify([{ type: 'assistant', content: 'second' }]);
+  window.__pendingUpdateJson = pending;
+  events.length = 0;
+  for (const sequence of [undefined, 0, '-1', '99']) {
+    window.onStreamEnd!(sequence, '21');
+    window.onStreamEnd!(sequence, '0');
+    expect(refs.isStreamingRef.current).toBe(true);
+    expect(refs.streamingContentRef.current).toBe('second');
+    expect(window.__pendingUpdateJson).toBe(pending);
+    expect(state.rows).toBe(active);
+    expect(events).toEqual([]);
+  }
+
+  window.onStreamEnd!('12', '22');
+  expect(window.__minAcceptedUpdateSequence).toBe(12);
+  expect(refs.isStreamingRef.current).toBe(false);
+  expect(events.filter(event => event === completed)).toHaveLength(1);
+  expect(state.rows.at(-1)).toMatchObject({ content: 'second', isStreaming: false });
+});
+
+it.each([undefined, 0, -1])('keeps legacy stop %s valid when the host only identifies stream starts', sequence => {
+  const { refs, events } = register('codex');
+  window.onStreamStart!(false, undefined, undefined, '31');
+  window.onStreamEnd!(sequence);
+  expect(refs.isStreamingRef.current).toBe(false);
+  expect(events.filter(event => event === completed)).toHaveLength(1);
+});
+
+it.each([true, false])('retires a stopped Codex row before the next startup fails (active ref %s)', active => {
+  const { refs, events, state } = register('codex');
+  window.onStreamStart!(false, undefined, undefined, '21');
+  window.__pendingUpdateJson = JSON.stringify([{
+    type: 'assistant', content: 'partial',
+    raw: { content: [{ type: 'tool_use', id: 'stopped', name: 'bash', input: {} }] },
+  }]);
+  // Native Stop can clear isStreamingRef while leaving a live turn stamp.
+  refs.isStreamingRef.current = active;
+  markPendingStreamStart('queued');
+  events.length = 0;
+  window.onStreamEnd!(-1, '21');
+  expect(refs.streamingTurnIdRef.current).toBe(-1);
+  expect(refs.isStreamingRef.current).toBe(false);
+  expect([...window.__deniedToolIds!]).toEqual(['stopped']);
+  expect(state.rows).toMatchObject([{ content: 'partial', isStreaming: false, __turnId: 1 }]);
+  expect(window.__pendingStreamClientMessageId).toBe('queued');
+  expect(events).not.toContain('loading:false');
+
+  // The startup's own terminal does not finish the stopped message twice.
+  const stopped = state.rows;
+  clearPendingStreamStart();
+  window.onStreamEnd!(-1, '0');
+  expect(state.rows).toBe(stopped);
+  expect(events.filter(event => event === 'loading:false')).toHaveLength(1);
+  expect(events.filter(event => event.startsWith('messages:'))).toHaveLength(1);
+});

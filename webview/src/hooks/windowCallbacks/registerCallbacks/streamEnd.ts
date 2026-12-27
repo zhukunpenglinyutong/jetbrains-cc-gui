@@ -22,10 +22,14 @@ import type { StreamReplay } from './streamReplay';
 
 function createEndGuard(options: UseWindowCallbacksOptions, state: StreamReplay['state']) {
   const { isStreamingRef, streamingTurnIdRef } = options;
-  return (sequence?: string | number) => {
+  return (sequence?: string | number, streamId?: string) => {
     // Before cleanup is accepted the old conversation still owns its stream.
     // Its observed terminal must remain valid if the attempted swap fails.
     if (window.__sessionTransitioning && !isSessionTransitionPreparing()) return;
+    // An old flush or fallback may reach the page after another stream starts.
+    // Check ownership before moving any sequence barrier or touching the live snapshot.
+    if (streamId && state.activeStreamId && streamId !== state.activeStreamId
+        && (isStreamingRef.current || streamingTurnIdRef.current > 0)) return;
     const parsedSequence = parseSequence(sequence);
     // An older, in-flight terminal event cannot end the replay that superseded it.
     if (state.activeReplaySequence != null && parsedSequence != null && parsedSequence >= 0
@@ -134,8 +138,8 @@ export function registerStreamEnd(
     window.__streamEndProcessedTurnId = currentTurnId > 0 ? currentTurnId : undefined;
   };
 
-  window.onStreamEnd = (sequence?: string | number) => {
-    const terminal = acceptTerminal(sequence);
+  window.onStreamEnd = (sequence, streamId) => {
+    const terminal = acceptTerminal(sequence, streamId);
     if (!terminal) return;
     const { currentTurnId, parsedSequence, handlingMode } = terminal;
     if (handlingMode === 'skip') {
