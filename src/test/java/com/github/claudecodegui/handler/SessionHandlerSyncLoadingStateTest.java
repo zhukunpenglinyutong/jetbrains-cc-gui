@@ -44,6 +44,30 @@ public class SessionHandlerSyncLoadingStateTest {
         assertEquals(List.of("showLoading:true"), js.calls);
     }
 
+    @Test
+    public void neverReportsIdleDuringHandoffFromPendingSendToLiveTurn() throws ReflectiveOperationException {
+        RecordingJsCallback js = new RecordingJsCallback();
+        HandlerContext context = new HandlerContext(null, null, null, null, js);
+        SessionHandler handler = new SessionHandler(context);
+        var field = SessionHandler.class.getDeclaredField("sendsBeforeTurnStart");
+        field.setAccessible(true);
+        AtomicInteger pending = (AtomicInteger) field.get(handler);
+        pending.incrementAndGet();
+        context.setSession(new ClaudeSession(null, null, null, null) {
+            @Override
+            public boolean isLoading() {
+                // Reproduce runSendTask finishing just after a read of the old idle state.
+                boolean sampled = super.isLoading();
+                getState().beginTurn();
+                pending.decrementAndGet();
+                return sampled;
+            }
+        });
+
+        assertTrue(handler.handle("sync_loading_state", ""));
+        assertEquals(List.of("showLoading:true"), js.calls);
+    }
+
     /** Without a session there is no state to report. */
     @Test
     public void staysSilentWithoutSession() {

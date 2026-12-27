@@ -866,7 +866,9 @@ public class SessionHandler extends BaseMessageHandler {
         if (session == null) {
             return;
         }
-        boolean loading = session.isLoading() || sendsBeforeTurnStart.get() > 0;
+        // runSendTask publishes the turn before dropping its pending count.
+        // Read in the opposite order so a handoff cannot look like an idle gap.
+        boolean loading = sendsBeforeTurnStart.get() > 0 || session.isLoading();
         callJavaScript("showLoading", String.valueOf(loading));
     }
 
