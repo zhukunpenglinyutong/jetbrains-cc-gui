@@ -4,7 +4,7 @@
  */
 
 import { log } from './logger.js';
-import { parseSSE } from './mcp-protocol.js';
+import { parseSSE, httpResponseError } from './mcp-protocol.js';
 
 /**
  * Retrieve the tool list from an HTTP/SSE-based server
@@ -99,7 +99,7 @@ export async function getHttpServerTools(serverName, serverConfig) {
         if (response.status === 404 || response.status === 405) {
           log('warn', '[MCP Tools] Server returned ' + response.status + ', may be using legacy SSE transport');
         }
-        throw new Error('HTTP ' + response.status + ': ' + response.statusText);
+        throw httpResponseError('HTTP ' + response.status + ': ' + response.statusText, response.status);
       }
 
       // Extract session ID from response headers
@@ -200,6 +200,7 @@ export async function getHttpServerTools(serverName, serverConfig) {
   } catch (error) {
     log('error', '[MCP Tools] ' + serverName + ' failed:', error.message);
     result.error = error.message;
+    if (error.httpStatus) result.httpStatus = error.httpStatus;
   }
 
   return result;

@@ -2137,6 +2137,7 @@
     "statusConnected": "Connected",
     "statusFailed": "Connection Failed",
     "statusNeedsAuth": "Needs Authentication",
+    "needsAuthHint": "साइन इन करने के लिए Claude Code में /mcp चलाएँ, फिर सर्वर की स्थिति रीफ़्रेश करें।",
     "statusPending": "Connecting...",
     "statusUnknown": "Unknown",
     "errorDetails": "Error Details",

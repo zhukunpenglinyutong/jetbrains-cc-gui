@@ -2265,6 +2265,7 @@
     "statusConnected": "Conectado",
     "statusFailed": "Falha na Conexão",
     "statusNeedsAuth": "Necessita Autenticação",
+    "needsAuthHint": "Execute /mcp no Claude Code para entrar e depois atualize o status do servidor.",
     "statusPending": "Conectando...",
     "statusUnknown": "Desconhecido",
     "errorDetails": "Detalhes do Erro",

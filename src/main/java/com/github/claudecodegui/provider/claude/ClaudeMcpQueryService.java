@@ -3,10 +3,12 @@ package com.github.claudecodegui.provider.claude;
 import com.github.claudecodegui.bridge.EnvironmentConfigurator;
 import com.github.claudecodegui.bridge.NodeDetector;
 import com.github.claudecodegui.bridge.ProcessManager;
+import com.github.claudecodegui.handler.ClaudeCliPathHandler;
 import com.github.claudecodegui.util.PlatformUtils;
 import com.google.gson.Gson;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
+import com.intellij.ide.util.PropertiesComponent;
 import com.intellij.openapi.diagnostic.Logger;
 
 import java.io.BufferedReader;
@@ -15,6 +17,7 @@ import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -76,6 +79,13 @@ class ClaudeMcpQueryService {
         }
         stdinInput.addProperty("projectTrusted", projectTrusted);
         return stdinInput;
+    }
+
+    /** The daemon sets the saved CLI path the same way, so both run the same Claude Code. */
+    static void applyClaudeCliPath(Map<String, String> environment, String claudeCliPath) {
+        if (claudeCliPath != null && !claudeCliPath.trim().isEmpty()) {
+            environment.put("CLAUDE_CODE_PATH", claudeCliPath.trim());
+        }
     }
 
     CompletableFuture<List<JsonObject>> getMcpServerStatus(String cwd, boolean projectTrusted) {
@@ -225,6 +235,8 @@ class ClaudeMcpQueryService {
             pb.redirectErrorStream(true);
             envConfigurator.updateProcessEnvironment(pb, node);
             pb.environment().put("CLAUDE_USE_STDIN", "true");
+            applyClaudeCliPath(pb.environment(), PropertiesComponent.getInstance()
+                    .getValue(ClaudeCliPathHandler.CLAUDE_CLI_PATH_PROPERTY_KEY));
 
             process = pb.start();
             processManager.registerProcess(channelId, process);

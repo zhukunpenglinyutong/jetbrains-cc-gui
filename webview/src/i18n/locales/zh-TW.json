@@ -2478,6 +2478,7 @@
     "statusConnected": "Connected",
     "statusFailed": "Connection Failed",
     "statusNeedsAuth": "Needs Authentication",
+    "needsAuthHint": "請在 Claude Code 中執行 /mcp 登入，然後重新整理伺服器狀態。",
     "statusPending": "Connecting...",
     "statusUnknown": "Unknown",
     "errorDetails": "Error Details",

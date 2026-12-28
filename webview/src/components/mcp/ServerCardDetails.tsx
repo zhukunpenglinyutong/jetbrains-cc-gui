@@ -53,6 +53,16 @@ export function ServerCardDetails({
             {' '}{getStatusText(server, effectiveStatus, isCodexMode, t)}
           </span>
         </div>
+        {effectiveStatus === 'needs-auth' && !isCodexMode && (
+          <div className="info-row">
+            <span className="info-value">{t('mcp.needsAuthHint')}</span>
+          </div>
+        )}
+        {effectiveStatus === 'failed' && statusInfo?.error && (
+          <div className="info-row error-row">
+            <span className="info-value error-value">{statusInfo.error}</span>
+          </div>
+        )}
         {statusInfo?.serverInfo && (
           <div className="info-row">
             <span className="info-label">{t('mcp.serverVersion')}:</span>

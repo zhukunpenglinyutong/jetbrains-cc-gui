@@ -31,7 +31,7 @@ export { buildConfigErrorPayload } from './message-utils.js';
 import {
   getMcpServersStatus,
   getClaudeMcpServerTools,
-  loadMcpServersConfig
+  loadAllMcpServersInfo
 } from './mcp-status/index.js';
 
 // NOTE: getSlashCommands() was removed — slash commands are now resolved
@@ -39,7 +39,7 @@ import {
 
 /**
  * Get MCP server connection status.
- * Asks Claude Code for the status of each MCP server, with direct probes as fallback (via mcp-status-service module).
+ * Probes each MCP server and asks Claude Code about those that may need its OAuth token (via mcp-status-service module).
  * @param {string} [cwd=null] - Working directory (used to detect project-specific MCP configuration)
  */
 export async function getMcpServerStatus(cwd = null, projectTrusted = false) {
@@ -69,8 +69,8 @@ export async function getMcpServerTools(serverId, cwd = null, projectTrusted = f
     console.log('[McpTools] Getting tools for MCP server:', serverId);
 
     // First load server configuration, passing cwd for project-specific config
-    const mcpServers = await loadMcpServersConfig(cwd, projectTrusted);
-    const targetServer = mcpServers.find(s => s.name === serverId);
+    const { enabled } = await loadAllMcpServersInfo(cwd, projectTrusted);
+    const targetServer = enabled.find(s => s.name === serverId);
 
     if (!targetServer) {
       console.log(JSON.stringify({

@@ -2130,6 +2130,7 @@
     "statusConnected": "接続済み",
     "statusFailed": "接続失敗",
     "statusNeedsAuth": "認証が必要",
+    "needsAuthHint": "Claude Code で /mcp を実行してサインインし、サーバーの状態を更新してください。",
     "statusPending": "接続中...",
     "statusUnknown": "不明",
     "errorDetails": "Error Details",

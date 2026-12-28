@@ -20,6 +20,7 @@ import {
   MCP_CLIENT_INFO,
   resolveSseEndpointUrl,
   buildSseRequestContext,
+  httpResponseError,
   sanitizeUrlForLogging,
   waitForSseEvent,
   extractJsonRpcData,
@@ -62,7 +63,7 @@ export async function verifySseServerStatus(serverName, serverConfig) {
     });
 
     if (!sseResponse.ok) {
-      throw new Error('SSE connection failed: HTTP ' + sseResponse.status);
+      throw httpResponseError('SSE connection failed: HTTP ' + sseResponse.status, sseResponse.status);
     }
     if (!sseResponse.body) {
       throw new Error('SSE response has no readable body');
@@ -102,7 +103,7 @@ export async function verifySseServerStatus(serverName, serverConfig) {
     });
 
     if (!initResponse.ok) {
-      throw new Error('Initialize POST failed: HTTP ' + initResponse.status);
+      throw httpResponseError('Initialize POST failed: HTTP ' + initResponse.status, initResponse.status);
     }
 
     // Step 4: Read initialize response
@@ -151,6 +152,7 @@ export async function verifySseServerStatus(serverName, serverConfig) {
     } else {
       result.status = 'failed';
       result.error = error.message;
+      if (error.httpStatus) result.httpStatus = error.httpStatus;
       log('debug', '[MCP Verify] SSE server failed:', serverName, error.message);
     }
   } finally {

@@ -16,6 +16,7 @@ import {
   MCP_CLIENT_INFO,
   resolveSseEndpointUrl,
   buildSseRequestContext,
+  httpResponseError,
   sanitizeUrlForLogging,
   waitForSseEvent,
   extractJsonRpcData,
@@ -59,7 +60,7 @@ export async function getSseServerTools(serverName, serverConfig) {
     });
 
     if (!sseResponse.ok) {
-      throw new Error('SSE connection failed: HTTP ' + sseResponse.status);
+      throw httpResponseError('SSE connection failed: HTTP ' + sseResponse.status, sseResponse.status);
     }
     if (!sseResponse.body) {
       throw new Error('SSE response has no readable body');
@@ -144,6 +145,7 @@ export async function getSseServerTools(serverName, serverConfig) {
       const errorMsg = error?.message || String(error);
       log('error', '[MCP Tools] SSE server', serverName, 'failed:', errorMsg);
       result.error = errorMsg;
+      if (error?.httpStatus) result.httpStatus = error.httpStatus;
     }
   } finally {
     clearTimeout(timeoutId);
@@ -176,7 +178,7 @@ async function sendAndReceive(endpoint, baseHeaders, body, reader, decoder, buff
   });
 
   if (!response.ok) {
-    throw new Error(body.method + ' POST failed: HTTP ' + response.status);
+    throw httpResponseError(body.method + ' POST failed: HTTP ' + response.status, response.status);
   }
 
   // Check if server returned JSON directly (some implementations do)

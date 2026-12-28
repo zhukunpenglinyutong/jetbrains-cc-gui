@@ -2915,6 +2915,7 @@
     "statusConnected": "已连接",
     "statusFailed": "连接失败",
     "statusNeedsAuth": "需要认证",
+    "needsAuthHint": "请在 Claude Code 中运行 /mcp 登录，然后刷新服务器状态。",
     "statusPending": "连接中...",
     "statusUnknown": "未知",
     "errorDetails": "错误详情",

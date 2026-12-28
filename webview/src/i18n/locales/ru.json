@@ -2153,6 +2153,7 @@
     "statusConnected": "Подключён",
     "statusFailed": "Ошибка подключения",
     "statusNeedsAuth": "Требуется аутентификация",
+    "needsAuthHint": "Выполните /mcp в Claude Code, чтобы войти, затем обновите статус сервера.",
     "statusPending": "Подключение...",
     "statusUnknown": "Неизвестно",
     "errorDetails": "Детали ошибки",

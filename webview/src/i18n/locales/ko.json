@@ -2220,6 +2220,7 @@
     "statusConnected": "연결됨",
     "statusFailed": "연결 실패",
     "statusNeedsAuth": "인증 필요",
+    "needsAuthHint": "Claude Code에서 /mcp를 실행하여 로그인한 다음 서버 상태를 새로 고치세요.",
     "statusPending": "연결 중...",
     "statusUnknown": "알 수 없음",
     "errorDetails": "오류 세부정보",

@@ -21,7 +21,10 @@ export const MCP_SSE_TOOLS_TIMEOUT = parseInt(process.env.MCP_SSE_TOOLS_TIMEOUT,
 /** STDIO server verification timeout (ms) - process startup is needed, but 15 seconds is sufficient for connectivity check */
 export const MCP_STDIO_VERIFY_TIMEOUT = parseInt(process.env.MCP_STDIO_VERIFY_TIMEOUT, 10) || 15000;
 
-/** Claude Agent SDK status timeout (ms) - leaves room for the direct probes within the 65s limit on the Java side */
+/** Shared deadline (ms) for the direct requests and the Claude Agent SDK query - must stay below the 65s limit on the Java side */
+export const MCP_QUERY_DEADLINE = 55000;
+
+/** Claude Agent SDK status timeout (ms) - also capped by what is left of MCP_QUERY_DEADLINE */
 export const MCP_SDK_STATUS_TIMEOUT = parseInt(process.env.MCP_SDK_STATUS_TIMEOUT, 10) || 25000;
 
 /** Tools list fetch timeout (ms) */

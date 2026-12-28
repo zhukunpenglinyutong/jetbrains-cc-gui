@@ -5,7 +5,7 @@
 
 import { MCP_HTTP_VERIFY_TIMEOUT } from './config.js';
 import { log } from './logger.js';
-import { parseSSE, MCP_PROTOCOL_VERSION, MCP_CLIENT_INFO, buildSseRequestContext } from './mcp-protocol.js';
+import { parseSSE, MCP_PROTOCOL_VERSION, MCP_CLIENT_INFO, buildSseRequestContext, httpResponseError } from './mcp-protocol.js';
 
 /**
  * Verify the connection status of an HTTP/SSE-based MCP server
@@ -61,7 +61,7 @@ export async function verifyHttpServerStatus(serverName, serverConfig) {
     clearTimeout(timeoutId);
 
     if (!response.ok) {
-      throw new Error('HTTP ' + response.status + ': ' + response.statusText);
+      throw httpResponseError('HTTP ' + response.status + ': ' + response.statusText, response.status);
     }
 
     const responseText = await response.text();
@@ -106,6 +106,7 @@ export async function verifyHttpServerStatus(serverName, serverConfig) {
     } else {
       result.status = 'failed';
       result.error = error.message;
+      if (error.httpStatus) result.httpStatus = error.httpStatus;
       log('debug', `[MCP Verify] HTTP/SSE server failed: ${serverName}`, error.message);
     }
   }

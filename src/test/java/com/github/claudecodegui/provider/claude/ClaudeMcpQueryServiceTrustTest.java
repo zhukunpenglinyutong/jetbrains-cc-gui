@@ -3,6 +3,9 @@ package com.github.claudecodegui.provider.claude;
 import com.google.gson.JsonObject;
 import org.junit.Test;
 
+import java.util.HashMap;
+import java.util.Map;
+
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
@@ -25,5 +28,16 @@ public class ClaudeMcpQueryServiceTrustTest {
         assertEquals("server", trusted.get("serverId").getAsString());
 
         assertFalse(ClaudeMcpQueryService.buildToolsInput("server", "/work", false).get("projectTrusted").getAsBoolean());
+    }
+
+    @Test
+    public void queriesUseTheSavedClaudeCliPath() {
+        Map<String, String> environment = new HashMap<>();
+        ClaudeMcpQueryService.applyClaudeCliPath(environment, null);
+        ClaudeMcpQueryService.applyClaudeCliPath(environment, "  ");
+        assertTrue(environment.isEmpty());
+
+        ClaudeMcpQueryService.applyClaudeCliPath(environment, " /opt/claude/bin/claude ");
+        assertEquals("/opt/claude/bin/claude", environment.get("CLAUDE_CODE_PATH"));
     }
 }

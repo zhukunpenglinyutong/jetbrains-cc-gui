@@ -175,6 +175,26 @@ export function buildSseRequestContext(url, serverConfig) {
 }
 
 /**
+ * Whether the user configured the server's Authorization header or URL parameter.
+ * @param {Object} serverConfig - Server configuration
+ * @returns {boolean}
+ */
+export function hasExplicitAuthorization(serverConfig) {
+  const { headers } = buildSseRequestContext(serverConfig.url, serverConfig);
+  return Object.keys(headers).some((key) => key.toLowerCase() === 'authorization');
+}
+
+/**
+ * Build an error that keeps the status code of a rejected HTTP response.
+ * @param {string} message - Error message
+ * @param {number} httpStatus - Response status code
+ * @returns {Error}
+ */
+export function httpResponseError(message, httpStatus) {
+  return Object.assign(new Error(message), { httpStatus });
+}
+
+/**
  * Parse a single SSE line and return a new event object with the parsed field merged.
  * Immutable: does not modify the input currentEvent.
  * @param {string} line - A single line from the SSE stream
