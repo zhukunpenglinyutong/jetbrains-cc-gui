@@ -184,6 +184,12 @@ function parseCheckboxRound(title, options, current) {
   return { question, count: counted ? Number(counted[1]) : 0, labels, other, done, continues };
 }
 
+function readSelect(frame, current) {
+  const labels = Array.isArray(frame.options) ? frame.options.filter((option) => typeof option === 'string') : [];
+  const round = parseCheckboxRound(typeof frame.title === 'string' ? frame.title : '', labels, current);
+  return { labels, round };
+}
+
 /**
  * @param {object} options
  * @param {(frame: object) => void} options.respond writes an `extension_ui_response`
@@ -213,9 +219,15 @@ export function createUiBridge({
   // Requests OMP withdrew (timeout, abort). It ignores a late answer, so none is sent.
   const withdrawn = new Set();
   // Free text typed into a choice question, owed to the `input` request that follows "Other".
-  let otherText = null;
+  let pendingOther = null;
   // The checkbox question being worked through, or null (see handleCheckboxRound).
   let checkbox = null;
+
+  const discardChoice = () => {
+    // A discarded checkbox answer must not finish the next identical question.
+    pendingOther = null;
+    checkbox = null;
+  };
 
   /** @returns {boolean} false when OMP withdrew the request and the answer was dropped */
   const reply = (id, body) => {
@@ -225,6 +237,14 @@ export function createUiBridge({
     }
     respond({ type: 'extension_ui_response', id, ...body });
     return true;
+  };
+
+  // Only the most recent reply can still own a pending checkbox round.
+  const replyChoice = (id, body) => {
+    const delivered = reply(id, body);
+    if (!delivered) discardChoice();
+    else if (checkbox) checkbox.lastReplyId = id;
+    return delivered;
   };
 
   /** Ask one question; resolves the chosen labels / typed text, or null when dismissed. */
@@ -309,6 +329,8 @@ export function createUiBridge({
       };
     }
     const state = checkbox;
+    // Accepting a new round retires the previous reply before this dialog can open.
+    state.lastReplyId = null;
     if (state.plain) return false;
     const showPlainly = (reason) => {
       log(`checkbox question "${state.question}" ${reason}; showing its rounds one by one`);
@@ -320,9 +342,7 @@ export function createUiBridge({
     /** Answer the round without asking. False when OMP withdrew it: the question is over. */
     const answer = (value) => {
       state.autoReplies += 1;
-      const delivered = reply(frame.id, { value });
-      if (!delivered) checkbox = null;
-      return delivered;
+      return replyChoice(frame.id, { value });
     };
 
     if (state.phase === 'discover') {
@@ -369,7 +389,7 @@ export function createUiBridge({
           required: state.required || round.done === null,
           ...(round.other === null ? { choiceOnly: true } : {}),
         });
-        if (answered === null) {
+        if (answered === null || withdrawn.has(frame.id)) {
           reply(frame.id, { cancelled: true });
           checkbox = null;
           return true;
@@ -402,7 +422,7 @@ export function createUiBridge({
         } else {
           state.otherSet = step.typed !== null;
           // The `input` request OMP sends next takes the text.
-          if (step.typed !== null) otherText = step.typed;
+          if (step.typed !== null) pendingOther = { sourceId: frame.id, text: step.typed };
         }
         return true;
       }
@@ -418,8 +438,7 @@ export function createUiBridge({
   };
 
   const handleSelect = async (frame) => {
-    const labels = Array.isArray(frame.options) ? frame.options.filter((option) => typeof option === 'string') : [];
-    const round = parseCheckboxRound(typeof frame.title === 'string' ? frame.title : '', labels, checkbox);
+    const { labels, round } = readSelect(frame, checkbox);
     if (round === null) {
       checkbox = null;
     } else if (await handleCheckboxRound(frame, round)) {
@@ -440,14 +459,15 @@ export function createUiBridge({
       ...(offersOther ? {} : { choiceOnly: true }),
     }) ?? [];
     if (answer === undefined) {
-      reply(frame.id, { cancelled: true });
+      replyChoice(frame.id, { cancelled: true });
     } else if (labels.includes(answer)) {
-      reply(frame.id, { value: answer });
+      replyChoice(frame.id, { value: answer });
     } else if (offersOther) {
-      otherText = answer;
-      reply(frame.id, { value: OTHER_OPTION_LABEL });
+      if (replyChoice(frame.id, { value: OTHER_OPTION_LABEL })) {
+        pendingOther = { sourceId: frame.id, text: answer };
+      }
     } else {
-      reply(frame.id, { cancelled: true });
+      replyChoice(frame.id, { cancelled: true });
     }
   };
 
@@ -468,10 +488,10 @@ export function createUiBridge({
   };
 
   const handleText = async (frame) => {
-    if (otherText !== null) {
-      const text = otherText;
-      otherText = null;
-      reply(frame.id, { value: text });
+    if (pendingOther !== null) {
+      const { text } = pendingOther;
+      pendingOther = null;
+      replyChoice(frame.id, { value: text });
       return;
     }
     const [answer] = await ask(frame, {
@@ -553,7 +573,11 @@ export function createUiBridge({
     handle(frame) {
       if (typeof frame?.id !== 'string') return Promise.resolve();
       if (frame.method === 'cancel') {
-        if (typeof frame.targetId === 'string') withdrawn.add(frame.targetId);
+        const { targetId } = frame;
+        if (typeof targetId === 'string') {
+          if (pendingOther?.sourceId === targetId || checkbox?.lastReplyId === targetId) discardChoice();
+          else withdrawn.add(targetId);
+        }
         return Promise.resolve();
       }
       // Everything else (notify, setStatus, setWidget, setTitle, ...) expects no answer.
@@ -564,12 +588,13 @@ export function createUiBridge({
         // Withdrawn while it waited its turn: there is nothing left to ask.
         if (withdrawn.delete(frame.id)) {
           // OMP moved on from the question, so what was planned for its next round is void.
-          if (frame.method === 'select' && !approval) checkbox = null;
+          if (handler === handleText && pendingOther) discardChoice();
+          if (handler === handleSelect && !approval && readSelect(frame, checkbox).round?.continues) discardChoice();
           return;
         }
         try {
           // Typed "Other" text belongs to the request right after its select only.
-          if (frame.method !== 'input' && frame.method !== 'editor') otherText = null;
+          if (frame.method !== 'input' && frame.method !== 'editor') pendingOther = null;
           await (approval ? handleApproval(frame, approval) : handler(frame));
         } catch (error) {
           log(`ui request ${frame.method} failed: ${error?.message || error}`);
