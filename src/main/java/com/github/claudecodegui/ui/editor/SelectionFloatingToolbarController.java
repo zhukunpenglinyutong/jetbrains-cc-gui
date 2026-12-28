@@ -83,6 +83,7 @@ public final class SelectionFloatingToolbarController implements Disposable {
     private static final int VIEWPORT_MARGIN_PX = 8;
     private static final int OBSTACLE_GAP_PX = 6;
     private static final String ENABLED_KEY = "ccgui.selectionFloatingToolbar.enabled";
+    private static final boolean DEFAULT_ENABLED = false;
 
     private static final Color TOOLBAR_BG = JBColor.namedColor(
             "Editor.Toolbar.background",
@@ -110,7 +111,7 @@ public final class SelectionFloatingToolbarController implements Disposable {
 
     public SelectionFloatingToolbarController(@NotNull Project project) {
         this.project = project;
-        this.enabled = PropertiesComponent.getInstance(project).getBoolean(ENABLED_KEY, true);
+        this.enabled = PropertiesComponent.getInstance(project).getBoolean(ENABLED_KEY, DEFAULT_ENABLED);
         this.showAlarm = new Alarm(Alarm.ThreadToUse.SWING_THREAD, this);
         this.repositionAlarm = new Alarm(Alarm.ThreadToUse.SWING_THREAD, this);
     }
@@ -122,7 +123,7 @@ public final class SelectionFloatingToolbarController implements Disposable {
 
     public void setEnabled(boolean enabled) {
         this.enabled = enabled;
-        PropertiesComponent.getInstance(project).setValue(ENABLED_KEY, enabled, true);
+        PropertiesComponent.getInstance(project).setValue(ENABLED_KEY, enabled, DEFAULT_ENABLED);
         if (!enabled) {
             tracker.clear();
         }
