@@ -273,8 +273,7 @@ export function createPiEventProcessor(emit = {}) {
 
       switch (event.type) {
         case 'session': {
-          const id = typeof event.id === 'string' ? event.id.trim() : '';
-          if (isSafePiSessionId(id)) emit.sessionId?.(id);
+          if (isSafePiSessionId(event.id)) emit.sessionId?.(event.id.trim());
           break;
         }
         case 'message_start': {
