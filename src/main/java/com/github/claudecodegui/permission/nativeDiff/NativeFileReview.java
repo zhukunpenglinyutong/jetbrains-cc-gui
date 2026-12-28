@@ -20,6 +20,8 @@ import com.intellij.util.concurrency.AppExecutorUtil;
 
 import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
@@ -35,19 +37,29 @@ public final class NativeFileReview {
         queue = new ReviewQueue(new ReviewQueue.Environment() {
             @Override
             public Path root() {
-                String cwd = context.getSession() == null ? null : context.getSession().getCwd();
-                if (cwd == null || cwd.isBlank()) {
-                    cwd = context.getProject() == null ? null : context.getProject().getBasePath();
+                String sessionCwd = context.getSession() == null ? null : context.getSession().getCwd();
+                String projectBase = context.getProject() == null ? null : context.getProject().getBasePath();
+                Path resolved = FilePreview.normalizeRootPath(sessionCwd, projectBase);
+                if (resolved == null && ((sessionCwd != null && !sessionCwd.isBlank())
+                        || (projectBase != null && !projectBase.isBlank()))) {
+                    LOG.warn("[CodexNativeDiff] Invalid working directory path: "
+                            + (sessionCwd != null && !sessionCwd.isBlank() ? sessionCwd : projectBase));
                 }
-                if (cwd == null || cwd.isBlank()) {
-                    return null;
+                return resolved;
+            }
+
+            @Override
+            public String chatTitle() {
+                String title = context.getContentTitle();
+                if (title != null && !title.isBlank()) {
+                    return title.trim();
                 }
-                try {
-                    return Path.of(cwd);
-                } catch (InvalidPathException e) {
-                    LOG.warn("[CodexNativeDiff] Invalid working directory path: " + cwd, e);
-                    return null;
+                ClaudeSession session = context.getSession();
+                if (session != null && session.getChannelId() != null && !session.getChannelId().isBlank()) {
+                    return session.getChannelId().trim();
                 }
+                Project project = context.getProject();
+                return project != null && project.getName() != null ? project.getName() : "";
             }
 
             @Override
@@ -78,20 +90,27 @@ public final class NativeFileReview {
                 if (!file.unchanged()) {
                     return false;
                 }
+                // Snapshot unsaved local document paths inside a short read action;
+                // perform all filesystem identity checks (Files.isSameFile) off the UI thread.
+                List<String> unsavedPaths = ApplicationManager.getApplication()
+                        .runReadAction((Computable<List<String>>) () -> {
+                            FileDocumentManager manager = FileDocumentManager.getInstance();
+                            List<String> paths = new ArrayList<>();
+                            for (Document document : manager.getUnsavedDocuments()) {
+                                VirtualFile virtualFile = manager.getFile(document);
+                                if (virtualFile != null && virtualFile.isInLocalFileSystem()) {
+                                    paths.add(virtualFile.getPath());
+                                }
+                            }
+                            return paths;
+                        });
                 String targetVfs = WslPathUtil.toVfsPath(file.path().toAbsolutePath().normalize().toString());
-                return ApplicationManager.getApplication().runReadAction((Computable<Boolean>) () -> {
-                    FileDocumentManager manager = FileDocumentManager.getInstance();
-                    for (Document document : manager.getUnsavedDocuments()) {
-                        VirtualFile virtualFile = manager.getFile(document);
-                        if (virtualFile == null || !virtualFile.isInLocalFileSystem()) {
-                            continue;
-                        }
-                        if (sameLocalPath(virtualFile.getPath(), file.path(), targetVfs)) {
-                            return false;
-                        }
+                for (String unsavedPath : unsavedPaths) {
+                    if (sameLocalFile(unsavedPath, file, targetVfs)) {
+                        return false;
                     }
-                    return true;
-                });
+                }
+                return true;
             }
 
             @Override
@@ -119,6 +138,8 @@ public final class NativeFileReview {
             @Override
             public ReviewQueue.Window show(
                     FilePreview file,
+                    Path workingDirectory,
+                    String chatTitle,
                     int position,
                     int total,
                     boolean allowAcceptForSession,
@@ -128,6 +149,8 @@ public final class NativeFileReview {
                 ReviewDialog dialog = new ReviewDialog(
                         context.getProject(),
                         file,
+                        workingDirectory,
+                        chatTitle,
                         position,
                         total,
                         allowAcceptForSession,
@@ -168,10 +191,13 @@ public final class NativeFileReview {
                 if (project == null || project.isDisposed()) {
                     return;
                 }
-                String key = notice == ReviewQueue.OutcomeNotice.DELIVERY_UNCONFIRMED
-                        ? "codex.nativeDiff.unconfirmed"
-                        : "codex.nativeDiff.declineFailed";
-                String message = ClaudeCodeGuiBundle.message(key);
+                String message = switch (notice) {
+                    case DELIVERY_UNCONFIRMED -> ClaudeCodeGuiBundle.message("codex.nativeDiff.unconfirmed");
+                    case DECLINE_FAILED -> ClaudeCodeGuiBundle.message("codex.nativeDiff.declineFailed");
+                    case CONFLICTING_FILE_CHANGES -> ClaudeCodeGuiBundle.message(
+                            "codex.nativeDiff.conflictDetected",
+                            detail == null ? "" : detail);
+                };
                 LOG.warn("[CodexNativeDiff] " + notice + (detail == null || detail.isEmpty() ? "" : ": " + detail));
                 ApplicationManager.getApplication().invokeLater(() -> {
                     if (project.isDisposed()) {
@@ -197,8 +223,12 @@ public final class NativeFileReview {
         });
     }
 
-    private static boolean sameLocalPath(String virtualFilePath, Path targetPath, String targetVfs) {
-        if (virtualFilePath == null || virtualFilePath.isEmpty()) {
+    /**
+     * Checks whether an unsaved editor document refers to the same physical file as {@code file},
+     * accounting for symlinks and case-insensitive volume aliases. Intended to run off the UI thread.
+     */
+    static boolean sameLocalFile(String virtualFilePath, FilePreview file, String targetVfs) {
+        if (virtualFilePath == null || virtualFilePath.isEmpty() || file == null) {
             return false;
         }
         String normalizedVfs = WslPathUtil.toVfsPath(virtualFilePath);
@@ -206,7 +236,8 @@ public final class NativeFileReview {
             return true;
         }
         try {
-            return Path.of(virtualFilePath).toAbsolutePath().normalize().equals(targetPath);
+            Path docPath = Path.of(virtualFilePath).toAbsolutePath().normalize();
+            return FilePreview.samePhysicalPath(docPath, file.path(), file.realRoot());
         } catch (InvalidPathException ignored) {
             return false;
         }

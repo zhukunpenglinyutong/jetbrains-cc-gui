@@ -16,12 +16,16 @@ import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
 import javax.swing.Action;
+import javax.swing.BorderFactory;
+import javax.swing.BoxLayout;
 import javax.swing.JComponent;
 import javax.swing.JPanel;
 import javax.swing.Timer;
 import java.awt.BorderLayout;
 import java.awt.Dimension;
+import java.awt.Font;
 import java.awt.event.ActionEvent;
+import java.nio.file.Path;
 import java.util.function.Consumer;
 
 /** Native IDE dialog; the two documents are previews, never the target file. */
@@ -30,6 +34,8 @@ final class ReviewDialog extends DialogWrapper implements ReviewQueue.Window {
 
     private final Project project;
     private final FilePreview preview;
+    private final Path workingDirectory;
+    private final String chatTitle;
     private final int total;
     private final boolean isFinalStep;
     private final boolean allowAcceptForSession;
@@ -42,6 +48,8 @@ final class ReviewDialog extends DialogWrapper implements ReviewQueue.Window {
     ReviewDialog(
             Project project,
             FilePreview preview,
+            Path workingDirectory,
+            String chatTitle,
             int position,
             int total,
             boolean allowAcceptForSession,
@@ -51,6 +59,8 @@ final class ReviewDialog extends DialogWrapper implements ReviewQueue.Window {
         super(project, false);
         this.project = project;
         this.preview = preview;
+        this.workingDirectory = workingDirectory;
+        this.chatTitle = chatTitle == null ? "" : chatTitle.trim();
         this.total = total;
         this.isFinalStep = position >= total;
         this.allowAcceptForSession = allowAcceptForSession;
@@ -58,12 +68,11 @@ final class ReviewDialog extends DialogWrapper implements ReviewQueue.Window {
         this.answer = answer;
         String displayPath = displayPath(preview);
         String kindLabel = kindLabel(preview.kind());
-        if (total > 1) {
-            setTitle(ClaudeCodeGuiBundle.message(
-                    "codex.nativeDiff.titleWithProgress", position, total, kindLabel, displayPath));
-        } else {
-            setTitle(ClaudeCodeGuiBundle.message("codex.nativeDiff.title", kindLabel, displayPath));
-        }
+        String baseTitle = total > 1
+                ? ClaudeCodeGuiBundle.message(
+                        "codex.nativeDiff.titleWithProgress", position, total, kindLabel, displayPath)
+                : ClaudeCodeGuiBundle.message("codex.nativeDiff.title", kindLabel, displayPath);
+        setTitle(formatWindowTitle(this.chatTitle, baseTitle));
         if (!isFinalStep) {
             setOKButtonText(ClaudeCodeGuiBundle.message("codex.nativeDiff.nextFile"));
             setCancelButtonText(ClaudeCodeGuiBundle.message("codex.nativeDiff.rejectBatch"));
@@ -102,18 +111,49 @@ final class ReviewDialog extends DialogWrapper implements ReviewQueue.Window {
         request.putUserData(DiffUserDataKeys.FORCE_READ_ONLY, true);
         panel.setRequest(request);
         panel.getComponent().setPreferredSize(new Dimension(1050, 650));
-        if (deadlineMillis <= 0L) {
-            return panel.getComponent();
-        }
+
         JPanel container = new JPanel(new BorderLayout(0, 6));
+        JPanel headerPanel = new JPanel();
+        headerPanel.setLayout(new BoxLayout(headerPanel, BoxLayout.Y_AXIS));
+        headerPanel.setBorder(BorderFactory.createEmptyBorder(2, 2, 4, 2));
+        JBLabel originLabel = new JBLabel(formatOriginBanner(chatTitle, workingDirectory));
+        originLabel.setFont(originLabel.getFont().deriveFont(Font.BOLD));
+        headerPanel.add(originLabel);
+        if (isFinalStep && allowAcceptForSession) {
+            JBLabel scopeLabel = new JBLabel(formatSessionScopeHint(chatTitle, workingDirectory));
+            scopeLabel.setForeground(UIUtil.getContextHelpForeground());
+            headerPanel.add(scopeLabel);
+        }
+        container.add(headerPanel, BorderLayout.NORTH);
         container.add(panel.getComponent(), BorderLayout.CENTER);
-        countdownLabel = new JBLabel(formatCountdownText(deadlineMillis - System.currentTimeMillis()));
-        countdownLabel.setForeground(UIUtil.getContextHelpForeground());
-        countdownTimer = new Timer(COUNTDOWN_REFRESH_MS, event -> updateCountdown());
-        countdownTimer.setRepeats(true);
-        countdownTimer.start();
-        container.add(countdownLabel, BorderLayout.SOUTH);
+        if (deadlineMillis > 0L) {
+            countdownLabel = new JBLabel(formatCountdownText(deadlineMillis - System.currentTimeMillis()));
+            countdownLabel.setForeground(UIUtil.getContextHelpForeground());
+            countdownTimer = new Timer(COUNTDOWN_REFRESH_MS, event -> updateCountdown());
+            countdownTimer.setRepeats(true);
+            countdownTimer.start();
+            container.add(countdownLabel, BorderLayout.SOUTH);
+        }
         return container;
+    }
+
+    static String formatWindowTitle(String chatTitle, String baseTitle) {
+        if (chatTitle == null || chatTitle.isBlank()) {
+            return baseTitle;
+        }
+        return "[" + chatTitle.trim() + "] " + baseTitle;
+    }
+
+    static String formatOriginBanner(String chatTitle, Path workingDirectory) {
+        String tab = chatTitle != null && !chatTitle.isBlank() ? chatTitle.trim() : "Codex";
+        String dir = workingDirectory != null ? workingDirectory.toString() : "";
+        return ClaudeCodeGuiBundle.message("codex.nativeDiff.originBanner", tab, dir);
+    }
+
+    static String formatSessionScopeHint(String chatTitle, Path workingDirectory) {
+        String tab = chatTitle != null && !chatTitle.isBlank() ? chatTitle.trim() : "Codex";
+        String dir = workingDirectory != null ? workingDirectory.toString() : "";
+        return ClaudeCodeGuiBundle.message("codex.nativeDiff.sessionScopeHint", tab, dir);
     }
 
     @Override

@@ -61,14 +61,21 @@ public class ReviewQueueTest {
         final List<String> progressLabels = new ArrayList<>();
         final List<Boolean> sessionButtonVisible = new ArrayList<>();
         final List<Long> deadlines = new ArrayList<>();
+        final List<Path> shownRoots = new ArrayList<>();
+        final List<String> shownChatTitles = new ArrayList<>();
         final List<ReviewQueue.Decision> responses = new ArrayList<>();
         final List<String> tokens = new ArrayList<>();
         final List<String> fallbacks = new ArrayList<>();
         final List<ReviewQueue.OutcomeNotice> notices = new ArrayList<>();
+        final List<String> noticeDetails = new ArrayList<>();
         Runnable timeout;
         boolean active = true;
+        Runnable onActiveCheck;
         boolean ownsSession = true;
         boolean unchangedOverride = true;
+        String chatTitle = "Tab 1";
+        boolean deferUi;
+        final ArrayDeque<Runnable> uiWork = new ArrayDeque<>();
         Predicate<FilePreview> unchangedHook;
         ReviewQueue.ReplyResult replyResult = ReviewQueue.ReplyResult.deliveredOk();
         Function<JsonObject, ReviewQueue.ReplyResult> respondHandler;
@@ -85,7 +92,17 @@ public class ReviewQueueTest {
         }
 
         @Override
+        public String chatTitle() {
+            return chatTitle;
+        }
+
+        @Override
         public boolean active() {
+            if (onActiveCheck != null) {
+                Runnable hook = onActiveCheck;
+                onActiveCheck = null;
+                hook.run();
+            }
             return active;
         }
 
@@ -114,7 +131,11 @@ public class ReviewQueueTest {
 
         @Override
         public void ui(Runnable task) {
-            task.run();
+            if (deferUi) {
+                uiWork.add(task);
+            } else {
+                task.run();
+            }
         }
 
         @Override
@@ -127,6 +148,8 @@ public class ReviewQueueTest {
         @Override
         public ReviewQueue.Window show(
                 FilePreview file,
+                Path workingDirectory,
+                String dialogChatTitle,
                 int position,
                 int total,
                 boolean allowAcceptForSession,
@@ -134,6 +157,8 @@ public class ReviewQueueTest {
                 Consumer<ReviewQueue.Decision> answer
         ) {
             assertTrue("Preview changed the source", file.unchanged());
+            shownRoots.add(workingDirectory);
+            shownChatTitles.add(dialogChatTitle);
             progressLabels.add(position + "/" + total);
             sessionButtonVisible.add(allowAcceptForSession);
             deadlines.add(deadlineMillis);
@@ -160,6 +185,7 @@ public class ReviewQueueTest {
         @Override
         public void notifyOutcome(ReviewQueue.OutcomeNotice notice, String detail) {
             notices.add(notice);
+            noticeDetails.add(detail);
         }
 
         @Override
@@ -170,6 +196,12 @@ public class ReviewQueueTest {
         void drain() {
             while (!work.isEmpty()) {
                 work.remove().run();
+            }
+        }
+
+        void drainUi() {
+            while (!uiWork.isEmpty()) {
+                uiWork.remove().run();
             }
         }
     }
@@ -973,6 +1005,239 @@ public class ReviewQueueTest {
     }
 
     @Test
+    public void atomicHandoffPreventsDuplicatePromptOrFreshDeadlineDuringReplay() {
+        // Timing A (50 ms before expiry): replay during active() in finishDelivery must not open a second native dialog.
+        AtomicLong clockA = new AtomicLong(1_000_000L);
+        FakeEnv envA = new FakeEnv(root);
+        ReviewQueue queueA = new ReviewQueue(envA, clockA::get);
+        JsonObject eventA = request("handoff-before-expiry", 1L, 1);
+        long deadlineA = clockA.get() + envA.timeoutMillis();
+
+        assertTrue(queueA.handle(eventA.toString()));
+        envA.drain();
+        assertEquals(1, envA.buttons.size());
+
+        JsonObject replayA = eventA.deepCopy();
+        replayA.addProperty("dialogToken", "rotated-token-a");
+        clockA.set(deadlineA - 50L);
+        envA.respondHandler = current -> {
+            envA.onActiveCheck = () -> queueA.handle(replayA.toString());
+            return ReviewQueue.ReplyResult.retryableFailure("daemon reconnecting");
+        };
+        envA.buttons.get(0).accept(ReviewQueue.Decision.ACCEPT);
+        envA.drain();
+
+        assertEquals("Must not open a second native dialog during handoff", 1, envA.buttons.size());
+        assertEquals("Should hand off to webview once with original deadline", 1, envA.fallbacks.size());
+        assertEquals(deadlineA, deadlineOf(envA.fallbacks.get(0)));
+
+        // Timing B (50 ms past expiry): replay during active() in finishDelivery must not grant a fresh 180s dialog.
+        AtomicLong clockB = new AtomicLong(2_000_000L);
+        FakeEnv envB = new FakeEnv(root);
+        ReviewQueue queueB = new ReviewQueue(envB, clockB::get);
+        JsonObject eventB = request("handoff-after-expiry", 2L, 1);
+        long deadlineB = clockB.get() + envB.timeoutMillis();
+
+        assertTrue(queueB.handle(eventB.toString()));
+        envB.drain();
+        assertEquals(1, envB.buttons.size());
+
+        JsonObject replayB = eventB.deepCopy();
+        replayB.addProperty("dialogToken", "rotated-token-b");
+        clockB.set(deadlineB - 20L);
+        envB.respondHandler = current -> {
+            if (envB.responses.size() == 1) {
+                clockB.set(deadlineB + 50L);
+                envB.onActiveCheck = () -> queueB.handle(replayB.toString());
+                return ReviewQueue.ReplyResult.retryableFailure("bridge disconnected");
+            }
+            return ReviewQueue.ReplyResult.deliveredOk();
+        };
+        envB.buttons.get(0).accept(ReviewQueue.Decision.ACCEPT);
+        envB.drain();
+
+        assertEquals("Must not open a second native dialog after expiry", 1, envB.buttons.size());
+        assertTrue("Expired request must not fall back to webview", envB.fallbacks.isEmpty());
+        assertEquals(List.of(ReviewQueue.Decision.ACCEPT, ReviewQueue.Decision.DECLINE), envB.responses);
+        assertEquals("Expiry decline must use the latest rotated token",
+                List.of("first-token", "rotated-token-b"), envB.tokens);
+
+        // Queued UI dialog checks ownership before showing if request resolved while waiting for EDT.
+        FakeEnv envC = new FakeEnv(root);
+        envC.deferUi = true;
+        ReviewQueue queueC = new ReviewQueue(envC);
+        JsonObject eventC = request("queued-ui-resolved", 3L, 1);
+        assertTrue(queueC.handle(eventC.toString()));
+        envC.drain();
+        assertEquals(0, envC.buttons.size());
+
+        JsonObject resolvedC = eventC.deepCopy();
+        resolvedC.addProperty("kind", "interactionResolved");
+        assertFalse(queueC.handle(resolvedC.toString()));
+        envC.drainUi();
+        assertEquals("Queued dialog must not open after ownership is lost", 0, envC.buttons.size());
+    }
+
+    @Test
+    public void confirmedPreDispatchFailureAfterExpiryAttemptsOneDecline() {
+        // 1. Confirmed pre-dispatch failure returning 50 ms past expiry -> attempts one DECLINE.
+        AtomicLong clock1 = new AtomicLong(1_000_000L);
+        FakeEnv env1 = new FakeEnv(root);
+        ReviewQueue queue1 = new ReviewQueue(env1, clock1::get);
+        JsonObject event1 = request("expired-after-allow-fail", 1L, 1);
+        long deadline1 = clock1.get() + env1.timeoutMillis();
+
+        assertTrue(queue1.handle(event1.toString()));
+        env1.drain();
+        clock1.set(deadline1 - 50L);
+        env1.respondHandler = current -> {
+            if (env1.responses.size() == 1) {
+                clock1.set(deadline1 + 50L);
+                return ReviewQueue.ReplyResult.retryableFailure("no daemon connected");
+            }
+            return ReviewQueue.ReplyResult.deliveredOk();
+        };
+        env1.buttons.get(0).accept(ReviewQueue.Decision.ACCEPT);
+        env1.drain();
+
+        assertEquals(List.of(ReviewQueue.Decision.ACCEPT, ReviewQueue.Decision.DECLINE), env1.responses);
+        assertTrue(env1.fallbacks.isEmpty());
+        assertTrue(env1.notices.isEmpty());
+        // Later replays stay closed with no extra decline or dialog.
+        assertTrue(queue1.handle(event1.toString()));
+        env1.drain();
+        assertEquals(2, env1.responses.size());
+
+        // 2. When that expiry decline also fails, surface DECLINE_FAILED without reopening approval.
+        AtomicLong clock2 = new AtomicLong(2_000_000L);
+        FakeEnv env2 = new FakeEnv(root);
+        ReviewQueue queue2 = new ReviewQueue(env2, clock2::get);
+        JsonObject event2 = request("expired-decline-also-fails", 2L, 1);
+        long deadline2 = clock2.get() + env2.timeoutMillis();
+
+        assertTrue(queue2.handle(event2.toString()));
+        env2.drain();
+        clock2.set(deadline2 - 50L);
+        env2.respondHandler = current -> {
+            clock2.set(deadline2 + 50L);
+            return ReviewQueue.ReplyResult.retryableFailure("daemon still down");
+        };
+        env2.buttons.get(0).accept(ReviewQueue.Decision.ACCEPT);
+        env2.drain();
+
+        assertEquals(List.of(ReviewQueue.Decision.ACCEPT, ReviewQueue.Decision.DECLINE), env2.responses);
+        assertTrue(env2.fallbacks.isEmpty());
+        assertEquals(List.of(ReviewQueue.OutcomeNotice.DECLINE_FAILED), env2.notices);
+
+        // 3. Uncertain delivery returning after expiry must NOT resubmit a decline.
+        AtomicLong clock3 = new AtomicLong(3_000_000L);
+        FakeEnv env3 = new FakeEnv(root);
+        ReviewQueue queue3 = new ReviewQueue(env3, clock3::get);
+        JsonObject event3 = request("unconfirmed-after-expiry", 3L, 1);
+        long deadline3 = clock3.get() + env3.timeoutMillis();
+
+        assertTrue(queue3.handle(event3.toString()));
+        env3.drain();
+        clock3.set(deadline3 - 50L);
+        env3.respondHandler = current -> {
+            clock3.set(deadline3 + 50L);
+            return ReviewQueue.ReplyResult.fromAcknowledgement(
+                    ackError("Delivery unconfirmed", "DELIVERY_UNCONFIRMED", false, true));
+        };
+        env3.buttons.get(0).accept(ReviewQueue.Decision.ACCEPT);
+        env3.drain();
+
+        assertEquals(List.of(ReviewQueue.Decision.ACCEPT), env3.responses);
+        assertTrue(env3.fallbacks.isEmpty());
+        assertEquals(List.of(ReviewQueue.OutcomeNotice.DELIVERY_UNCONFIRMED), env3.notices);
+    }
+
+    @Test
+    public void declinesConflictingPhysicalFileAliasesAndAllowsDistinctCaseSensitiveAdditions() throws Exception {
+        // Case-insensitive volume: two additions differing only in case decline with conflict warning (no dialog, no webview).
+        FakeEnv ciEnv = new FakeEnv(root);
+        ReviewQueue ciQueue = new ReviewQueue(ciEnv, System::currentTimeMillis, () -> true);
+        JsonArray caseAdds = new JsonArray();
+        caseAdds.add(FilePreviewTest.change("note.txt", "add", "first\n"));
+        caseAdds.add(FilePreviewTest.change("NOTE.TXT", "add", "second\n"));
+        assertTrue(ciQueue.handle(request("conflict-case-add", 1L, caseAdds).toString()));
+        ciEnv.drain();
+
+        assertTrue("Conflicting batch must not open native dialog", ciEnv.buttons.isEmpty());
+        assertTrue("Conflicting batch must not fall back to webview approval", ciEnv.fallbacks.isEmpty());
+        assertEquals(List.of(ReviewQueue.Decision.DECLINE), ciEnv.responses);
+        assertEquals(List.of(ReviewQueue.OutcomeNotice.CONFLICTING_FILE_CHANGES), ciEnv.notices);
+        assertTrue(ciEnv.noticeDetails.get(0).contains("note.txt"));
+        assertTrue(ciEnv.noticeDetails.get(0).contains("NOTE.TXT"));
+
+        // Case-sensitive volume: distinct additions differing in case remain valid.
+        FakeEnv csEnv = new FakeEnv(root);
+        ReviewQueue csQueue = new ReviewQueue(csEnv, System::currentTimeMillis, () -> false);
+        assertTrue(csQueue.handle(request("valid-case-add", 2L, caseAdds).toString()));
+        csEnv.drain();
+
+        assertEquals(1, csEnv.buttons.size());
+        assertTrue(csEnv.notices.isEmpty());
+        assertTrue(csEnv.fallbacks.isEmpty());
+
+        // Symlink alias updates in the same batch decline with conflict warning when OS supports symlinks.
+        Path target = root.resolve("real.txt");
+        Files.writeString(target, "old\n");
+        Path link = root.resolve("alias.txt");
+        boolean symlinkCreated = false;
+        try {
+            Files.createSymbolicLink(link, target);
+            symlinkCreated = true;
+        } catch (UnsupportedOperationException | IOException | SecurityException ignored) {
+            // Symlink creation may require elevated privileges on Windows.
+        }
+        if (symlinkCreated) {
+            FakeEnv symEnv = new FakeEnv(root);
+            ReviewQueue symQueue = new ReviewQueue(symEnv);
+            JsonArray symUpdates = new JsonArray();
+            symUpdates.add(FilePreviewTest.change("real.txt", "update", "@@ -1 +1 @@\n-old\n+one\n"));
+            symUpdates.add(FilePreviewTest.change("alias.txt", "update", "@@ -1 +1 @@\n-old\n+two\n"));
+            assertTrue(symQueue.handle(request("conflict-symlink", 3L, symUpdates).toString()));
+            symEnv.drain();
+
+            assertTrue(symEnv.buttons.isEmpty());
+            assertTrue(symEnv.fallbacks.isEmpty());
+            assertEquals(List.of(ReviewQueue.Decision.DECLINE), symEnv.responses);
+            assertEquals(List.of(ReviewQueue.OutcomeNotice.CONFLICTING_FILE_CHANGES), symEnv.notices);
+        }
+    }
+
+    @Test
+    public void identifiesOriginatingChatAndWorkingDirectoryInDialog() {
+        FakeEnv env = new FakeEnv(root);
+        env.chatTitle = "Backend Refactor";
+        ReviewQueue queue = new ReviewQueue(env);
+        assertTrue(queue.handle(request("origin-check", 1L, 1).toString()));
+        env.drain();
+
+        assertEquals(List.of(root), env.shownRoots);
+        assertEquals(List.of("Backend Refactor"), env.shownChatTitles);
+        assertEquals("[Backend Refactor] Base Title", ReviewDialog.formatWindowTitle("Backend Refactor", "Base Title"));
+        assertTrue(ReviewDialog.formatOriginBanner("Backend Refactor", root).contains("Backend Refactor"));
+        assertTrue(ReviewDialog.formatOriginBanner("Backend Refactor", root).contains(root.toString()));
+        assertTrue(ReviewDialog.formatSessionScopeHint("Backend Refactor", root).contains("Backend Refactor"));
+        assertTrue(ReviewDialog.formatSessionScopeHint("Backend Refactor", root).contains(root.toString()));
+    }
+
+    @Test
+    public void missingRootFallbackEnforcesSessionOwnership() {
+        FakeEnv env = new FakeEnv(null);
+        env.ownsSession = false;
+        ReviewQueue queue = new ReviewQueue(env);
+        JsonObject event = request("missing-root-foreign", 1L, 1);
+
+        assertTrue(queue.handle(event.toString()));
+        env.drain();
+        assertTrue("Foreign session must not receive missing-root fallback", env.fallbacks.isEmpty());
+        assertTrue(env.responses.isEmpty());
+    }
+
+    @Test
     public void formatsCountdownRemainingTime() {
         assertEquals("5:00", ReviewDialog.formatRemaining(300_000L));
         assertEquals("1:02", ReviewDialog.formatRemaining(61_001L));
@@ -1013,7 +1278,10 @@ public class ReviewQueueTest {
                 "codex.nativeDiff.afterDeleted",
                 "codex.nativeDiff.remainingTime",
                 "codex.nativeDiff.unconfirmed",
-                "codex.nativeDiff.declineFailed"
+                "codex.nativeDiff.declineFailed",
+                "codex.nativeDiff.conflictDetected",
+                "codex.nativeDiff.originBanner",
+                "codex.nativeDiff.sessionScopeHint"
         );
         for (String resource : bundles) {
             Properties props = new Properties();

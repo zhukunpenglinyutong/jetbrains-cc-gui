@@ -6,11 +6,13 @@ import com.google.gson.JsonObject;
 
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.InvalidPathException;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import java.util.function.BooleanSupplier;
 import java.util.function.UnaryOperator;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -51,12 +53,66 @@ public record FilePreview(
         }
     }
 
+    static final long MAX_PREVIEW_BYTES = 1024L * 1024L;
+    static final int MAX_PREVIEW_LINES = 25_000;
+
     private static final Pattern HUNK = Pattern.compile(
             "^@@ -(\\d+)(?:,(\\d+))? \\+(\\d+)(?:,(\\d+))? @@.*$");
     private static final Pattern WSL_MNT_PATH = Pattern.compile("^/mnt/([a-zA-Z])(?:/(.*))?$");
 
     public static FilePreview read(Path root, JsonObject change) throws Exception {
         return read(root, change, PlatformUtils.isWindows(), WslPathUtil::convertWslPathToWindowsUnc);
+    }
+
+    static Path normalizeRootPath(String sessionCwd, String projectBasePath) {
+        return normalizeRootPath(
+                sessionCwd,
+                projectBasePath,
+                PlatformUtils.isWindows(),
+                WslPathUtil::convertWslPathToWindowsUnc);
+    }
+
+    /**
+     * Resolves the effective working directory consistently with {@link #translateWslPath}
+     * so a WSL Linux cwd reported by {@code thread/settings/updated} (such as {@code /mnt/c/proj}
+     * or {@code /home/user/proj}) maps to the same Windows path form as proposed file paths.
+     */
+    static Path normalizeRootPath(
+            String sessionCwd,
+            String projectBasePath,
+            boolean isWindows,
+            UnaryOperator<String> wslToUnc
+    ) {
+        String rawCwd = sessionCwd != null && !sessionCwd.isBlank() ? sessionCwd : projectBasePath;
+        if (rawCwd == null || rawCwd.isBlank()) {
+            return null;
+        }
+        String translated = rawCwd;
+        if (isWindows && rawCwd.charAt(0) == '/') {
+            Matcher mnt = WSL_MNT_PATH.matcher(rawCwd);
+            if (mnt.matches()) {
+                String drive = mnt.group(1).toUpperCase(Locale.ROOT);
+                String rest = mnt.group(2);
+                translated = rest == null || rest.isEmpty()
+                        ? drive + ":\\"
+                        : drive + ":\\" + rest.replace('/', '\\');
+            } else {
+                String uncPrefix = extractWslUncPrefix(projectBasePath);
+                if (uncPrefix != null) {
+                    translated = joinWslUnc(uncPrefix, rawCwd);
+                } else {
+                    String unc = wslToUnc == null ? null : wslToUnc.apply(rawCwd);
+                    if (unc != null && !unc.isEmpty()) {
+                        translated = unc;
+                    }
+                }
+            }
+        }
+        try {
+            return Path.of(translated);
+        } catch (InvalidPathException ignored) {
+            return null;
+        }
     }
 
     static FilePreview read(
@@ -84,19 +140,27 @@ public record FilePreview(
         boolean exists = Files.exists(path);
         require(!exists || Files.isRegularFile(path), "Target is not a regular file");
         require((kind == Kind.ADD) != exists, "File existence does not match patch kind");
+        if (exists) {
+            require(Files.size(path) <= MAX_PREVIEW_BYTES, "Target file exceeds native preview size limit");
+        }
         String before = exists ? Files.readString(path, StandardCharsets.UTF_8) : "";
+        require(before.length() <= MAX_PREVIEW_BYTES, "Target file exceeds native preview size limit");
         String after;
         if (kind != Kind.UPDATE && (hasText(change, "content") || hasText(change, "diff"))) {
             // Native add/delete carries literal whole-file content in diff (which may be empty).
             String content = hasText(change, "content") ? text(change, "content") : text(change, "diff");
+            require(content.length() <= MAX_PREVIEW_BYTES, "Patch payload exceeds native preview size limit");
             require(kind != Kind.DELETE || before.equals(content),
                     "Target file content does not match delete preview");
             after = kind == Kind.ADD ? content : "";
         } else {
-            after = apply(before, required(change, hasText(change, "diff") ? "diff" : "unified_diff"));
+            String patchText = required(change, hasText(change, "diff") ? "diff" : "unified_diff");
+            require(patchText.length() <= MAX_PREVIEW_BYTES, "Patch payload exceeds native preview size limit");
+            after = apply(before, patchText);
             require(kind != Kind.DELETE || after.isEmpty(),
                     "Delete patch does not remove the entire file");
         }
+        require(after.length() <= MAX_PREVIEW_BYTES, "Resulting preview exceeds native preview size limit");
         String relativePath = formatRelativePath(normalizedRoot.relativize(path));
         return new FilePreview(
                 path,
@@ -170,11 +234,189 @@ public record FilePreview(
         return tail.isEmpty() ? uncPrefix + "\\" : uncPrefix + "\\" + tail;
     }
 
+    /**
+     * Returns true when two previews in the same batch target the same physical file,
+     * including symlink aliases and case-insensitive volume aliases (both updates and additions).
+     */
+    static boolean samePhysicalTarget(FilePreview a, FilePreview b) {
+        return samePhysicalTarget(a, b, null);
+    }
+
+    static boolean samePhysicalTarget(FilePreview a, FilePreview b, BooleanSupplier caseInsensitiveOverride) {
+        if (a == null || b == null) {
+            return false;
+        }
+        if (a.path().toString().equals(b.path().toString())) {
+            return true;
+        }
+        if (a.realPath() != null && b.realPath() != null && a.realPath().equals(b.realPath())) {
+            return true;
+        }
+        return samePhysicalPath(a.path(), b.path(), a.realRoot(), caseInsensitiveOverride);
+    }
+
+    /**
+     * Compares two local paths by physical file identity: uses {@link Files#isSameFile}
+     * when both exist, and falls back to real existing ancestor + case-sensitivity rules
+     * when one or both paths do not exist yet (e.g. additions or unsaved buffers).
+     */
+    static boolean samePhysicalPath(Path a, Path b, Path realRoot) {
+        return samePhysicalPath(a, b, realRoot, null);
+    }
+
+    static boolean samePhysicalPath(Path a, Path b, Path realRoot, BooleanSupplier caseInsensitiveOverride) {
+        if (a == null || b == null) {
+            return false;
+        }
+        Path normA = a.toAbsolutePath().normalize();
+        Path normB = b.toAbsolutePath().normalize();
+        // Use literal string equality here because WindowsPath.equals ignores case even on
+        // case-sensitive NTFS directories or when testing explicit case-sensitivity policies.
+        if (normA.toString().equals(normB.toString())) {
+            return true;
+        }
+        try {
+            if (Files.exists(normA) && Files.exists(normB)) {
+                return Files.isSameFile(normA, normB);
+            }
+            Path canonicalA = resolveCanonicalTarget(normA);
+            Path canonicalB = resolveCanonicalTarget(normB);
+            if (canonicalA == null || canonicalB == null) {
+                return false;
+            }
+            if (canonicalA.toString().equals(canonicalB.toString())) {
+                return true;
+            }
+            if (canonicalA.getNameCount() != canonicalB.getNameCount()) {
+                return false;
+            }
+            Path existingAncestorA = deepestExistingRealAncestor(normA);
+            Path existingAncestorB = deepestExistingRealAncestor(normB);
+            if (existingAncestorA == null || !existingAncestorA.equals(existingAncestorB)) {
+                return false;
+            }
+            Path relA = existingAncestorA.relativize(canonicalA);
+            Path relB = existingAncestorB.relativize(canonicalB);
+            if (relA.getNameCount() != relB.getNameCount()) {
+                return false;
+            }
+            boolean exactMatch = true;
+            for (int i = 0; i < relA.getNameCount(); i++) {
+                String segA = relA.getName(i).toString();
+                String segB = relB.getName(i).toString();
+                if (!segA.equals(segB)) {
+                    exactMatch = false;
+                }
+                if (!segA.equalsIgnoreCase(segB)) {
+                    return false;
+                }
+            }
+            if (exactMatch) {
+                return true;
+            }
+            return caseInsensitiveOverride != null
+                    ? caseInsensitiveOverride.getAsBoolean()
+                    : isCaseInsensitiveDirectory(existingAncestorA, realRoot);
+        } catch (Exception ignored) {
+            return false;
+        }
+    }
+
+    private static Path resolveCanonicalTarget(Path path) throws Exception {
+        Path ancestor = path;
+        List<Path> suffix = new ArrayList<>();
+        while (ancestor != null && !Files.exists(ancestor)) {
+            Path fileName = ancestor.getFileName();
+            if (fileName == null) {
+                return null;
+            }
+            suffix.add(fileName);
+            ancestor = ancestor.getParent();
+        }
+        if (ancestor == null) {
+            return null;
+        }
+        Path resolved = ancestor.toRealPath();
+        for (int i = suffix.size() - 1; i >= 0; i--) {
+            resolved = resolved.resolve(suffix.get(i));
+        }
+        return resolved.normalize();
+    }
+
+    private static Path deepestExistingRealAncestor(Path path) throws Exception {
+        Path ancestor = path;
+        while (ancestor != null && !Files.exists(ancestor)) {
+            ancestor = ancestor.getParent();
+        }
+        return ancestor == null ? null : ancestor.toRealPath();
+    }
+
+    /**
+     * Read-only probe to determine whether the volume backing {@code dir} treats filenames
+     * case-insensitively without writing anything to disk.
+     */
+    static boolean isCaseInsensitiveDirectory(Path dir, Path realRoot) {
+        for (Path candidate = dir; candidate != null; candidate = candidate.getParent()) {
+            Boolean detected = probePathCaseInsensitivity(candidate);
+            if (detected != null) {
+                return detected;
+            }
+            if (realRoot != null && candidate.equals(realRoot)) {
+                break;
+            }
+        }
+        if (realRoot != null) {
+            Boolean detected = probePathCaseInsensitivity(realRoot);
+            if (detected != null) {
+                return detected;
+            }
+        }
+        return PlatformUtils.isWindows() || PlatformUtils.isMac();
+    }
+
+    private static Boolean probePathCaseInsensitivity(Path existingPath) {
+        Path fileName = existingPath.getFileName();
+        Path parent = existingPath.getParent();
+        if (fileName == null || parent == null) {
+            return null;
+        }
+        String name = fileName.toString();
+        String flipped = flipAsciiCase(name);
+        if (flipped.equals(name)) {
+            return null;
+        }
+        Path alternate = parent.resolve(flipped);
+        try {
+            if (!Files.exists(alternate, LinkOption.NOFOLLOW_LINKS)) {
+                return false;
+            }
+            return Files.isSameFile(existingPath, alternate);
+        } catch (Exception ignored) {
+            return null;
+        }
+    }
+
+    private static String flipAsciiCase(String value) {
+        StringBuilder out = new StringBuilder(value.length());
+        for (int i = 0; i < value.length(); i++) {
+            char c = value.charAt(i);
+            if (c >= 'a' && c <= 'z') {
+                out.append((char) (c - 'a' + 'A'));
+            } else if (c >= 'A' && c <= 'Z') {
+                out.append((char) (c - 'A' + 'a'));
+            } else {
+                out.append(c);
+            }
+        }
+        return out.toString();
+    }
+
     public boolean unchanged() {
         try {
             return inside(path, realRoot)
                     && existed == Files.exists(path)
                     && (!existed || (Files.isRegularFile(path)
+                    && Files.size(path) <= MAX_PREVIEW_BYTES
                     && path.toRealPath().equals(realPath)
                     && before.equals(Files.readString(path, StandardCharsets.UTF_8))));
         } catch (Exception ignored) {
@@ -333,6 +575,7 @@ public record FilePreview(
         for (int i = 0; i < len; i++) {
             char c = text.charAt(i);
             if (c == '\n') {
+                require(lines.size() < MAX_PREVIEW_LINES, "File exceeds native preview line limit");
                 if (i > start && text.charAt(i - 1) == '\r') {
                     lines.add(text.substring(start, i - 1));
                     endings.add("\r\n");
@@ -344,6 +587,7 @@ public record FilePreview(
             }
         }
         if (start < len) {
+            require(lines.size() < MAX_PREVIEW_LINES, "File exceeds native preview line limit");
             lines.add(text.substring(start));
             endings.add("");
         }

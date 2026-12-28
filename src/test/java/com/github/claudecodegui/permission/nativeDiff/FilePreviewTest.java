@@ -262,6 +262,99 @@ public class FilePreviewTest {
         assertThrowsIllegalArgument(() -> FilePreview.read(root, outside, true, p -> null));
     }
 
+    @Test
+    public void normalizesWslWorkingDirectoryConsistentlyForDriveMountsAndDistroRoots() throws Exception {
+        // Drive mount after thread/settings/updated sets session cwd to /mnt/c/proj.
+        Path driveRoot = FilePreview.normalizeRootPath("/mnt/c/proj", "C:\\proj", true, p -> null);
+        assertEquals(Path.of("C:\\proj"), driveRoot);
+
+        // Distro-local root preserves the open project's WSL distro UNC prefix.
+        Path distroRoot = FilePreview.normalizeRootPath(
+                "/home/alice/proj",
+                "//wsl.localhost/Ubuntu-22.04/home/alice/proj",
+                true,
+                p -> null);
+        assertEquals(Path.of("\\\\wsl.localhost\\Ubuntu-22.04\\home\\alice\\proj"), distroRoot);
+
+        // Distro-local root falls back to wslToUnc when projectBasePath is not a WSL UNC path.
+        Path fallbackDistroRoot = FilePreview.normalizeRootPath(
+                "/home/bob/proj",
+                null,
+                true,
+                p -> "\\\\wsl.localhost\\Debian" + p.replace('/', '\\'));
+        assertEquals(Path.of("\\\\wsl.localhost\\Debian\\home\\bob\\proj"), fallbackDistroRoot);
+
+        // End-to-end on Windows drive root: normalized /mnt/<drive> root matches /mnt/<drive> proposed file.
+        String rootStr = root.toAbsolutePath().normalize().toString();
+        if (rootStr.length() >= 3 && rootStr.charAt(1) == ':') {
+            Files.writeString(root.resolve("synced.txt"), "before\n");
+            char drive = Character.toLowerCase(rootStr.charAt(0));
+            String wslRootStr = "/mnt/" + drive + rootStr.substring(2).replace('\\', '/');
+            Path normalizedWslRoot = FilePreview.normalizeRootPath(wslRootStr, null, true, p -> null);
+            FilePreview preview = FilePreview.read(
+                    normalizedWslRoot,
+                    change(wslRootStr + "/synced.txt", "update", "@@ -1 +1 @@\n-before\n+after\n"),
+                    true,
+                    p -> null);
+            assertEquals("synced.txt", preview.relativePath());
+            assertEquals("after\n", preview.after());
+        }
+    }
+
+    @Test
+    public void detectsPhysicalTargetAliasesAcrossSymlinksAndCaseRules() throws Exception {
+        Path original = root.resolve("a.txt");
+        Files.writeString(original, "old\n");
+        FilePreview originalPreview = FilePreview.read(
+                root, change("a.txt", "update", "@@ -1 +1 @@\n-old\n+new\n"));
+
+        // Additions differing only in case conflict on case-insensitive volumes, but stay distinct on case-sensitive ones.
+        FilePreview addLower = FilePreview.read(root, change("fresh.txt", "add", "one\n"));
+        FilePreview addUpper = FilePreview.read(root, change("FRESH.TXT", "add", "two\n"));
+        assertTrue(FilePreview.samePhysicalTarget(addLower, addUpper, () -> true));
+        assertFalse(FilePreview.samePhysicalTarget(addLower, addUpper, () -> false));
+
+        // Same-identity check for unsaved documents works on symlink aliases when supported by the OS.
+        Path symlink = root.resolve("link.txt");
+        boolean symlinkCreated = false;
+        try {
+            Files.createSymbolicLink(symlink, original);
+            symlinkCreated = true;
+        } catch (UnsupportedOperationException | IOException | SecurityException ignored) {
+            // Symlink creation may require elevated privileges on Windows.
+        }
+        if (symlinkCreated) {
+            FilePreview symlinkPreview = FilePreview.read(
+                    root, change("link.txt", "update", "@@ -1 +1 @@\n-old\n+other\n"));
+            assertTrue(FilePreview.samePhysicalTarget(originalPreview, symlinkPreview));
+            assertTrue(NativeFileReview.sameLocalFile(original.toString(), symlinkPreview, null));
+            assertTrue(NativeFileReview.sameLocalFile(symlink.toString(), originalPreview, null));
+        }
+
+        // Case-only alias matches on case-insensitive filesystems (Windows/macOS default).
+        Path upperAlias = root.resolve("A.TXT");
+        if (Files.exists(upperAlias) && Files.isSameFile(original, upperAlias)) {
+            assertTrue(NativeFileReview.sameLocalFile(upperAlias.toString(), originalPreview, null));
+        }
+    }
+
+    @Test
+    public void rejectsExcessiveLineCountAndOversizedPreviews() throws Exception {
+        StringBuilder manyLines = new StringBuilder();
+        for (int i = 0; i < FilePreview.MAX_PREVIEW_LINES + 5; i++) {
+            manyLines.append("x\n");
+        }
+        Path tallFile = root.resolve("tall.txt");
+        Files.writeString(tallFile, manyLines.toString());
+        JsonObject tallUpdate = change("tall.txt", "update", "@@ -1 +1 @@\n-x\n+y\n");
+        assertThrowsIllegalArgument(() -> FilePreview.read(root, tallUpdate));
+
+        Path hugeFile = root.resolve("huge.txt");
+        Files.write(hugeFile, new byte[(int) FilePreview.MAX_PREVIEW_BYTES + 16]);
+        JsonObject hugeUpdate = change("huge.txt", "update", "@@ -1 +1 @@\n-a\n+b\n");
+        assertThrowsIllegalArgument(() -> FilePreview.read(root, hugeUpdate));
+    }
+
     @FunctionalInterface
     private interface ThrowingRunnable {
         void run() throws Exception;
