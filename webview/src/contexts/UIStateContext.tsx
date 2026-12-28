@@ -1,6 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import ChangelogDialog from '../components/ChangelogDialog';
-import type { ToastAction, ToastMessage } from '../components/Toast';
+import type { AddToast, ToastMessage } from '../components/Toast';
 import type { SettingsTab } from '../components/settings/SettingsSidebar';
 import type { ProviderManageTab } from '../components/settings/ProviderTabSection';
 import type { ContextInfo, ViewMode } from '../hooks';
@@ -39,7 +39,7 @@ export interface UIStateContextValue {
 
   // Toasts
   toasts: ToastMessage[];
-  addToast: (message: string, type?: ToastMessage['type'], action?: ToastAction) => void;
+  addToast: AddToast;
   dismissToast: (id: string) => void;
   clearToasts: () => void;
 
@@ -216,10 +216,10 @@ export function UIStateProvider({ children }: { children: ReactNode }) {
     };
   }, [draftReady]);
 
-  const addToast = useCallback((message: string, type: ToastMessage['type'] = 'info', action?: ToastAction) => {
+  const addToast = useCallback<AddToast>((message, type = 'info', action, gate) => {
     if (message === DEFAULT_STATUS || !message) return;
     const id = `toast-${Date.now()}-${Math.random()}`;
-    setToasts((prev) => [...prev, { id, message, type, action }]);
+    setToasts((prev) => [...prev, { id, message, type, action, gate }]);
   }, []);
 
   const dismissToast = useCallback((id: string) => {

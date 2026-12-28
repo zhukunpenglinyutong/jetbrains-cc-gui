@@ -1,6 +1,6 @@
 import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from 'react';
 import type { TFunction } from 'i18next';
-import type { ToastAction } from '../components/Toast';
+import type { AddToast } from '../components/Toast';
 import type { MutableRefObject, RefObject } from 'react';
 import type { ReplaySnapshotState } from './useStreamingMessages';
 import type { CodexCollaborationMode } from './modelProviderStateHelpers';
@@ -44,7 +44,7 @@ export interface ContextInfo {
 
 export interface UseWindowCallbacksOptions {
   t: TFunction;
-  addToast: (message: string, type?: 'info' | 'success' | 'warning' | 'error', action?: ToastAction) => void;
+  addToast: AddToast;
   clearToasts: () => void;
 
   /** Schedule history cleanup after the provider commits its queued messages. */
