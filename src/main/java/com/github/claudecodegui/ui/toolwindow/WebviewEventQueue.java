@@ -473,6 +473,7 @@ final class WebviewEventQueue<T> {
         classes.put("onContentDelta", EnumSet.of(EventClass.DELTA));
         classes.put("onThinkingDelta", EnumSet.of(EventClass.DELTA));
         classes.put("updateStatus", EnumSet.of(EventClass.LATEST_ONLY, EventClass.DISPOSABLE));
+        classes.put("onSendPreflightResult", EnumSet.of(EventClass.LIFECYCLE, EventClass.CRITICAL, EventClass.UNLOSSABLE));
         classes.put("showLoading", EnumSet.of(EventClass.LATEST_ONLY));
         classes.put("showThinkingStatus", EnumSet.of(EventClass.LATEST_ONLY));
         classes.put("setSessionId", EnumSet.of(EventClass.LATEST_ONLY));

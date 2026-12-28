@@ -1,5 +1,6 @@
 import { act } from '@testing-library/react';
 import { expect, it, vi } from 'vitest';
+import { captureRecoveryAttachments } from './components/ChatInputBox/hooks/useAttachmentPersistence';
 import { lastRequest, renderSessionController, sentTurns } from './useAppChatController.fixture';
 
 const image = { id: 'one', fileName: 'first.png', mediaType: 'image/png', data: 'aGk=' };
@@ -160,4 +161,63 @@ it.each(['claude', 'codex'] as const)('drains same-batch %s input once the first
   expect(lastRequest('send_message').text).toBe('two');
   expect(result.current.controller.messageQueue).toEqual([]);
   expect(result.current.controller.queueRecovery.paused).toBe(false);
+});
+
+it.each(['loading', 'end'])('keeps a failed send across a refused swap and late unnumbered %s', signal => {
+  const { result } = renderSessionController('codex');
+  act(() => result.current.controller.handleSubmit('first'));
+  const id = lastRequest('send_message').clientMessageId;
+  act(() => result.current.controller.handleSubmit('second'));
+  act(() => result.current.controller.loadHistorySession('next', 'codex'));
+  const token = lastRequest('load_session').transitionToken;
+  act(() => {
+    if (signal === 'loading') window.showLoading!(false);
+    else window.onStreamEnd!();
+  });
+  act(() => window.sessionTransitionFailed!('refused', token));
+  act(() => window.addErrorMessage!('Node unavailable', id));
+  expect(sentTurns()).toHaveLength(1);
+  expect(result.current.controller.messageQueue.map(item => item.content)).toEqual(['first', 'second']);
+});
+
+it('prevents replacing a page that owns a preflight submission', () => {
+  const { result } = renderSessionController('claude');
+  act(() => result.current.controller.handleSubmit('pending', [image]));
+  expect(result.current.messages.loading).toBe(true);
+  const id = lastRequest('send_message_with_attachments').clientMessageId;
+  act(() => window.onSendPreflightResult!('old-id', 'accepted'));
+  expect(captureRecoveryAttachments()).toBeNull();
+  act(() => window.onSendPreflightResult!(id, 'accepted'));
+  expect(captureRecoveryAttachments()).toEqual([]);
+});
+
+it.each(['grok', 'omp', 'gemini', 'claude', 'codex'])('keeps %s preflight through an old error snapshot', provider => {
+  const { result } = renderSessionController(provider);
+  act(() => result.current.controller.handleSubmit('current', [image]));
+  const id = lastRequest('send_message_with_attachments').clientMessageId;
+  act(() => window.updateMessages!(JSON.stringify([
+    { type: 'user', content: 'old conversation' },
+    { type: 'error', content: 'old error', clientMessageId: 'old-id' },
+  ]), 10));
+  act(() => window.addErrorMessage!('Node unavailable', id));
+  expect(result.current.controller.messageQueue).toMatchObject([{ content: 'current', attachments: [image] }]);
+});
+
+it('keeps a stopped submission paused and ignores late acknowledgements', () => {
+  const { result } = renderSessionController('codex');
+  act(() => result.current.controller.handleSubmit('cancelled', [image]));
+  const id = lastRequest('send_message_with_attachments').clientMessageId;
+  act(() => result.current.controller.handleSubmit('next'));
+  act(() => {
+    vi.advanceTimersByTime(9000);
+    window.showLoading!(false);
+    window.onSendPreflightResult!(id, 'cancelled');
+    window.onSendPreflightResult!(id, 'accepted');
+  });
+  expect(result.current.messages.loading).toBe(false);
+  expect(sentTurns()).toHaveLength(1);
+  expect(result.current.controller.queueRecovery.paused).toBe(true);
+  expect(result.current.controller.messageQueue).toMatchObject([
+    { content: 'cancelled', attachments: [image] }, { content: 'next' },
+  ]);
 });

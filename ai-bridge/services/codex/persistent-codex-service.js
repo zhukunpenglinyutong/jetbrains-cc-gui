@@ -1,4 +1,5 @@
 import favoritesService from '../favorites-service.cjs';
+import { AsyncResource } from 'node:async_hooks';
 import { applyCodexFavorites, readFavoriteCodexThreads } from './codex-history-metadata.js';
 import { filterAvailableCodexThreads } from './codex-history-availability.js';
 import { buildSessionCodexConfig, resolveSessionCodexModel } from '../../config/session-supplier.js';
@@ -106,12 +107,13 @@ function markerLine(text) {
 }
 
 function captureOperationMarkers(operation) {
-  operation.emitter = (event) => {
+  // The app-server reader is shared, but these markers belong to this operation.
+  operation.emitter = AsyncResource.bind((event) => {
     if (typeof event === 'string') markerLine(event);
     else if (event?.marker === 'OPERATION_DONE') {
       markerLine(`[MESSAGE_END] ${JSON.stringify({ clientOperationId: event.clientOperationId })}`);
     }
-  };
+  });
 }
 
 // =============================================================================

@@ -40,7 +40,7 @@ export function Providers({ children }: { children: ReactNode }) {
   </DialogProvider></TaskEventProvider></MessagesProvider></SessionProvider></UIStateProvider>;
 }
 
-export function useController(provider: 'claude' | 'codex' = 'codex') {
+export function useController(provider: string = 'codex') {
   const model = useModelProviderState({ addToast: vi.fn(), t });
   // The registered window callbacks read the live provider through this ref.
   // Align it with the provider this harness simulates: the hook's own ref
@@ -82,7 +82,7 @@ export function sentTurns(): string[] {
   return vi.mocked(window.sendToJava!).mock.calls.map(([line]) => line).filter(line => line.startsWith('send_message'));
 }
 
-export function renderSessionController(provider: 'claude' | 'codex' = 'claude') {
+export function renderSessionController(provider: string = 'claude') {
   const hook = renderHook(() => ({
     controller: useController(provider),
     session: useSession(),

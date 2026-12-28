@@ -1,7 +1,7 @@
 import type { UseWindowCallbacksOptions } from '../../useWindowCallbacks';
 import type { ClaudeMessage } from '../../../types';
 import { assistantRaw } from '../../../utils/rawMessage';
-import { clearPendingStreamStart } from '../../../utils/streamLifecycle';
+import { clearPendingStreamStart, pendingSendPreflightId } from '../../../utils/streamLifecycle';
 import { findStreamingAssistantIndex } from '../../../utils/turnScope';
 import { ensureStreamingAssistantInList, stripDuplicateTrailingToolMessages } from '../messageSync';
 
@@ -56,7 +56,7 @@ const releaseFailedStreamStart = (backendMessages: ClaudeMessage[]) => {
   const lastMessage = backendMessages.at(-1);
   if (window.__pendingStreamStartAt == null
       || (lastMessage?.type !== 'ERROR' && lastMessage?.type !== 'error')) return;
-  const pendingId = window.__pendingStreamClientMessageId;
+  const pendingId = pendingSendPreflightId() ?? window.__pendingStreamClientMessageId;
   const errorId = lastMessage.clientMessageId
     ?? (typeof lastMessage.raw === 'object' ? lastMessage.raw?.clientMessageId : undefined);
   // The producer tags terminal errors, so tails do not need a copied user prefix.

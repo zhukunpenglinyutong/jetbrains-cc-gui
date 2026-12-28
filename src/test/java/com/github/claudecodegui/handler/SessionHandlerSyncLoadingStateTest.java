@@ -69,7 +69,7 @@ public class SessionHandlerSyncLoadingStateTest {
             }
         };
         context.setSession(session);
-        worker.set(preflight.run("handoff", () -> {
+        worker.set(preflight.run(preflight.capture(), "handoff", () -> "/project", cwd -> {
             release.join();
             session.getState().beginTurn();
         }));
@@ -85,7 +85,7 @@ public class SessionHandlerSyncLoadingStateTest {
         assertTrue(handler.handle("sync_loading_state", ""));
         session.getState().setLoading(false);
         assertTrue(handler.handle("sync_loading_state", ""));
-        assertEquals(List.of("showLoading:true", "showLoading:true", "showLoading:false"), js.calls);
+        assertEquals(List.of("showLoading:true", "onSendPreflightResult:handoff,accepted", "showLoading:true", "showLoading:false"), js.calls);
     }
 
     /** Without a session there is no state to report. */

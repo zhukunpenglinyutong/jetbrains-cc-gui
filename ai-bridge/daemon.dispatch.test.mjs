@@ -186,10 +186,24 @@ function installControlledQuery(home) {
       query.waitForInput().then(input => {
         const finish = () => query.channel.enqueue({ type: 'result', is_error: false });
         const text = input.message.content[0].text;
+        if (text === 'first input') {
+          query.waitForInput().then(next => {
+            query.channel.enqueue({
+              type: 'assistant',
+              message: { role: 'assistant', content: [{ type: 'text', text: next.message.content[0].text }] },
+            });
+            finish();
+          });
+          finish();
+          return;
+        }
         if (text === 'schedule exit') {
           // The continuation belongs to this query even when another turn
           // triggers it after this runtime has been retired.
           new Promise(resolve => process.once('message', resolve)).then(() => {
+            console.log('[CONTENT_DELTA] retired-content');
+            console.error('retired-stderr');
+            process.stdout.write(Buffer.from('retired-output'), () => process.send('flushed'));
             try { process.exit(8); } catch { process.send('observed'); }
           });
           finish();
@@ -251,7 +265,7 @@ for (const fault of ['unhandledRejection', 'uncaughtException', 'exit']) {
   });
 }
 
-test('a late exit from a retired query cannot finish another turn reusing its request ID', async t => {
+test('retired output and exit cannot affect a new turn reusing its request ID', async t => {
   const d = await startDaemon(t, '', installControlledQuery);
   const send = message => ({ id: 'same', method: 'claude.send', params: { cwd: d.home, message } });
   d.write(send('schedule exit'), { id: 'reset', method: 'claude.resetRuntime' });
@@ -260,7 +274,7 @@ test('a late exit from a retired query cannot finish another turn reusing its re
   await d.readUntil(m => m.line === 'provider waiting');
   const observed = once(d.child, 'message');
   d.child.send('trigger old exit');
-  assert.equal((await Promise.race([observed, d.closed]))[0], 'observed');
+  assert.equal((await Promise.race([observed, d.closed]))[0], 'flushed');
   d.child.send('resume');
   d.write({ id: 'exit', method: 'shutdown' });
   await d.readUntil(m => m.id === 'exit' && m.done);
@@ -268,6 +282,21 @@ test('a late exit from a retired query cannot finish another turn reusing its re
   assert.deepEqual(d.messages.filter(m => m.done).map(m => [m.id, m.success]), [
     ['same', true], ['reset', true], ['same', true], ['exit', true],
   ]);
+  assert.ok(d.samples.includes('observed'));
+  assert.ok(d.messages.some(m => m.id === 'same' && m.line === 'provider resumed'));
+  assert.deepEqual(d.messages.filter(m => /retired-/.test(m.line || m.stderr || '')), []);
+});
+
+test('a reused Claude reader still delivers second-turn messages to the new command', async t => {
+  const d = await startDaemon(t, '', installControlledQuery);
+  const send = (id, message) => ({
+    id, method: 'claude.send', params: { cwd: d.home, sessionId: 'shared', message },
+  });
+  d.write(send('a', 'first input'), send('b', 'second input'));
+  await d.readUntil(m => m.id === 'b' && m.done);
+  assert.ok(d.messages.some(m => m.id === 'b' && m.line?.includes('reuseRuntime')));
+  const reply = d.messages.filter(m => m.line?.startsWith('[MESSAGE]') && m.line.includes('second input'));
+  assert.deepEqual(reply.map(m => m.id), ['b']);
 });
 
 test('a provider that catches process.exit cannot send a second terminal', async t => {

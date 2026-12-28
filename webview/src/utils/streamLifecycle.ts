@@ -36,6 +36,14 @@ export function trackSendPreflight(id: string, rollback: () => void): void {
   if (window.__pendingStreamStartAt != null) pendingPreflight = { id, rollback };
 }
 
+export function acceptSendPreflight(id: string): void {
+  if (pendingPreflight?.id === id) pendingPreflight = undefined;
+}
+
+export function pendingSendPreflightId(): string | undefined {
+  return pendingPreflight?.id;
+}
+
 export function hasPendingSendPreflight(): boolean {
   return pendingPreflight !== undefined;
 }
@@ -96,6 +104,9 @@ export function isPendingStreamStartActive(): boolean {
 
 /** Suppress a reset when it could release a newer pending submission. */
 export function shouldSuppressLoadingReset(streamId?: string): boolean {
+  // Until the host confirms this exact submission, even an unnumbered
+  // reset during session preparation can belong to the preceding turn.
+  if (hasPendingSendPreflight()) return true;
   // An older stream cannot release a pending request until the host
   // accepts the swap, even if startup has already outlasted the timer.
   if (streamId && streamId !== '0') return window.__pendingStreamStartAt != null;

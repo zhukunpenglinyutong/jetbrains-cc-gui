@@ -210,3 +210,68 @@ describe('Codex elicitation', () => {
     }));
   });
 });
+
+describe('dialog ownership', () => {
+  it('ignores old answers across all queues when the host reuses an ID', () => {
+    const { result } = renderHook(() => useDialogManagement({ t }));
+    const first = { ...request('first'), codexInteractionKey: 'A', plan: 'first' };
+    const second = { ...request('second'), codexInteractionKey: 'B', plan: 'second' };
+    act(() => {
+      result.current.openPermissionDialog(first);
+      result.current.openAskUserQuestionDialog(first);
+      result.current.openPlanApprovalDialog(first);
+    });
+    const old = result.current;
+    act(() => {
+      old.openPermissionDialog(second);
+      old.openAskUserQuestionDialog(second);
+      old.openPlanApprovalDialog(second);
+      old.forceClosePermissionDialog('shared', 'first');
+      old.forceCloseAskUserQuestionDialog('shared', 'first');
+      old.forceClosePlanApprovalDialog('shared', 'first');
+    });
+    act(() => {
+      old.handlePermissionApproveAlways('shared');
+      old.handlePermissionDecision('shared', { decision: 'accept' });
+      old.handlePermissionCancel('shared');
+      old.handleAskUserQuestionSubmit('shared', {});
+      old.handleAskUserQuestionCancel('shared');
+      old.handlePlanApprovalApprove('shared', 'default');
+      old.handlePlanApprovalReject('shared');
+    });
+    expect(sendBridgeEvent).not.toHaveBeenCalled();
+    expect(result.current.currentPermissionRequest).toBe(second);
+    expect(result.current.currentAskUserQuestionRequest).toBe(second);
+    expect(result.current.currentPlanApprovalRequest).toBe(second);
+  });
+
+  it('does not close a replacement opened during bridge delivery', () => {
+    const { result } = renderHook(() => useDialogManagement({ t }));
+    const second = request('second');
+    act(() => { result.current.openPermissionDialog(request('first')); });
+    vi.mocked(sendBridgeEvent).mockImplementationOnce(() => {
+      result.current.forceClosePermissionDialog('shared', 'first');
+      result.current.openPermissionDialog(second);
+      return true;
+    });
+    act(() => { result.current.handlePermissionApprove('shared'); });
+    expect(result.current.currentPermissionRequest).toBe(second);
+    expect(sendBridgeEvent).toHaveBeenCalledTimes(1);
+  });
+
+  it('promotes queued questions and plans after a same-batch close', () => {
+    const { result } = renderHook(() => useDialogManagement({ t }));
+    const first = { ...request('first'), plan: 'first' };
+    const second = { ...request('second'), plan: 'second' };
+    act(() => {
+      result.current.openAskUserQuestionDialog(first);
+      result.current.openAskUserQuestionDialog(second);
+      result.current.forceCloseAskUserQuestionDialog('shared', 'first');
+      result.current.openPlanApprovalDialog(first);
+      result.current.openPlanApprovalDialog(second);
+      result.current.forceClosePlanApprovalDialog('shared', 'first');
+    });
+    expect(result.current.currentAskUserQuestionRequest).toBe(second);
+    expect(result.current.currentPlanApprovalRequest).toBe(second);
+  });
+});

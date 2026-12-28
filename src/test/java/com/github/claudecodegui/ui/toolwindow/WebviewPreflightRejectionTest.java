@@ -40,6 +40,17 @@ public class WebviewPreflightRejectionTest {
     }
 
     @Test
+    public void preservesBothHandoffResultsAtTheRecoveryCeiling() {
+        for (int i = 0; i < 512; i++) assertTrue(queue.enqueue("onStreamEnd"));
+        assertTrue(queue.enqueue("onSendPreflightResult", "send-1", "cancelled"));
+        assertTrue(queue.enqueue("onSendPreflightResult", "send-2", "accepted"));
+        while (!scheduled.isEmpty()) scheduled.remove().run();
+        String all = String.join("", scripts);
+        assertTrue(all.contains("window.onSendPreflightResult('send-1', 'cancelled')"));
+        assertTrue(all.contains("window.onSendPreflightResult('send-2', 'accepted')"));
+    }
+
+    @Test
     public void newerLifecycleEventEvictsOnlyTheOrdinaryToast() {
         assertTrue(queue.enqueue("addErrorMessage", "Node missing", "send-1"));
         assertTrue(queue.enqueue("addErrorMessage", "ordinary toast"));

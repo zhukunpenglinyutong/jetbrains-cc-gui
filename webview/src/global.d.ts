@@ -101,6 +101,7 @@ interface Window {
   /**
    * Add error message
    */
+  onSendPreflightResult?: (clientMessageId: string, result: 'accepted' | 'cancelled') => void;
   addErrorMessage?: (message: string, rejectedClientMessageId?: string) => void;
 
   /**

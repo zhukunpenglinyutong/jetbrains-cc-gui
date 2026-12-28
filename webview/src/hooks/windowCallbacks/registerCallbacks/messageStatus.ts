@@ -5,6 +5,7 @@ import { debugError } from '../../../utils/debug';
 import { historyForProvider } from '../../../utils/historyProvider';
 import { handleSideQuestionResult } from '../../../utils/sideQuestion';
 import {
+  acceptSendPreflight,
   clearPendingStreamStart,
   shouldSuppressLoadingReset,
   rejectSendPreflight,
@@ -130,6 +131,12 @@ export function registerMessageStatus(options: UseWindowCallbacksOptions) {
 export function registerMessageDialogs(
   { addToast, updateContextUsageData, closeContextUsageDialog }: UseWindowCallbacksOptions,
 ) {
+  window.onSendPreflightResult = (id, result) => {
+    if (result === 'accepted') acceptSendPreflight(id);
+    if (result === 'cancelled' && rejectSendPreflight(id)) {
+      sendBridgeEvent('tab_loading_changed', JSON.stringify({ loading: false }));
+    }
+  };
   window.addErrorMessage = (message, rejectedClientMessageId) => {
     if (rejectedClientMessageId) {
       if (!rejectSendPreflight(rejectedClientMessageId)) return;

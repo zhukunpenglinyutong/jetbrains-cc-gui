@@ -243,10 +243,25 @@ function sendDaemonEvent(event, data = {}) {
   writeRawLine({ type: 'daemon', event, ...data });
 }
 
+// A detached SDK continuation can outlive its command, even when a later
+// command reuses its wire ID. Unscoped IPC callbacks retain legacy routing.
+function retiredCommand() {
+  const owner = commandScope.getStore();
+  return owner !== undefined && owner !== activeRequest;
+}
+
 /**
  * Override process.stdout.write to tag output with request ID.
  */
 process.stdout.write = function (chunk, encoding, callback) {
+  if (typeof encoding === 'function') {
+    callback = encoding;
+    encoding = undefined;
+  }
+  if (retiredCommand()) {
+    if (typeof callback === 'function') callback();
+    return true;
+  }
   // Convert Buffer to string if needed
   const text = typeof chunk === 'string' ? chunk : chunk.toString(encoding || 'utf8');
 
@@ -310,6 +325,7 @@ console.log = function (...args) {
  * Override console.error to tag stderr output as well.
  */
 console.error = function (...args) {
+  if (retiredCommand()) return;
   const text = args
     .map((a) => (typeof a === 'string' ? a : JSON.stringify(a)))
     .join(' ');

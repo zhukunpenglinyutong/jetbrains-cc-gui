@@ -5,6 +5,7 @@ import com.github.claudecodegui.handler.core.HandlerContext;
 
 import com.github.claudecodegui.session.ClaudeSession;
 import com.github.claudecodegui.bridge.NodeDetector;
+import com.github.claudecodegui.i18n.ClaudeCodeGuiBundle;
 import com.github.claudecodegui.notifications.ClaudeNotifier;
 import com.github.claudecodegui.session.SessionState;
 import com.github.claudecodegui.session.TurnSendPreferences;
@@ -172,11 +173,11 @@ public class SessionHandler extends BaseMessageHandler {
         switch (type) {
             case "send_message":
                 LOG.debug("[SessionHandler] 处理: send_message");
-                handleSendMessage(content);
+                handleSendMessage(content, sendPreflight.capture());
                 return true;
             case "send_message_with_attachments":
                 LOG.debug("[SessionHandler] 处理: send_message_with_attachments");
-                handleSendMessageWithAttachments(content);
+                handleSendMessageWithAttachments(content, sendPreflight.capture());
                 return true;
             case "steer_message":
                 LOG.debug("[SessionHandler] 处理: steer_message");
@@ -208,7 +209,7 @@ public class SessionHandler extends BaseMessageHandler {
      * Send message to Claude
      * [FIX] Now parses JSON format to extract text, agent info and file tags
      */
-    private void handleSendMessage(String content) {
+    private void handleSendMessage(String content, SessionSendPreflight.Target target) {
 
         // [FIX] Parse JSON format to extract text, agent info and file tags
         String prompt;
@@ -254,62 +255,14 @@ public class SessionHandler extends BaseMessageHandler {
             prompt = content;
         }
 
-        final String finalPrompt = prompt;
-        final String finalAgentPrompt = agentPrompt;
-        final java.util.List<String> finalFileTagPaths = fileTagPaths;
-        final TurnSendPreferences finalPreferences =
-                preferences.withResolvedClaudeUltracode(context.getSession().isClaudeUltracode());
-
-        sendPreflight.run(finalPreferences.clientMessageId(), () -> {
-            String currentWorkingDir = determineWorkingDirectory();
-            String previousCwd = context.getSession().getCwd();
-
-            if (!currentWorkingDir.equals(previousCwd)) {
-                context.getSession().setCwd(currentWorkingDir);
-                LOG.info("[SessionHandler] Updated working directory: " + currentWorkingDir);
-            }
-
-            // Capture project for use in async callbacks
-            var project = context.getProject();
-            if (project != null) {
-                ClaudeNotifier.setWaiting(project);
-            }
-
-            // [FIX] Pass agent prompt and file tags directly to session
-            context.getSession().sendWithPreferences(
-                            finalPrompt, null, finalAgentPrompt, finalFileTagPaths, finalPreferences)
-                .thenRun(() -> {
-                    // Claude now triggers success on actual stream_end callback.
-                    // Codex has no stream_end event, keep success trigger at completion.
-                    var session = context.getSession();
-                    if (project != null
-                            && "codex".equals(session.getProvider())
-                            && !session.isManuallyInterrupted()) {
-                        ClaudeNotifier.showSuccess(
-                            project,
-                            ClaudeNotifier.buildTitleFromSession(session),
-                            ClaudeNotifier.buildPreviewFromSession(session, "Task completed"),
-                            context.notificationSource());
-                    }
-                })
-                .exceptionally(ex -> {
-                    LOG.error("Failed to send message", ex);
-                    if (project != null) {
-                        ClaudeNotifier.showError(project, "Task failed: " + ex.getMessage());
-                    }
-                    ApplicationManager.getApplication().invokeLater(() -> {
-                        callJavaScript("addErrorMessage", escapeJs("发送失败: " + ex.getMessage()));
-                    });
-                    return null;
-                    });
-        });
+        submitMessage(target, prompt, null, agentPrompt, fileTagPaths, preferences);
     }
 
     /**
      * Send message with attachments.
      * [FIX] Now extracts agent info and file tags from payload.
      */
-    private void handleSendMessageWithAttachments(String content) {
+    private void handleSendMessageWithAttachments(String content, SessionSendPreflight.Target target) {
         try {
             Gson gson = new Gson();
             JsonObject payload = gson.fromJson(content, JsonObject.class);
@@ -363,69 +316,56 @@ public class SessionHandler extends BaseMessageHandler {
             }
 
             TurnSendPreferences preferences = extractTurnSendPreferences(payload, "attachment payload");
-            sendMessageWithAttachments(text, atts, agentPrompt, fileTagPaths, preferences);
+            submitMessage(target, text, atts, agentPrompt, fileTagPaths, preferences);
         } catch (Exception e) {
             LOG.error("[SessionHandler] 解析附件负载失败: " + e.getMessage(), e);
-            handleSendMessage(content);
+            handleSendMessage(content, target);
         }
     }
 
-    /**
-     * Send message with attachments to Claude
-     * [FIX] Now accepts agent prompt and file tags parameters
-     */
-    private void sendMessageWithAttachments(
+    private void submitMessage(
+        SessionSendPreflight.Target target,
         String prompt,
         List<ClaudeSession.Attachment> attachments,
         String agentPrompt,
-        java.util.List<String> fileTagPaths,
+        List<String> fileTagPaths,
         TurnSendPreferences preferences
     ) {
-        final String finalAgentPrompt = agentPrompt;
-        final java.util.List<String> finalFileTagPaths = fileTagPaths;
-        final TurnSendPreferences finalPreferences =
-                preferences.withResolvedClaudeUltracode(context.getSession().isClaudeUltracode());
-
-        sendPreflight.run(finalPreferences.clientMessageId(), () -> {
-            String currentWorkingDir = determineWorkingDirectory();
-            String previousCwd = context.getSession().getCwd();
-            if (!currentWorkingDir.equals(previousCwd)) {
-                context.getSession().setCwd(currentWorkingDir);
-                LOG.info("[SessionHandler] Updated working directory: " + currentWorkingDir);
+        ClaudeSession session = target.session();
+        TurnSendPreferences resolved = preferences.withResolvedClaudeUltracode(session != null && session.isClaudeUltracode());
+        sendPreflight.run(target, resolved.clientMessageId(), () -> determineWorkingDirectory(session), cwd -> {
+            if (!cwd.equals(session.getCwd())) {
+                session.setCwd(cwd);
+                LOG.info("[SessionHandler] Updated working directory: " + cwd);
             }
 
-            // Capture project for use in async callbacks
             var project = context.getProject();
             if (project != null) {
                 ClaudeNotifier.setWaiting(project);
             }
-
-            // [FIX] Pass agent prompt and file tags directly to session
-            context.getSession().sendWithPreferences(
-                            prompt, attachments, finalAgentPrompt, finalFileTagPaths, finalPreferences)
-                .thenRun(() -> {
-                    // Claude now triggers success on actual stream_end callback.
-                    // Codex has no stream_end event, keep success trigger at completion.
-                    var session = context.getSession();
-                    if (project != null
-                            && "codex".equals(session.getProvider())
-                            && !session.isManuallyInterrupted()) {
-                        ClaudeNotifier.showSuccess(
-                            project,
-                            ClaudeNotifier.buildTitleFromSession(session),
-                            ClaudeNotifier.buildPreviewFromSession(session, "Task completed"),
-                            context.notificationSource());
-                    }
-                })
-                .exceptionally(ex -> {
-                    LOG.error("Failed to send message with attachments", ex);
-                    if (project != null) {
-                        ClaudeNotifier.showError(project, "Task failed: " + ex.getMessage());
-                    }
-                    ApplicationManager.getApplication().invokeLater(() -> {
-                        callJavaScript("addErrorMessage", escapeJs("发送失败: " + ex.getMessage()));
-                    });
-                    return null;
+            session.sendWithPreferences(prompt, attachments, agentPrompt, fileTagPaths, resolved)
+                    .thenRun(() -> {
+                        // Claude reports success on stream end. Codex uses completion.
+                        if (project != null && session == context.getSession()
+                                && "codex".equals(session.getProvider()) && !session.isManuallyInterrupted()) {
+                            ClaudeNotifier.showSuccess(
+                                    project,
+                                    ClaudeNotifier.buildTitleFromSession(session),
+                                    ClaudeNotifier.buildPreviewFromSession(session, "Task completed"),
+                                    context.notificationSource());
+                        }
+                    })
+                    .exceptionally(ex -> {
+                        LOG.error("Failed to send message", ex);
+                        if (project != null && session == context.getSession()) {
+                            ClaudeNotifier.showError(project, "Task failed: " + ex.getMessage());
+                        }
+                        ApplicationManager.getApplication().invokeLater(() -> {
+                            if (session == context.getSession()) {
+                                callJavaScript("addErrorMessage", escapeJs(ClaudeCodeGuiBundle.message("send.failed", ex.getMessage())));
+                            }
+                        });
+                        return null;
                     });
         });
     }
@@ -784,6 +724,7 @@ public class SessionHandler extends BaseMessageHandler {
         Object turnOwner;
         CompletableFuture<Void> interrupted;
         synchronized (state.getMessageStateLock()) {
+            sendPreflight.cancelPending();
             turnOwner = state.getTurnOwner();
             interrupted = session.interrupt();
         }
@@ -816,8 +757,7 @@ public class SessionHandler extends BaseMessageHandler {
     /**
      * Determine the appropriate working directory.
      */
-    private String determineWorkingDirectory() {
-        ClaudeSession session = this.context.getSession();
+    private String determineWorkingDirectory(ClaudeSession session) {
         if (session != null && "codex".equals(session.getProvider())
                 && session.getSessionId() != null && session.getCwd() != null && !session.getCwd().isBlank()) {
             return session.getCwd();

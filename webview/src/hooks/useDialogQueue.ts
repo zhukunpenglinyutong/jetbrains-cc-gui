@@ -26,8 +26,10 @@ export function useDialogQueue<T extends DialogRequest>(
   getId: (item: T) => string,
   replacement?: ReplacementPolicy<T>,
 ) {
-  const [isOpen, setOpen] = useState(false);
-  const [current, setCurrent] = useState<T | null>(null);
+  // A close must trigger promotion even if React batches open(A), enqueue(B)
+  // and close(A) into a single render that starts and ends with no dialog.
+  const [snapshot, setSnapshot] = useState<{ current: T | null }>({ current: null });
+  const { current } = snapshot;
   // Bridge callbacks can arrive in the same batch, before React renders the new request.
   const currentRef = useRef<T | null>(null);
   const pendingRef = useRef<T[]>([]);
@@ -61,8 +63,7 @@ export function useDialogQueue<T extends DialogRequest>(
     }
 
     currentRef.current = request;
-    setCurrent(request);
-    setOpen(true);
+    setSnapshot({ current: request });
   }, [getId, replacement]);
 
   const reopen = useCallback((request: T) => {
@@ -70,12 +71,24 @@ export function useDialogQueue<T extends DialogRequest>(
     open(request);
   }, [open]);
 
-  const finish = useCallback((token?: string) => {
-    rememberClosedDialog(closedTokensRef.current, token);
+  // A button can still be mounted for the previous request, even on the
+  // same channel. Match the rendered object before acting on its token.
+  const currentRequest = useCallback((id: string) =>
+    current && current === currentRef.current && getId(current) === id ? current : null,
+  [current, getId]);
+
+  const close = useCallback(() => {
     currentRef.current = null;
-    setOpen(false);
-    setCurrent(null);
+    setSnapshot({ current: null });
   }, []);
+
+  const finish = useCallback(() => {
+    // Sending the response can synchronously open a replacement.
+    if (current && current === currentRef.current) {
+      rememberClosedDialog(closedTokensRef.current, current.dialogToken);
+      close();
+    }
+  }, [close, current]);
 
   // Replayed closes must target the exact request. Reused IDs and deadlines cannot identify a generation.
   const forceClose = useCallback((targetId: string | null, dialogToken?: string) => {
@@ -96,20 +109,20 @@ export function useDialogQueue<T extends DialogRequest>(
     if (currentRef.current && matches(currentRef.current)) {
       discard(currentRef.current);
       // The backend already resolved the request. Never send another rejection.
-      finish();
+      close();
     }
-  }, [finish, getId, kind]);
+  }, [close, getId, kind]);
 
-  return { isOpen, current, currentRef, pendingRef, open, reopen, finish, forceClose };
+  return { isOpen: !!current, current, currentRequest, snapshot, pendingRef, open, reopen, finish, forceClose };
 }
 
 export type DialogQueue<T extends DialogRequest> = ReturnType<typeof useDialogQueue<T>>;
 
 /** Register each queue's effect after Codex delivery recovery has been registered. */
-export function useNextDialog<T extends DialogRequest>({ isOpen, current, pendingRef, open }: DialogQueue<T>) {
+export function useNextDialog<T extends DialogRequest>({ snapshot, pendingRef, open }: DialogQueue<T>) {
   useEffect(() => {
-    if (isOpen || current) return;
+    if (snapshot.current) return;
     const next = pendingRef.current.shift();
     if (next) open(next);
-  }, [isOpen, current, pendingRef, open]);
+  }, [snapshot, pendingRef, open]);
 }

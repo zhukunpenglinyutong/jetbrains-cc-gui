@@ -169,7 +169,7 @@ export function useMessageQueue({
   // A queued message belongs to this page until the host confirms its attachments and manifest.
   const queueSaved = useRef(true);
   useRecoveryDraftGuard(useCallback(() =>
-    state.restoring || state.dispatching || !queueSaved.current, [state]));
+    hasPendingSendPreflight() || state.restoring || state.dispatching || !queueSaved.current, [state]));
 
   const save = useCallback((items: QueuedMessage[]) => {
     const current = latest.current.backend;
@@ -203,6 +203,7 @@ export function useMessageQueue({
   }, [save, state]);
 
   const trackSubmission = useCallback((item: QueuedMessage) => {
+    invalidateRecoveryDraft();
     restoreOnPreflightRejection(() => {
       // The bridge refused the send before starting any work. Keep it and
       // later rows paused until the user fixes Node and explicitly resumes.
