@@ -164,8 +164,7 @@ export function killChildTree(child, label) {
  * @param {string} options.cwd
  * @param {NodeJS.ProcessEnv} [options.env]
  * @param {string} options.label - log / error label
- * @param {(line: string, resetStderrTail: () => void) => void} options.onLine
- *   Call resetStderrTail at a retry boundary to discard earlier diagnostics.
+ * @param {(line: string) => void} options.onLine
  * @param {(line: string) => boolean} [options.shouldTerminate] - when set and it
  *   returns true for a parsed stdout line, the child tree is killed and the
  *   stream is finished as a success (for CLIs that keep running after emitting
@@ -179,6 +178,7 @@ export function killChildTree(child, label) {
  *   on the live process (watchdogs) get their only access to it here.
  * @param {boolean} [options.frameStderr=false] - encode each logged stderr chunk
  *   as a diagnostic record for consumers that merge stderr and stdout.
+ * @param {boolean} [options.includeStderrInExitError=true] - append stderr to nonzero-exit errors
  * @param {(text: string) => void} [options.onStderr] - called with each stderr chunk
  *   after it is logged to this process's stderr. The callback receives decoded text.
  * @param {string} [options.stdinData] - when set, piped to the child's stdin
@@ -200,6 +200,7 @@ export function runCliStreaming({
   emitEndStream = true,
   onSpawn,
   frameStderr = false,
+  includeStderrInExitError = true,
   onStderr,
   stdinData,
 }) {
@@ -294,14 +295,9 @@ export function runCliStreaming({
     // sequences so a character split across chunks survives.
     const stderrDecoder = new StringDecoder('utf8');
 
-    const resetStderrTail = () => {
-      stderrTailBytes = Buffer.alloc(0);
-      stderrTailTruncated = false;
-    };
-
     stdoutRl.on('line', (line) => {
       try {
-        onLine(line, resetStderrTail);
+        onLine(line);
       } catch (error) {
         console.error(`[WARN][${label}] onLine failed:`, error?.message || error);
       }
@@ -369,7 +365,7 @@ export function runCliStreaming({
         && !(parentSignalled && signal === 'SIGHUP')) {
         reportError(
           `${label} CLI exited with code ${code}${signal ? ` (signal ${signal})` : ''}`
-          + (stderrTail ? `\n${stderrTail}` : '')
+          + (includeStderrInExitError && stderrTail ? `\n${stderrTail}` : '')
         );
         hadError = true;
       }

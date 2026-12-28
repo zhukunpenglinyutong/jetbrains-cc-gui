@@ -206,7 +206,7 @@ async function collectFromStreamingCli({
   shouldTerminate,
   stdinData,
   resolveError,
-  frameStderr,
+  includeStderrInExitError,
 }) {
   let text = '';
   let streamError = '';
@@ -221,13 +221,14 @@ async function collectFromStreamingCli({
     env: buildCliEnv(),
     label,
     emitEndStream: false,
-    frameStderr,
+    frameStderr: true,
+    includeStderrInExitError,
     shouldTerminate,
     onError: (message) => {
       streamError = message;
     },
-    onLine: (line, resetStderrTail) => {
-      const delta = onLine(line, { resetText, resetStderrTail });
+    onLine: (line) => {
+      const delta = onLine(line, { resetText });
       if (typeof delta === 'string' && delta) {
         text += delta;
         if (typeof onDelta === 'function') onDelta(delta);
@@ -300,7 +301,7 @@ async function askGrok(prompt, { model, cwd, onDelta } = {}) {
     },
     onStderr: (chunk) => {
       const s = String(chunk || '').trim();
-      if (s) console.error('[CliAsk][Grok]', s.slice(0, 500));
+      if (s) console.error('[CLI_STDERR] Grok', JSON.stringify(s.slice(0, 500)));
     },
   });
 
@@ -441,7 +442,7 @@ async function askPiJsonCli({ bin, label, prompt, model, cwd, onDelta }) {
     cwd: buildWorkCwd(cwd),
     label,
     onDelta,
-    frameStderr: true,
+    includeStderrInExitError: false,
     resolveError: (cliError, stderrTail) => {
       if (processor.isAborted()) {
         const error = new Error(`${label} request cancelled`);
@@ -451,10 +452,10 @@ async function askPiJsonCli({ bin, label, prompt, model, cwd, onDelta }) {
       const resolved = processor.resolveError(cliError, stderrTail);
       return resolved ? new Error(resolved.replace(/^PI /, `${label} `)) : null;
     },
-    onLine: (line, { resetText, resetStderrTail }) => {
+    onLine: (line, { resetText }) => {
       resetCurrentText = resetText;
       lineDelta = '';
-      processor.processLine(line, resetStderrTail);
+      processor.processLine(line);
       return lineDelta;
     },
   });

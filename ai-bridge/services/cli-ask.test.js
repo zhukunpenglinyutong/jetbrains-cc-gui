@@ -46,12 +46,12 @@ async function withEnv(overrides, fn) {
   }
 }
 
-function runPiMain(dir, fakePi, { script, args = [], input }) {
+function runBridgeMain(dir, env, { script, args = [], input }) {
   const outputPath = join(dir, 'bridge.log');
   const outputFd = openSync(outputPath, 'w');
   try {
     const result = spawnSync(process.execPath, [fileURLToPath(new URL(script, import.meta.url)), ...args], {
-      env: { ...process.env, PI_BIN: fakePi, PI_USE_STDIN: 'true', PI_TEST_BRIDGE_LOG: outputPath },
+      env: { ...process.env, PI_USE_STDIN: 'true', ...env },
       input: JSON.stringify(input),
       stdio: ['pipe', outputFd, outputFd],
       timeout: 10000,
@@ -66,17 +66,38 @@ function runPiMain(dir, fakePi, { script, args = [], input }) {
   }
 }
 
-const piDraftCommands = [
-  { script: './commit-message.js', input: { prompt: 'Generate a draft', provider: 'pi' }, marker: 'COMMIT' },
+const draftCommands = (provider) => [
+  { script: './commit-message.js', input: { prompt: 'Generate a draft', provider }, marker: 'COMMIT' },
   {
     script: './prompt-enhancer.js',
     input: {
       prompt: 'Generate a draft',
-      promptEnhancerConfig: { provider: 'pi', effectiveProvider: 'pi', resolutionSource: 'manual' },
+      promptEnhancerConfig: { provider, effectiveProvider: provider, resolutionSource: 'manual' },
     },
     marker: 'ENHANCED',
   },
 ];
+
+function piCommands(dir) {
+  return [
+    { script: '../channel-manager.js', args: ['pi', 'send'], input: { message: 'hi', cwd: dir } },
+    ...draftCommands('pi'),
+  ];
+}
+
+function assertBridgeError(status, output, marker, expectedError) {
+  assert.equal(status, marker ? 1 : 0, output);
+  const lines = output.split(/\r?\n/);
+  const errorMarker = marker ? `[${marker}_ERROR]` : '[SEND_ERROR]';
+  const errors = lines.filter((line) => line.startsWith(errorMarker));
+  assert.equal(errors.length, 1, output);
+  assert.match(JSON.parse(errors[0].slice(errorMarker.length)).error, expectedError);
+  if (marker) {
+    assert.ok(!lines.some((line) => line.startsWith(`[${marker}]`)), output);
+  } else {
+    assert.ok(lines.indexOf(errors[0]) < lines.indexOf('[STREAM_END]'), output);
+  }
+}
 
 test('CLI_ASK_PROVIDERS lists headless CLI providers', () => {
   assert.deepEqual(CLI_ASK_PROVIDERS, ['grok', 'kimi', 'opencode', 'pi', 'omp', 'minimax', 'zcode']);
@@ -350,59 +371,102 @@ setTimeout(() => process.kill(process.pid, '${signal}'), 30);
   }
 });
 
-test('Pi chat and draft commands emit final multiline stderr on child exits 0 and 1 with merged output', () => {
-  const dir = mkdtempSync(join(tmpdir(), 'cli-ask-pi-final-err-'));
+test('shared draft commands isolate diagnostics without a trailing newline', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'cli-ask-merged-errors-'));
+  const providers = [
+    ['kimi', 'KIMI_BIN', { role: 'assistant', content: 'Partial answer' }],
+    ['opencode', 'OPENCODE_BIN', { type: 'text', text: 'Partial answer' }],
+    ['minimax', 'MINIMAX_BIN', { type: 'delta', content: 'Partial answer' }],
+  ];
   try {
-    const finalError = 'Bad credentials\nDiagnostic details';
-    for (const exitCode of [0, 1]) {
-      const fakePi = writeFakeCli(dir, `fake-pi-e${exitCode}`, `
-import { readFile } from 'node:fs/promises';
-import { setTimeout } from 'node:timers/promises';
-
-// The bridge consumes stdout and stderr separately. Wait until it has
-// processed each phase before emitting records on the other pipe.
-async function waitForBridgeRecord(text) {
-  const deadline = Date.now() + 5000;
-  while (Date.now() < deadline) {
-    if ((await readFile(process.env.PI_TEST_BRIDGE_LOG, 'utf8')).includes(text)) return;
-    await setTimeout(5);
+    for (const [provider, binKey, partial] of providers) {
+      const bin = writeFakeCli(dir, `fake-${provider}`, `
+console.log(JSON.stringify(${JSON.stringify(partial)}));
+process.stderr.write('Bad credentials');
+process.exitCode = 1;
+`);
+      for (const command of draftCommands(provider)) {
+        const { status, output } = runBridgeMain(dir, { [binKey]: bin }, command);
+        assert.match(output, /^\[CONTENT_DELTA\] "Partial answer"$/m);
+        assert.match(output, /^\[CLI_STDERR\] \S+ "Bad credentials"$/m);
+        assertBridgeError(status, output, command.marker, /Bad credentials/);
+      }
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
   }
-  throw new Error('Timed out waiting for bridge output ' + text);
-}
+});
 
-process.stderr.write('529 overloaded');
-await waitForBridgeRecord('[CLI_STDERR] PI "529 overloaded"');
-console.log(JSON.stringify({
-  type: 'message_end',
-  message: { role: 'assistant', content: [], stopReason: 'error', errorMessage: '529 overloaded' }
-}));
-console.log(JSON.stringify({ type: 'auto_retry_start', attempt: 1, maxAttempts: 3, errorMessage: '529 overloaded' }));
-console.log(JSON.stringify({
-  type: 'message_update',
-  assistantMessageEvent: { type: 'text_delta', delta: 'Retry began' }
-}));
-await waitForBridgeRecord('[CONTENT_DELTA] "Retry began"');
-console.log(JSON.stringify({
-  type: 'message_end',
-  message: { role: 'assistant', content: [], stopReason: 'error' }
-}));
-process.stderr.write(${JSON.stringify(finalError)});
+test('Pi chat and drafts keep ambiguous retry stderr separate in both write orders on exits 0 and 1', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'cli-ask-pi-final-err-'));
+  const retry = [
+    { type: 'message_end', message: { role: 'assistant', stopReason: 'error', errorMessage: '529 overloaded' } },
+    { type: 'auto_retry_start', attempt: 1, errorMessage: '529 overloaded' },
+  ];
+  const finalFailure = { type: 'message_end', message: { role: 'assistant', stopReason: 'error' } };
+  try {
+    for (const exitCode of [0, 1]) {
+      for (const stderrFirst of [true, false]) {
+        const bin = writeFakeCli(dir, 'fake-pi-retry', `
+process.stderr.write('529 overloaded\\n');
+for (const event of ${JSON.stringify(retry)}) console.log(JSON.stringify(event));
+if (${stderrFirst}) process.stderr.write('Bad credentials\\nDiagnostic details');
+console.log(JSON.stringify(${JSON.stringify(finalFailure)}));
+if (!${stderrFirst}) process.stderr.write('Bad credentials\\nDiagnostic details');
 process.exitCode = ${exitCode};
 `);
-      const chat = { script: '../channel-manager.js', args: ['pi', 'send'], input: { message: 'hi', cwd: dir } };
-      for (const command of [chat, ...piDraftCommands]) {
-        const { marker } = command;
-        const { status, output } = runPiMain(dir, fakePi, command);
-        assert.equal(status, marker ? 1 : 0, output);
-        const lines = output.split(/\r?\n/);
-        const errorMarker = marker ? `[${marker}_ERROR]` : '[SEND_ERROR]';
-        const errors = lines.filter((line) => line.startsWith(errorMarker));
-        assert.equal(errors.length, 1, output);
-        assert.deepEqual(JSON.parse(errors[0].slice(errorMarker.length)), { error: finalError });
-        if (marker) {
-          assert.ok(!lines.some((line) => line.startsWith(`[${marker}]`)), output);
+        for (const command of piCommands(dir)) {
+          const { status, output } = runBridgeMain(dir, { PI_BIN: bin }, command);
+          const diagnostics = output.split(/\r?\n/)
+            .filter((line) => line.startsWith('[CLI_STDERR] PI '))
+            .map((line) => JSON.parse(line.slice('[CLI_STDERR] PI '.length)))
+            .join('');
+          assert.equal(diagnostics, '529 overloaded\nBad credentials\nDiagnostic details', output);
+          assertBridgeError(status, output, command.marker, /^PI request failed$/);
+        }
+      }
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('Pi chat and drafts await the final assistant response after retry and tool use', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'cli-ask-pi-tool-followup-'));
+  const startup = [
+    { type: 'message_end', message: { role: 'assistant', stopReason: 'error', errorMessage: '529 overloaded' } },
+    { type: 'auto_retry_start', attempt: 1 },
+    { type: 'message_start', message: { role: 'assistant', stopReason: 'pending' } },
+    { type: 'message_update', assistantMessageEvent: { type: 'text_delta', delta: 'Let me check. ' } },
+    { type: 'message_end', message: { role: 'assistant', stopReason: 'toolUse' } },
+    { type: 'auto_retry_end', success: true, attempt: 1 },
+    { type: 'tool_execution_start', toolName: 'read', toolCallId: 'read-1' },
+  ];
+  const followup = [
+    { type: 'tool_execution_end', toolName: 'read', toolCallId: 'read-1', result: 'file contents' },
+    { type: 'message_start', message: { role: 'assistant', stopReason: 'pending' } },
+  ];
+  const completion = [
+    { type: 'message_update', assistantMessageEvent: { type: 'text_delta', delta: 'Done.' } },
+    { type: 'message_end', message: { role: 'assistant', stopReason: 'stop' } },
+    { type: 'agent_settled', aborted: false },
+  ];
+  try {
+    for (const events of [startup, [...startup, ...followup], [...startup, ...followup, ...completion]]) {
+      const bin = writeFakeCli(dir, 'fake-pi-tool', `
+for (const event of ${JSON.stringify(events)}) console.log(JSON.stringify(event));
+`);
+      for (const command of piCommands(dir)) {
+        const { status, output } = runBridgeMain(dir, { PI_BIN: bin }, command);
+        assert.match(output, /^\[CONTENT_DELTA\] "Let me check\. "$/m);
+        if (events.at(-1).type === 'agent_settled') {
+          assert.equal(status, 0, output);
+          assert.match(output, /^\[CONTENT_DELTA\] "Done\."$/m);
+          const success = command.marker ? `[${command.marker}]Let me check. Done.` : '[STREAM_END]';
+          assert.ok(output.split(/\r?\n/).includes(success), output);
+          assert.doesNotMatch(output, /^\[(SEND_ERROR|COMMIT_ERROR|ENHANCED_ERROR)\]/m);
         } else {
-          assert.ok(lines.indexOf(errors[0]) < lines.indexOf('[STREAM_END]'), output);
+          assertBridgeError(status, output, command.marker, /^PI response stream ended before the assistant completed$/);
         }
       }
     }
@@ -425,9 +489,9 @@ console.log(JSON.stringify({
 }));
 console.log(JSON.stringify({ type: 'agent_settled', aborted: true }));
 `);
-    for (const command of piDraftCommands) {
+    for (const command of draftCommands('pi')) {
       const { marker } = command;
-      const { status, output } = runPiMain(dir, fakePi, command);
+      const { status, output } = runBridgeMain(dir, { PI_BIN: fakePi }, command);
       assert.equal(status, 1, output);
       const lines = output.split(/\r?\n/);
       assert.ok(lines.includes('[CONTENT_DELTA] "First half"'), output);

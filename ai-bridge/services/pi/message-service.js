@@ -188,6 +188,9 @@ export function createPiEventProcessor(emit = {}) {
   let emittedError = false;
   let lastAssistantStopReason = '';
   let retryOutstanding = false;
+  let retried = false;
+  let assistantPending = false;
+  let awaitingToolFollowup = false;
   let aborted = false;
 
   const recordError = (text) => {
@@ -209,11 +212,11 @@ export function createPiEventProcessor(emit = {}) {
     truncatedByLength = false;
   };
 
-  const startRetry = (event, resetStderrTail) => {
+  const startRetry = (event) => {
     clearAttemptState();
     lastAssistantStopReason = '';
     retryOutstanding = true;
-    resetStderrTail?.();
+    retried = true;
     emit.retryStart?.(event);
   };
 
@@ -234,8 +237,10 @@ export function createPiEventProcessor(emit = {}) {
   const observeAssistantMessage = (msg, { emitUsageOnSuccess = false } = {}) => {
     if (!msg || typeof msg !== 'object' || msg.role !== 'assistant') return;
     lastAssistantStopReason = typeof msg.stopReason === 'string' ? msg.stopReason : '';
+    assistantPending = lastAssistantStopReason === 'pending';
     if (lastAssistantStopReason && lastAssistantStopReason !== 'pending') {
       retryOutstanding = false;
+      awaitingToolFollowup = lastAssistantStopReason === 'toolUse';
     }
     if (msg.stopReason === 'error') {
       recordError(msg.errorMessage);
@@ -256,7 +261,7 @@ export function createPiEventProcessor(emit = {}) {
   };
 
   return {
-    processLine(line, resetStderrTail) {
+    processLine(line) {
       if (aborted || !line || !line.trim()) return;
       let event;
       try {
@@ -280,6 +285,10 @@ export function createPiEventProcessor(emit = {}) {
             clearAttemptState();
             if (event.message.stopReason === 'error') {
               recordError(event.message.errorMessage);
+            } else if (event.message.stopReason === 'aborted') {
+              abort();
+            } else {
+              assistantPending = true;
             }
           }
           break;
@@ -301,6 +310,7 @@ export function createPiEventProcessor(emit = {}) {
           break;
         }
         case 'tool_execution_start': {
+          awaitingToolFollowup = true;
           emit.toolUse?.({
             id: ids.start(event.toolCallId, event.toolName),
             name: typeof event.toolName === 'string' ? event.toolName : '',
@@ -329,7 +339,7 @@ export function createPiEventProcessor(emit = {}) {
           break;
         }
         case 'auto_retry_start': {
-          startRetry(event, resetStderrTail);
+          startRetry(event);
           break;
         }
         case 'auto_retry_end': {
@@ -356,7 +366,7 @@ export function createPiEventProcessor(emit = {}) {
             break;
           }
           if (event.willRetry === true) {
-            startRetry(event, resetStderrTail);
+            startRetry(event);
             break;
           }
           // Background auto-compaction (threshold or post-stop overflow) runs
@@ -384,7 +394,7 @@ export function createPiEventProcessor(emit = {}) {
     },
 
     hasPendingError() {
-      return hasPendingError || truncatedByLength || retryOutstanding;
+      return !aborted && (hasPendingError || truncatedByLength || retryOutstanding || assistantPending || awaitingToolFollowup);
     },
 
     getPendingError() {
@@ -395,12 +405,15 @@ export function createPiEventProcessor(emit = {}) {
     resolveError(cliError = '', stderrTail = '') {
       if (aborted) return '';
       const cliText = extractErrorText(cliError);
-      const stderrText = extractErrorText(stderrTail);
+      // Separate pipes cannot establish whether a diagnostic preceded a retry.
+      // The runner logs all stderr with a diagnostic marker.
+      const stderrText = retried ? '' : extractErrorText(stderrTail);
       if (pendingErrorText) return pendingErrorText;
-      if (hasPendingError) return stderrText || cliText || 'PI request failed';
+      if (hasPendingError) return stderrText || (!retried && cliText) || 'PI request failed';
       if (retryOutstanding) return 'PI response stream ended before the retry completed';
-      if (cliText) return cliText;
+      if (assistantPending || awaitingToolFollowup) return 'PI response stream ended before the assistant completed';
       if (truncatedByLength) return 'PI response truncated due to output token limit (stopReason=length)';
+      if (cliText) return stderrText ? `${cliText}\n${stderrText}` : cliText;
       return '';
     },
 
@@ -516,7 +529,8 @@ export async function sendMessage(
       label: 'PI',
       emitEndStream: false,
       frameStderr: true,
-      onLine: (line, resetStderrTail) => processor.processLine(line, resetStderrTail),
+      includeStderrInExitError: false,
+      onLine: (line) => processor.processLine(line),
       onError: (errorMessage) => {
         cliError = errorMessage;
       },

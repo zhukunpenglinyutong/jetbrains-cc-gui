@@ -378,34 +378,19 @@ test('createPiEventProcessor preserves real CLI stderr when JSON stopReason=erro
   assert.deepEqual(events.errors, ['PI CLI exited with code 1\nECONNREFUSED 127.0.0.1:443']);
 });
 
-test('createPiEventProcessor tracks error detail per attempt and prefers final stderr over stale retry error', () => {
-  // Exit 1 case: attempt 1 had 529, attempt 2 failed without errorMessage and wrote Bad credentials to stderr.
-  const { events: e1, processor: p1 } = createRecorder();
-  p1.processLine(JSON.stringify({
+test('createPiEventProcessor ignores unattributed stderr after a retry', () => {
+  const { events, processor } = createRecorder();
+  processor.processLine(JSON.stringify({
     type: 'message_end',
-    message: { role: 'assistant', content: [], stopReason: 'error', errorMessage: '529 overloaded' },
+    message: { role: 'assistant', stopReason: 'error', errorMessage: '529 overloaded' },
   }));
-  p1.processLine(JSON.stringify({ type: 'auto_retry_start', attempt: 1, maxAttempts: 3, errorMessage: '529 overloaded' }));
-  p1.processLine(JSON.stringify({
+  processor.processLine(JSON.stringify({ type: 'auto_retry_start', attempt: 1 }));
+  processor.processLine(JSON.stringify({
     type: 'message_end',
-    message: { role: 'assistant', content: [], stopReason: 'error' },
+    message: { role: 'assistant', stopReason: 'error' },
   }));
-  assert.equal(p1.reportCliError('PI CLI exited with code 1\nBad credentials', 'Bad credentials'), true);
-  assert.deepEqual(e1.errors, ['Bad credentials']);
-
-  // Exit 0 case: confirmed JSON error without errorMessage falls back to stderrTail instead of generic text.
-  const { events: e0, processor: p0 } = createRecorder();
-  p0.processLine(JSON.stringify({
-    type: 'message_end',
-    message: { role: 'assistant', content: [], stopReason: 'error', errorMessage: '529 overloaded' },
-  }));
-  p0.processLine(JSON.stringify({ type: 'auto_retry_start', attempt: 1, maxAttempts: 3, errorMessage: '529 overloaded' }));
-  p0.processLine(JSON.stringify({
-    type: 'message_end',
-    message: { role: 'assistant', content: [], stopReason: 'error' },
-  }));
-  assert.equal(p0.flush('Bad credentials'), true);
-  assert.deepEqual(e0.errors, ['Bad credentials']);
+  assert.equal(processor.flush('529 overloaded\nBad credentials'), true);
+  assert.deepEqual(events.errors, ['PI request failed']);
 });
 
 test('createPiEventProcessor surfaces unrecovered stopReason=length and clears it when recovery succeeds', () => {
