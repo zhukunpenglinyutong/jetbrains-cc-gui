@@ -43,6 +43,11 @@ test('compact SDK rows keep versions intact and link directly to the CLI tab', a
   const panel = await openDependencies(page);
   for (const width of [270, 320, 368, 460, 900]) {
     await page.setViewportSize({ width, height: 540 });
+    // Resizing the viewport fires before React switches the sidebar layout.
+    // Wait for that commit so both version labels are measured in the same layout.
+    const sidebarLabel = page.locator('[data-settings-tab=dependencies]').getByText('SDK 依赖', { exact: true });
+    await expect(sidebarLabel).toBeAttached();
+    await expect(sidebarLabel).toBeVisible({ visible: width >= 900 });
     const sdk = panel.getByRole('region', { name: 'Claude Code SDK' });
     const current = await sdk.getByText('v0.3.311').boundingBox();
     const target = await sdk.getByText('v0.3.358').boundingBox();

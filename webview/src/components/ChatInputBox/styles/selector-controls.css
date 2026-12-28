@@ -1,0 +1,409 @@
+/* ============================================================
+   Selector Styles
+   ============================================================ */
+.selector-button {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  padding: 4px 6px;
+  background: var(--button-bg);
+  border: none;
+  border-radius: 4px;
+  color: var(--text-secondary);
+  font-size: 11px;
+  font-family: inherit;
+  cursor: pointer;
+  transition: background 0.15s, color 0.15s;
+}
+
+.selector-button:hover {
+  background: var(--button-hover);
+  color: var(--text-primary);
+}
+
+/* Compact provider icon button */
+.selector-button.provider-compact {
+  padding: 4px 5px;
+  gap: 0;
+  border-radius: 4px;
+}
+
+.selector-button.provider-compact:hover {
+  background: var(--button-hover);
+}
+
+.runtime-provider-text {
+  max-width: 120px;
+}
+
+.model-config-summary-text {
+  max-width: 180px;
+}
+
+.model-config-option-value-text {
+  max-width: 120px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.model-config-dropdown {
+  min-width: 280px;
+  display: flex;
+  flex-direction: column;
+}
+
+/* Keep the function rows visible while the model list yields to short viewports. */
+.model-config-models {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+/* Flat inline model list inside the model-config popover (no own chrome) */
+.model-selector-inline {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.model-selector-list--inline {
+  max-height: 260px;
+}
+
+.runtime-provider-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Full Auto (bypassPermissions) - subtle orange warning indicator */
+.selector-button.mode-full-auto-active {
+  color: #cc8400;
+}
+
+.selector-button.mode-full-auto-active:hover {
+  color: #e09520;
+}
+
+.selector-button.codex-fast-active {
+  color: #cc8400;
+}
+
+.selector-button.codex-fast-active:hover {
+  color: #e09520;
+}
+
+.selector-button .codicon {
+  font-size: 14px;
+}
+
+/* Responsive text hiding for selector buttons */
+.selector-button-text {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 100%;
+  transition: max-width 0.2s ease, opacity 0.2s ease, margin 0.2s ease;
+}
+
+/*
+ * Proximity compact mode (all CLI providers).
+ * Applied by useToolbarSelectorCompact when left selectors would get within 10px
+ * of the send cluster. `data-measuring` forces expanded layout during measure so
+ * we can compare full label widths without a collapse/expand loop.
+ */
+.button-area--compact:not([data-measuring]) .selector-button-text {
+  max-width: 0;
+  opacity: 0;
+  overflow: hidden;
+  margin: 0;
+}
+
+.button-area--compact:not([data-measuring]) .selector-button {
+  gap: 2px;
+  padding: 4px 6px;
+  min-width: 28px;
+}
+
+.button-area--compact:not([data-measuring]) .selector-button > .codicon-chevron-up,
+.button-area--compact:not([data-measuring]) .selector-button > .codicon-chevron-down {
+  display: none;
+}
+
+.selector-dropdown {
+  background: var(--dropdown-bg);
+  border: 1px solid var(--dropdown-border);
+  border-radius: 6px;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.3);
+  min-width: 140px;
+  padding: 4px 0;
+  white-space: nowrap;
+  font-family: inherit;
+  --selector-enter-x: 0px;
+  --selector-enter-y: 6px;
+  animation: selector-dropdown-in 150ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+@keyframes selector-dropdown-in {
+  from {
+    opacity: 0;
+    transform: translate(var(--selector-enter-x), var(--selector-enter-y));
+  }
+  to {
+    opacity: 1;
+    transform: translate(0, 0);
+  }
+}
+
+/*
+ * Centered menus (trigger owns `transform: translateX(-50%)`) need the offset
+ * inside the keyframes: animation values beat inline styles, so the frames
+ * above would drop the centering for the whole 150ms and the menu would snap
+ * half a width sideways when the animation ends.
+ */
+@keyframes selector-dropdown-in-centered {
+  from {
+    opacity: 0;
+    transform: translate(-50%, var(--selector-enter-y));
+  }
+  to {
+    opacity: 1;
+    transform: translate(-50%, 0);
+  }
+}
+
+.selector-dropdown.selector-dropdown--centered {
+  animation-name: selector-dropdown-in-centered;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .selector-dropdown,
+  .selector-dropdown.selector-dropdown--centered {
+    animation: none;
+  }
+}
+
+.selector-dropdown.model-selector-dropdown,
+.selector-dropdown.runtime-provider-dropdown {
+  box-sizing: border-box;
+}
+
+.selector-option {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 12px;
+  cursor: pointer;
+  color: var(--text-primary);
+  font-size: 12px;
+  font-family: inherit;
+  transition: background 0.1s;
+}
+
+.selector-option:hover {
+  background: var(--dropdown-hover);
+}
+
+.selector-option.selected {
+  background: var(--dropdown-selected);
+}
+
+/* Row navigated to with ↑↓ from the model search input */
+.selector-option.keyboard-highlighted {
+  background: var(--dropdown-hover);
+  outline: 1px solid var(--accent-color);
+  outline-offset: -1px;
+}
+
+.selector-option.keyboard-highlighted.selected {
+  background: var(--dropdown-selected);
+}
+
+.selector-option .codicon {
+  font-size: 14px;
+  width: 16px;
+}
+
+.selector-option .check-mark {
+  margin-left: auto;
+  font-size: 12px;
+  color: var(--success-color);
+}
+
+/* Trailing cluster: Beta badge + check / chevron, right-aligned */
+.provider-option-trailing {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.provider-option-trailing .check-mark {
+  margin-left: 0;
+}
+/* Provider switcher: keep its fixed-position menu within short viewports. */
+.provider-dropdown--scrollable {
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+}
+
+.provider-option-list {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-x: hidden;
+  overflow-y: auto;
+}
+
+/* Quota details must not displace the row currently under the pointer. */
+.provider-quota-panel {
+  box-sizing: border-box;
+  width: 220px;
+  min-width: 0;
+  overflow-y: auto;
+  white-space: normal;
+  /* Movement toward the list would briefly cover its click targets. */
+  animation: none;
+}
+
+.provider-quota-retry {
+  width: 100%;
+  justify-content: center;
+  background: transparent;
+  border: 0;
+  border-top: 1px solid var(--dropdown-border);
+}
+
+.provider-dropdown [role="menuitemradio"]:focus-visible,
+.provider-quota-retry:focus-visible {
+  outline: 1px solid var(--accent-color);
+  outline-offset: -1px;
+  background: var(--dropdown-hover);
+}
+
+/* Provider switcher: hairline separators between rows */
+.provider-dropdown .selector-option + .selector-option {
+  border-top: 1px solid var(--dropdown-border);
+}
+
+/* Active provider indicator: compact dot instead of a check icon */
+.provider-active-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--success-color);
+  flex-shrink: 0;
+}
+/* Footer entry: jump to CLI management (Settings → Providers → CLI) */
+.provider-cli-footer {
+  border-top: 1px solid var(--dropdown-border);
+  margin-top: 4px;
+  padding: 6px 6px 2px;
+}
+
+.provider-cli-footer-btn {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  width: 100%;
+  padding: 5px 12px;
+  border: 1px solid var(--dropdown-border);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-family: inherit;
+  cursor: pointer;
+  transition: background 0.1s, color 0.1s;
+}
+
+.provider-cli-footer-btn:hover {
+  background: var(--dropdown-hover);
+  color: var(--text-primary);
+}
+
+.provider-cli-footer-btn .codicon {
+  font-size: 13px;
+}
+
+/* "Retired" tag for a custom Claude model whose id the API no longer serves */
+.model-retired-badge {
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  line-height: 1.2;
+  padding: 1px 5px;
+  border-radius: 4px;
+  color: #fbbf24;
+  background: rgba(245, 158, 11, 0.16);
+  border: 1px solid rgba(245, 158, 11, 0.4);
+  flex-shrink: 0;
+  user-select: none;
+}
+
+.selector-option .model-description {
+  font-size: 11px;
+  color: var(--text-secondary);
+  font-family: inherit;
+  margin-top: 2px;
+}
+
+.selector-search-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 8px;
+}
+
+.selector-search-row--sticky {
+  flex-shrink: 0;
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: var(--dropdown-bg);
+  border-bottom: 1px solid var(--dropdown-border);
+}
+
+.selector-search-input {
+  box-sizing: border-box;
+  flex: 1;
+  min-width: 180px;
+  padding: 5px 8px;
+  border: 1px solid var(--dropdown-border);
+  border-radius: 4px;
+  background: var(--input-bg);
+  color: var(--text-primary);
+  font-size: 12px;
+  font-family: inherit;
+  outline: none;
+}
+
+.selector-search-input:focus {
+  border-color: var(--accent-color);
+}
+
+/* Clear (×) button next to the model search input */
+.selector-search-clear {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-secondary);
+  cursor: pointer;
+  padding: 0;
+}
+
+.selector-search-clear:hover {
+  background: var(--dropdown-hover);
+  color: var(--text-primary);
+}
+
+.selector-search-clear .codicon {
+  font-size: 11px;
+}

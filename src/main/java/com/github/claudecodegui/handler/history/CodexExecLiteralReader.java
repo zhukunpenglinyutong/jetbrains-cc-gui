@@ -5,10 +5,8 @@ import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import com.google.gson.JsonPrimitive;
 
-import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Comparator;
-import java.util.Deque;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -26,17 +24,10 @@ final class CodexExecLiteralReader {
     private static final Pattern TOOL_ALIAS = Pattern.compile("const\\s+(" + IDENTIFIER + ")\\s*=\\s*((?:tools|functions)\\.(" + IDENTIFIER + "))\\s*;");
     private static final Pattern DESTRUCTURED_TOOLS = Pattern.compile("const\\s*\\{([^{}]+)}\\s*=\\s*(tools|functions)\\s*;");
     private static final Pattern INTERPOLATED_NAME = Pattern.compile("(?<![A-Za-z0-9_$])" + IDENTIFIER);
-    private static final Set<String> BLOCK_KEYWORDS = Set.of("else", "try", "finally", "do");
-    private static final Set<String> SKIPPING_KEYWORDS = Set.of("else", "while", "do");
-    private static final Set<String> HEADED_KEYWORDS = Set.of("if", "for", "switch");
-    // A var can be the bare body of a condition; these two can only begin a new statement.
-    private static final Set<String> LEXICAL_KEYWORDS = Set.of("const", "let");
-
     private record Replacement(int start, int end, String text) { }
     private record CodeScan(Map<String, List<Integer>> references, List<Integer> topLevelConsts, Set<String> interpolated) { }
     private record ToolArgument(int start, int end, boolean patch) { }
     private record Constant(String name, JsonElement value, int visibleFrom) { }
-    private record Frame(int open, boolean conditional, boolean head, boolean block) { }
 
     /** Top-level consts whose every use is a tool argument, analysed once per script. */
     static final class Constants {
@@ -258,7 +249,7 @@ final class CodexExecLiteralReader {
             if (position < consumed || !declaration.lookingAt()) {
                 continue;
             }
-            int end = expressionEnd(script, declaration.end());
+            int end = CodexExecSourceOrder.expressionEnd(script, declaration.end());
             if (end < 0) {
                 continue;
             }
@@ -353,7 +344,7 @@ final class CodexExecLiteralReader {
             } else if (value == '/') {
                 next = Math.max(next, CodexExecHistoryReplay.skipTrivia(script, cursor, script.length()));
             } else if (CodexExecHistoryReplay.isJavaScriptIdentifierPart(value)) {
-                next = identifierEnd(script, cursor);
+                next = CodexExecSourceOrder.identifierEnd(script, cursor);
                 // A spread reads its operand, unlike the property access that a single dot begins.
                 boolean property = cursor > 0 && script.charAt(cursor - 1) == '.' && !script.startsWith("...", cursor - 3);
                 if (!property && CodexExecHistoryReplay.isJavaScriptIdentifierStart(value)) {
@@ -383,14 +374,6 @@ final class CodexExecLiteralReader {
                 }
             }
         }
-    }
-
-    private static int identifierEnd(String script, int start) {
-        int end = start + 1;
-        while (end < script.length() && CodexExecHistoryReplay.isJavaScriptIdentifierPart(script.charAt(end))) {
-            end++;
-        }
-        return end;
     }
 
     static List<String> split(String source, char delimiter) {
@@ -426,138 +409,6 @@ final class CodexExecLiteralReader {
     }
 
     static boolean reachesCallInSourceOrder(String script, int position) {
-        List<Integer> arrows = new ArrayList<>();
-        int depth = 0;
-        int braces = 0;
-        for (int cursor = 0; cursor < position; cursor++) {
-            char value = script.charAt(cursor);
-            if (value == '\'' || value == '"' || value == '`') {
-                int end = CodexExecHistoryReplay.skipJavaScriptString(script, cursor);
-                if (end > position) {
-                    return false;
-                }
-                cursor = end - 1;
-            } else if (value == '/') {
-                int end = CodexExecHistoryReplay.skipTrivia(script, cursor, script.length());
-                if (end <= cursor || end > position) {
-                    return false;
-                }
-                cursor = end - 1;
-            } else if (value == '=' && cursor + 1 < position && script.charAt(cursor + 1) == '>') {
-                int body = CodexExecHistoryReplay.skipTrivia(script, cursor + 2, script.length());
-                if (body < script.length() && script.charAt(body) == '{') {
-                    int end = CodexExecHistoryReplay.findMatchingObjectEnd(script, body);
-                    if (end < body || end >= position) {
-                        return false;
-                    }
-                    cursor = end;
-                } else {
-                    arrows.add(depth);
-                    cursor++;
-                }
-            } else if (value == '(' || value == '[' || value == '{') {
-                depth++;
-                if (value == '{') {
-                    braces++;
-                }
-            } else if (value == ')' || value == ']' || value == '}') {
-                int scope = depth;
-                arrows.removeIf(arrow -> arrow >= scope);
-                depth--;
-                if (value == '}') {
-                    braces--;
-                }
-            } else if (value == ',' || value == ';') {
-                int scope = depth;
-                arrows.removeIf(arrow -> arrow >= scope);
-            }
-        }
-        // Deferred callbacks and conditional blocks need their own execution evidence, not lexical ordering.
-        return arrows.isEmpty() && braces == 0 && !followsCondition(script, position);
-    }
-
-    /** A bare if/else/loop, a short circuit, exit() or an unused default in the current statement can skip a call. */
-    private static boolean followsCondition(String script, int position) {
-        Deque<Frame> frames = new ArrayDeque<>();
-        boolean conditional = false;
-        boolean head = false;
-        char previous = '\0';
-        String previousWord = null;
-        int cursor = 0;
-        while (cursor < position) {
-            char value = script.charAt(cursor);
-            int next = cursor + 1;
-            String word = null;
-            if (value == '/' || Character.isWhitespace(value)) {
-                // Trivia is not a token, so it cannot stand between a keyword and the block it opens.
-                cursor = Math.max(next, CodexExecHistoryReplay.skipTrivia(script, cursor, script.length()));
-                continue;
-            }
-            if (value == '\'' || value == '"' || value == '`') {
-                next = CodexExecHistoryReplay.skipJavaScriptString(script, cursor);
-            } else if (CodexExecHistoryReplay.isJavaScriptIdentifierPart(value)) {
-                next = identifierEnd(script, cursor);
-                word = cursor > 0 && script.charAt(cursor - 1) == '.' ? null : script.substring(cursor, next);
-                if ("exit".equals(word)) {
-                    // Everything after a reachable exit() may never run, though the script still reports success.
-                    return true;
-                }
-                conditional = SKIPPING_KEYWORDS.contains(String.valueOf(word)) || conditional && !LEXICAL_KEYWORDS.contains(String.valueOf(word));
-                head |= HEADED_KEYWORDS.contains(String.valueOf(word));
-            } else if (value == '(' || value == '[' || value == '{') {
-                boolean block = value == '{' && (previous == '\0' || ");{}".indexOf(previous) >= 0 || BLOCK_KEYWORDS.contains(String.valueOf(previousWord)));
-                frames.push(new Frame(cursor, conditional, head && value == '(', block));
-                head &= value != '(';
-                conditional = false;
-            } else if (value == ')' || value == ']' || value == '}') {
-                Frame frame = frames.poll();
-                // The head of if/for/switch always runs; its body does not, until a closing block ends the statement.
-                conditional = frame != null && !frame.block() && (frame.conditional() || frame.head());
-            } else if (value == ';') {
-                // Only the first clause of a C-style for head is certain to run.
-                conditional = frames.peek() != null && frames.peek().head();
-            } else if (value == '?' || (value == '&' || value == '|') && next < position && script.charAt(next) == value) {
-                conditional = true;
-            }
-            previous = script.charAt(next - 1);
-            previousWord = word;
-            cursor = next;
-        }
-        return conditional || frames.stream().anyMatch(frame -> frame.conditional() || closesIntoBinding(script, frame.open()));
-    }
-
-    /** Defaults in parameter lists and destructuring patterns run only when their value is missing. */
-    private static boolean closesIntoBinding(String script, int open) {
-        char value = script.charAt(open);
-        int close = value == '(' ? CodexExecHistoryReplay.findMatchingParenthesisEnd(script, open)
-                : value == '[' ? CodexExecHistoryReplay.findMatchingArrayEnd(script, open) : CodexExecHistoryReplay.findMatchingObjectEnd(script, open);
-        int next = close < open ? script.length() : CodexExecHistoryReplay.skipTrivia(script, close + 1, script.length());
-        return script.startsWith("=>", next) || value != '(' && script.startsWith("=", next) && !script.startsWith("==", next);
-    }
-
-    private static int expressionEnd(String script, int start) {
-        int end = start;
-        int depth = 0;
-        while (end < script.length()) {
-            char value = script.charAt(end);
-            if (value == '\'' || value == '"' || value == '`') {
-                end = CodexExecHistoryReplay.skipJavaScriptString(script, end);
-                continue;
-            }
-            if (value == '/') {
-                // A delimiter inside a comment does not end the initializer.
-                end = Math.max(end + 1, CodexExecHistoryReplay.skipTrivia(script, end, script.length()));
-                continue;
-            }
-            if (value == '(' || value == '[' || value == '{') {
-                depth++;
-            } else if (value == ')' || value == ']' || value == '}') {
-                depth--;
-            } else if (value == ';' && depth == 0) {
-                return end;
-            }
-            end++;
-        }
-        return -1;
+        return CodexExecSourceOrder.reachesCallInSourceOrder(script, position);
     }
 }

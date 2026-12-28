@@ -12,12 +12,13 @@
  *
  * Marked by the send path (executeMessage), cleared when the dispatched
  * turn's stream actually starts or when a genuine error snapshot lands.
- * Only cleanup immunity is time-boxed. Keep the submission identity until a
+ * Only unidentified resets need a time limit. Keep the submission identity until a
  * terminal event retires it: a large error snapshot can arrive after immunity
  * expires, following the only loading reset that was suppressed during boot.
  */
 
 import { sendBridgeEvent } from './bridge';
+import { isSessionTransitionPreparing } from './sessionTransitionState';
 
 const PENDING_STREAM_IMMUNITY_MS = 8000;
 
@@ -26,6 +27,39 @@ export const SYNC_LOADING_STATE_EVENT = 'sync_loading_state';
 
 let loadingResyncTimer: ReturnType<typeof setTimeout> | null = null;
 let loadingResyncMarkedAt: number | undefined;
+
+// Node verification runs after the browser hands work to the bridge but
+// before the host starts a turn. Retain only that submission until startup.
+let pendingPreflight: { id: string; rollback: () => void; restore?: () => void } | undefined;
+
+export function trackSendPreflight(id: string, rollback: () => void): void {
+  if (window.__pendingStreamStartAt != null) pendingPreflight = { id, rollback };
+}
+
+export function acceptSendPreflight(id: string): void {
+  if (pendingPreflight?.id === id) pendingPreflight = undefined;
+}
+
+export function pendingSendPreflightId(): string | undefined {
+  return pendingPreflight?.id;
+}
+
+export function hasPendingSendPreflight(): boolean {
+  return pendingPreflight !== undefined;
+}
+
+export function restoreOnPreflightRejection(restore: () => void): void {
+  if (pendingPreflight) pendingPreflight.restore = restore;
+}
+
+export function rejectSendPreflight(id: string): boolean {
+  const pending = pendingPreflight;
+  if (pending?.id !== id) return false;
+  pendingPreflight = undefined;
+  pending.restore?.();
+  pending.rollback();
+  return true;
+}
 
 declare global {
   interface Window {
@@ -44,19 +78,21 @@ function cancelLoadingResync(): void {
 
 export function markPendingStreamStart(clientMessageId?: string): void {
   cancelLoadingResync();
+  pendingPreflight = undefined;
   window.__pendingStreamStartAt = Date.now();
   window.__pendingStreamClientMessageId = clientMessageId;
 }
 
 export function clearPendingStreamStart(): void {
   cancelLoadingResync();
+  pendingPreflight = undefined;
   window.__pendingStreamStartAt = undefined;
   window.__pendingStreamClientMessageId = undefined;
 }
 
 /**
- * Whether late backend cleanup echoes must not reset the loading state right
- * now: a dispatched turn is still waiting for its stream to start.
+ * The initial wait also protects unresolved tools in the current turn
+ * during a history refresh, even while a session swap is being prepared.
  */
 export function isPendingStreamStartActive(): boolean {
   const since = window.__pendingStreamStartAt;
@@ -64,6 +100,19 @@ export function isPendingStreamStartActive(): boolean {
     return false;
   }
   return Date.now() - since < PENDING_STREAM_IMMUNITY_MS;
+}
+
+/** Suppress a reset when it could release a newer pending submission. */
+export function shouldSuppressLoadingReset(streamId?: string): boolean {
+  // Until the host confirms this exact submission, even an unnumbered
+  // reset during session preparation can belong to the preceding turn.
+  if (hasPendingSendPreflight()) return true;
+  // An older stream cannot release a pending request until the host
+  // accepts the swap, even if startup has already outlasted the timer.
+  if (streamId && streamId !== '0') return window.__pendingStreamStartAt != null;
+  // A startup failure (ID zero) or a legacy reset can end the outgoing
+  // request during preparation. Otherwise keep the original time limit.
+  return !isSessionTransitionPreparing() && isPendingStreamStartActive();
 }
 
 /**

@@ -1,0 +1,406 @@
+/* Permission Dialog V3 Styles - 底部固定栏设计 */
+.permission-dialog-v3 {
+    position: relative;
+    background: var(--bg-elevated);
+    /* 毛玻璃效果 */
+    backdrop-filter: blur(16px);
+    -webkit-backdrop-filter: blur(16px);
+    /* 只有顶部圆角 */
+    border-radius: 12px 12px 0 0;
+    /* 顶部边框强调分隔 */
+    border-top: 1px solid var(--border-secondary);
+    box-shadow: 0 -4px 20px rgba(0, 0, 0, 0.15);
+    /* 全宽 */
+    width: 100%;
+    max-width: 100%;
+    padding: 12px 16px;
+    padding-top: 16px; /* extra space for resize handle */
+    /* 移除原有动画，由 overlay 统一控制 */
+    display: flex;
+    flex-direction: column;
+}
+
+/* Resize handle at the top of the v3 dialog */
+.permission-dialog-v3-resize-handle {
+    position: absolute;
+    top: 0;
+    left: 0;
+    right: 0;
+    height: 6px;
+    cursor: ns-resize;
+    border-radius: 12px 12px 0 0;
+    z-index: 1;
+}
+
+.permission-dialog-v3-resize-handle::after {
+    content: '';
+    position: absolute;
+    top: 2px;
+    left: 50%;
+    transform: translateX(-50%);
+    width: 32px;
+    height: 3px;
+    background: var(--border-secondary);
+    border-radius: 2px;
+    transition: background 0.15s;
+}
+
+.permission-dialog-v3-resize-handle:hover::after {
+    background: var(--accent-primary);
+}
+
+.permission-dialog-v3-header-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    flex-shrink: 0;
+}
+
+.permission-dialog-v3-title {
+    margin: 0;
+    font-size: 15px;
+    font-weight: 600;
+    color: var(--text-secondary);
+    flex: 1;
+    min-width: 0;
+}
+
+.permission-dialog-v3-subtitle {
+    margin: 4px 0 14px 0;
+    font-size: 12px;
+    color: var(--text-muted);
+    flex-shrink: 0;
+}
+
+.permission-dialog-v3-command-box {
+    background: var(--bg-primary);
+    border: 1px solid var(--border-primary);
+    border-radius: 8px;
+    margin-bottom: 14px;
+    overflow: hidden;
+    /* Allow command box to grow when dialog is resized */
+    flex: 1 1 auto;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+}
+
+.permission-dialog-v3-command-header {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    padding: 10px 12px;
+    border-bottom: 1px solid var(--border-primary);
+    flex-shrink: 0;
+}
+
+.permission-dialog-v3-command-header .command-path {
+    font-family: var(--idea-editor-font-family, monospace);
+    font-size: 12px;
+    color: var(--text-primary);
+    flex: 1;
+    min-width: 0;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    margin-right: 8px;
+}
+
+.permission-dialog-v3-command-header .command-arrow {
+    color: var(--color-success);
+    margin-right: 6px;
+}
+
+.permission-dialog-v3-command-header .command-toggle {
+    background: none;
+    border: none;
+    color: var(--text-muted);
+    font-size: 14px;
+    cursor: pointer;
+    padding: 4px;
+    border-radius: 4px;
+    transition: color 0.15s, background 0.15s;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+}
+
+.permission-dialog-v3-command-header .command-toggle:hover {
+    color: var(--text-secondary);
+    background: var(--bg-hover);
+}
+
+.permission-dialog-v3-command-header .command-toggle .codicon {
+    font-size: 14px;
+}
+
+.permission-dialog-v3-command-content {
+    max-height: 300px; /* default max height, overridden when dialog is resized */
+    overflow-y: auto;
+    padding: 10px 12px;
+    /* Allow content to grow when dialog is resized */
+    flex: 1 1 auto;
+    min-height: 0;
+}
+
+.permission-dialog-v3-command-content .markdown-content {
+    font-size: 13px;
+    max-height: none;
+}
+
+.permission-dialog-v3-command-content .markdown-content pre {
+    margin: 0;
+    font-family: var(--idea-editor-font-family, monospace);
+    font-size: 12px;
+    line-height: 1.5;
+    white-space: pre-wrap;
+    word-break: break-all;
+}
+
+.codex-file-approval-preview {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+}
+
+.codex-file-approval-preview > p {
+    margin: 0;
+    color: var(--text-muted);
+}
+
+.codex-file-approval-card {
+    overflow: hidden;
+    border: 1px solid var(--border-primary);
+    border-radius: 6px;
+    background: var(--bg-secondary);
+}
+
+.codex-file-approval-header {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 7px 9px;
+    border-bottom: 1px solid var(--border-primary);
+    font-family: var(--idea-editor-font-family, monospace);
+    font-size: 12px;
+}
+
+.codex-file-approval-kind {
+    flex: 0 0 auto;
+    color: var(--text-muted);
+    text-transform: uppercase;
+}
+
+.codex-file-approval-path {
+    min-width: 0;
+    flex: 1;
+    overflow: hidden;
+    color: var(--text-primary);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.codex-file-approval-stats {
+    display: flex;
+    flex: 0 0 auto;
+    gap: 6px;
+}
+
+.codex-file-approval-stats .additions {
+    color: var(--diff-added-accent);
+}
+
+.codex-file-approval-stats .deletions {
+    color: var(--diff-deleted-accent);
+}
+
+.codex-file-approval-empty {
+    margin: 0;
+    padding: 10px;
+    color: var(--text-muted);
+}
+
+.permission-dialog-v3-options {
+    display: flex;
+    /* 改为横排布局 */
+    flex-direction: row;
+    gap: 8px;
+    /* 按钮靠右对齐 */
+    justify-content: flex-end;
+    flex-shrink: 0;
+}
+
+.permission-dialog-v3-option {
+    display: flex;
+    justify-content: center;
+    align-items: center;
+    gap: 6px;
+    background: var(--bg-hover);
+    border: 1px solid var(--border-secondary);
+    border-radius: 6px;
+    /* 调整为适合横排的 padding */
+    padding: 8px 14px;
+    color: var(--text-primary);
+    font-size: 13px;
+    cursor: pointer;
+    transition: all 0.15s;
+    text-align: center;
+    /* 不要撑满，自然宽度 */
+    flex: 0 0 auto;
+}
+
+.permission-dialog-v3-option:hover {
+    background: var(--bg-active);
+    border-color: var(--border-hover);
+}
+
+.permission-dialog-v3-option.selected {
+    background: var(--accent-primary);
+    border-color: var(--accent-primary);
+    color: #ffffff;
+}
+
+.permission-dialog-v3-option.selected:hover {
+    background: var(--accent-primary-hover);
+    border-color: var(--accent-primary-hover);
+}
+
+.permission-dialog-v3-option .option-text {
+    font-weight: 500;
+}
+
+.permission-dialog-v3-option .option-key {
+    font-size: 11px;
+    font-weight: 400;
+    color: var(--text-muted);
+    background: var(--bg-elevated);
+    padding: 2px 8px;
+    border-radius: 4px;
+}
+
+.permission-dialog-v3-option.selected .option-key {
+    color: rgba(255, 255, 255, 0.7);
+    background: rgba(255, 255, 255, 0.15);
+}
+
+/* Command prefix / host a rule button would allow; long prefixes are
+   truncated and the full text stays available on hover. */
+.permission-dialog-v3-option .option-detail {
+    max-width: 16em;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-family: var(--idea-editor-font-family, monospace);
+    font-size: 12px;
+    padding: 1px 6px;
+    border-radius: 4px;
+    background: var(--bg-elevated);
+}
+
+.permission-dialog-v3-option.selected .option-detail {
+    background: rgba(255, 255, 255, 0.15);
+}
+
+@media (max-width: 450px) {
+    .permission-dialog-v3 {
+        padding: 10px 12px;
+    }
+
+    .permission-dialog-v3-title {
+        font-size: 14px;
+    }
+
+    .permission-dialog-v3-subtitle {
+        margin-bottom: 10px;
+    }
+
+    .permission-dialog-v3-command-box {
+        margin-bottom: 10px;
+    }
+
+    .permission-dialog-v3-command-header {
+        padding: 8px 10px;
+    }
+
+    .permission-dialog-v3-command-content {
+        padding: 8px 10px;
+    }
+
+    .permission-dialog-v3-options {
+        /* 窄屏下仍保持横排，但间距更小 */
+        gap: 6px;
+    }
+
+    .permission-dialog-v3-option {
+        padding: 6px 10px;
+        font-size: 12px;
+    }
+
+    /* 窄屏隐藏快捷键提示 */
+    .permission-dialog-v3-option .option-key {
+        display: none;
+    }
+}
+
+/* Countdown timer display — shared by PermissionDialog v3 */
+.countdown-timer {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 13px;
+    color: var(--text-muted);
+    padding: 4px 10px;
+    border-radius: 4px;
+    background: var(--bg-elevated);
+    border: 1px solid var(--border-secondary);
+    transition: all 0.3s ease;
+}
+
+.countdown-timer .codicon {
+    font-size: 14px;
+}
+
+.countdown-time {
+    font-variant-numeric: tabular-nums;
+    min-width: 40px;
+    text-align: center;
+}
+
+/* Countdown warning state */
+.countdown-timer.warning {
+    color: var(--text-warning);
+    background: rgba(204, 167, 0, 0.1);
+    border-color: var(--text-warning);
+    animation: pulse-warning 1s ease-in-out infinite;
+}
+
+@keyframes pulse-warning {
+    0%, 100% { opacity: 1; }
+    50% { opacity: 0.7; }
+}
+
+/* Timeout warning banner */
+.timeout-warning-banner {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 10px 14px;
+    background: rgba(204, 167, 0, 0.15);
+    border: 1px solid var(--text-warning);
+    border-radius: 6px;
+    color: var(--text-warning);
+    font-size: 13px;
+    margin: -8px 0 0 0;
+    animation: slideIn 0.3s ease-out;
+}
+
+.timeout-warning-banner .codicon {
+    font-size: 16px;
+    flex-shrink: 0;
+}
+
+@keyframes slideIn {
+    from { transform: translateY(-10px); opacity: 0; }
+    to { transform: translateY(0); opacity: 1; }
+}

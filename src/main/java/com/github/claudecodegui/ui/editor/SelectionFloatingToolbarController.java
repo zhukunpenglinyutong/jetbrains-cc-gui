@@ -40,6 +40,7 @@ import com.intellij.openapi.util.IconLoader;
 import com.intellij.ui.JBColor;
 import com.intellij.ui.awt.RelativePoint;
 import com.intellij.util.Alarm;
+import com.intellij.util.messages.Topic;
 import com.intellij.util.ui.JBUI;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
@@ -71,6 +72,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 @Service(Service.Level.PROJECT)
 public final class SelectionFloatingToolbarController implements Disposable {
 
+    public static final Topic<Runnable> ENABLED_CHANGED = Topic.create("CC GUI selection toolbar", Runnable.class);
     private static final Logger LOG = Logger.getInstance(SelectionFloatingToolbarController.class);
     static final String SEND_SELECTION_ACTION_ID = "ClaudeCodeGUI.SendSelectionToTerminalAction";
     static final String ASK_GUI_ACTION_ID = "ClaudeCodeGUI.QuickFixWithClaudeAction";
@@ -83,6 +85,7 @@ public final class SelectionFloatingToolbarController implements Disposable {
     private static final int VIEWPORT_MARGIN_PX = 8;
     private static final int OBSTACLE_GAP_PX = 6;
     private static final String ENABLED_KEY = "ccgui.selectionFloatingToolbar.enabled";
+    private static final boolean DEFAULT_ENABLED = false;
 
     private static final Color TOOLBAR_BG = JBColor.namedColor(
             "Editor.Toolbar.background",
@@ -110,7 +113,7 @@ public final class SelectionFloatingToolbarController implements Disposable {
 
     public SelectionFloatingToolbarController(@NotNull Project project) {
         this.project = project;
-        this.enabled = PropertiesComponent.getInstance(project).getBoolean(ENABLED_KEY, true);
+        this.enabled = PropertiesComponent.getInstance(project).getBoolean(ENABLED_KEY, DEFAULT_ENABLED);
         this.showAlarm = new Alarm(Alarm.ThreadToUse.SWING_THREAD, this);
         this.repositionAlarm = new Alarm(Alarm.ThreadToUse.SWING_THREAD, this);
     }
@@ -121,11 +124,15 @@ public final class SelectionFloatingToolbarController implements Disposable {
     }
 
     public void setEnabled(boolean enabled) {
+        if (this.enabled == enabled) {
+            return;
+        }
+        PropertiesComponent.getInstance(project).setValue(ENABLED_KEY, enabled, DEFAULT_ENABLED);
         this.enabled = enabled;
-        PropertiesComponent.getInstance(project).setValue(ENABLED_KEY, enabled, true);
         if (!enabled) {
             tracker.clear();
         }
+        project.getMessageBus().syncPublisher(ENABLED_CHANGED).run();
     }
 
     // --- Event subscriptions ---

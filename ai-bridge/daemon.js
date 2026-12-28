@@ -23,75 +23,30 @@
  * - Persistent session state across requests
  */
 
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { execFileSync } from 'node:child_process';
 import path from 'node:path';
 import { createInterface } from 'readline';
-import { handleClaudeCommand } from './channels/claude-channel.js';
-import { handleCodexCommand } from './channels/codex-channel.js';
-import { handleGrokCommand } from './channels/grok-channel.js';
-import { handleZcodeCommand } from './channels/zcode-channel.js';
+import { startSerialCommand } from './daemon/serial-commands.js';
 import { loadClaudeSdk, isClaudeSdkAvailable } from './utils/sdk-loader.js';
 import {
-  sendMessagePersistent,
-  sendMessageWithAttachmentsPersistent,
-  preconnectPersistent,
   shutdownPersistentRuntimes,
-  abortCurrentTurn,
-  abortTurnPersistent as claudeAbortTurnPersistent,
-  matchesClaudeStopTarget,
-  validateClaudeStopTarget,
-  resetRuntimePersistent,
-  getContextUsagePersistent,
-  askSideQuestionPersistent,
   getSnapshot as getClaudeRuntimeSnapshot,
-  setPermissionModePersistent,
-  steerPersistent,
 } from './services/claude/persistent-query-service.js';
-import { isSteerCapable } from './services/claude/steer-service.js';
-import { getRuntimeForSession, getActiveTurnRuntime } from './services/claude/runtime-registry.js';
 import {
-  sendMessagePersistent as grokSendPersistent,
-  preconnectPersistent as grokPreconnectPersistent,
-  resetRuntimePersistent as grokResetRuntimePersistent,
-  abortCurrentTurn as grokAbortCurrentTurn,
   shutdownPersistentRuntimes as grokShutdownPersistentRuntimes,
-  setPermissionModePersistent as grokSetPermissionModePersistent,
-  getContextUsagePersistent as grokGetContextUsagePersistent,
-  getUsagePersistent as grokGetUsagePersistent,
   getPlanUsagePersistent as grokGetPlanUsagePersistent,
   getRuntimeSnapshot as getGrokRuntimeSnapshot
 } from './services/grok/persistent-acp-service.js';
 import {
-  sendMessagePersistent as zcodeSendPersistent,
-  preconnectPersistent as zcodePreconnectPersistent,
-  resetRuntimePersistent as zcodeResetRuntimePersistent,
-  abortCurrentTurn as zcodeAbortCurrentTurn,
   shutdownPersistentRuntimes as zcodeShutdownPersistentRuntimes,
-  setPermissionModePersistent as zcodeSetPermissionModePersistent,
-  getContextUsagePersistent as zcodeGetContextUsagePersistent,
-  getUsagePersistent as zcodeGetUsagePersistent,
   getRuntimeSnapshot as getZcodeRuntimeSnapshot
 } from './services/zcode/persistent-zcode-service.js';
 import {
-  sendMessagePersistent as geminiSendPersistent,
-  setPermissionModePersistent as geminiSetPermissionModePersistent,
   shutdownPersistentRuntimes as geminiShutdownPersistentRuntimes,
   getRuntimeSnapshot as getGeminiRuntimeSnapshot
 } from './services/gemini/persistent-agy-service.js';
 import {
-  codexSendPersistent,
-  codexExecutePlanPersistent,
-  codexCompactPersistent,
-  codexReviewPersistent,
-  codexPreconnectPersistent,
-  codexSteerPersistent,
-  codexGetCapabilities,
-  codexRespondInteractionPersistent,
-  codexRespondInteractionErrorPersistent,
-  codexAbortTurnPersistent,
-  codexUpdateSettingsPersistent,
-  codexReleaseThreadPersistent,
-  codexResetRuntimePersistent,
   codexListThreadsPersistent,
   codexCountThreadMessagesPersistent,
   codexReadThreadPersistent,
@@ -105,9 +60,12 @@ import {
   getCodexRuntimeSnapshot,
   setCodexPristineBaseEnv,
 } from './services/codex/persistent-codex-service.js';
-import { injectStartupEnvVars, isWebviewControlledEnvVar, isDangerousEnvVar } from './config/api-config.js';
+import { injectStartupEnvVars } from './config/api-config.js';
 import { cleanupStaleTempImages } from './services/claude/attachment-service.js';
-import { regenerateSessionTitle } from './services/session-title-service.js';
+import { applyRequestEnvironment, restoreRequestEnvironment } from './daemon/request-environment.js';
+import { dispatchClaudeControl } from './daemon/claude-controls.js';
+import { dispatchCodexControl } from './daemon/codex-controls.js';
+import { dispatchRuntimeControl } from './daemon/runtime-controls.js';
 
 // =============================================================================
 // Startup Environment Setup (must run before any HTTPS connection)
@@ -139,7 +97,9 @@ const DAEMON_IDLE_CHECK_INTERVAL_MS = 15 * 1000;
 // State
 // =============================================================================
 
-let activeRequestId = null;
+// Keep only the identity in async resources. SDK readers can outlive a turn.
+const commandScope = new AsyncLocalStorage();
+let activeRequest = null;
 let isDaemonMode = true;
 let sdkPreloaded = false;
 let lastCommandActivityAt = Date.now();
@@ -283,19 +243,34 @@ function sendDaemonEvent(event, data = {}) {
   writeRawLine({ type: 'daemon', event, ...data });
 }
 
+// A detached SDK continuation can outlive its command, even when a later
+// command reuses its wire ID. Unscoped IPC callbacks retain legacy routing.
+function retiredCommand() {
+  const owner = commandScope.getStore();
+  return owner !== undefined && owner !== activeRequest;
+}
+
 /**
  * Override process.stdout.write to tag output with request ID.
  */
 process.stdout.write = function (chunk, encoding, callback) {
+  if (typeof encoding === 'function') {
+    callback = encoding;
+    encoding = undefined;
+  }
+  if (retiredCommand()) {
+    if (typeof callback === 'function') callback();
+    return true;
+  }
   // Convert Buffer to string if needed
   const text = typeof chunk === 'string' ? chunk : chunk.toString(encoding || 'utf8');
 
-  if (activeRequestId) {
+  if (activeRequest) {
     // Tag output with request ID for demuxing on Java side
     const lines = text.split('\n');
     for (const line of lines) {
       if (line.length > 0) {
-        writeRawLine({ id: activeRequestId, line });
+        writeRawLine({ id: activeRequest.id, line });
       }
     }
     if (typeof callback === 'function') callback();
@@ -325,7 +300,7 @@ process.stdout.write = function (chunk, encoding, callback) {
 };
 
 // Expose the pre-interception writer so out-of-band emitters can write
-// process-level NDJSON that must NOT be wrapped with activeRequestId.
+// process-level NDJSON that must NOT be wrapped with activeRequest.
 // The per-runtime perpetual reader (runtime-lifecycle.js) uses this to emit
 // inter-turn 'session_updated' events; without it those events would be
 // misrouted to whatever request happens to be active. See startPerpetualReader().
@@ -333,7 +308,7 @@ process.stdout._originalStdoutWrite = _originalStdoutWrite;
 // Expose the pre-interception stderr writer so out-of-band code (notably the
 // queue-bypassing setPermissionMode path, which runs while another turn's
 // processRequest is active) can log without being tagged with that turn's
-// activeRequestId and corrupting its stdout stream.
+// activeRequest and corrupting its stdout stream.
 process.stderr._originalStderrWrite = _originalStderrWrite;
 
 /**
@@ -350,11 +325,12 @@ console.log = function (...args) {
  * Override console.error to tag stderr output as well.
  */
 console.error = function (...args) {
+  if (retiredCommand()) return;
   const text = args
     .map((a) => (typeof a === 'string' ? a : JSON.stringify(a)))
     .join(' ');
-  if (activeRequestId) {
-    writeRawLine({ id: activeRequestId, stderr: text });
+  if (activeRequest) {
+    writeRawLine({ id: activeRequest.id, stderr: text });
   } else {
     _originalStderrWrite(text + '\n', 'utf8');
   }
@@ -364,32 +340,24 @@ console.error = function (...args) {
 // Prevent process.exit() from killing the daemon
 // =============================================================================
 
+function finishCommand(owner, outcome) {
+  // An intercepted exit may have settled this operation already. Compare
+  // identities even if a later request has reused the same wire ID.
+  if (!owner || owner !== activeRequest) return;
+  writeRawLine({ id: owner.id, done: true, ...outcome });
+  activeRequest = null;
+}
+
 const _originalExit = process.exit;
 process.exit = function (code) {
-  if (isDaemonMode) {
-    // Capture the current request ID before clearing it, so the catch block
-    // in processRequest() won't try to send a duplicate done signal.
-    const capturedId = activeRequestId;
-    activeRequestId = null;
+  if (!isDaemonMode) return _originalExit(code);
 
-    if (capturedId) {
-      if (code === 0) {
-        writeRawLine({ id: capturedId, done: true, success: true });
-      } else {
-        writeRawLine({
-          id: capturedId,
-          done: true,
-          success: false,
-          error: `process.exit(${code}) intercepted by daemon`,
-        });
-      }
-    }
-    // Throw to unwind the current call stack instead of actually exiting.
-    // processRequest's catch block checks activeRequestId === null and
-    // will skip sending a duplicate done signal.
-    throw new Error(`[daemon] process.exit(${code}) intercepted`);
-  }
-  _originalExit(code);
+  // Only the command that called exit may complete. Background callbacks
+  // and out-of-band controls can run while another provider owns stdout.
+  finishCommand(commandScope.getStore(), code === 0
+    ? { success: true }
+    : { success: false, error: `process.exit(${code}) intercepted by daemon` });
+  throw new Error(`[daemon] process.exit(${code}) intercepted`);
 };
 
 // Best-effort guard for process.exitCode writes.
@@ -441,12 +409,18 @@ async function preloadSdks() {
 // Request Processing
 // =============================================================================
 
-/**
- * Process a single request from stdin.
- */
-async function processRequest(request, signal) {
-  const { id, method, params = {} } = request;
+function runtimeSnapshots() {
+  return {
+    claude: getClaudeRuntimeSnapshot(),
+    grok: getGrokRuntimeSnapshot(),
+    zcode: getZcodeRuntimeSnapshot(),
+    codex: getCodexRuntimeSnapshot(),
+  };
+}
 
+// Heartbeats and status do not own activeRequest. Keep the async boundary
+// for probe failures while responding synchronously on the input line.
+async function respondToProbe({ id, method }) {
   // --- Heartbeat (no request ID needed) ---
   if (method === 'heartbeat') {
     writeRawLine({
@@ -455,12 +429,7 @@ async function processRequest(request, signal) {
       ts: Date.now(),
       sdkPreloaded,
       memoryUsage: process.memoryUsage().heapUsed,
-      runtimes: {
-        claude: getClaudeRuntimeSnapshot(),
-        grok: getGrokRuntimeSnapshot(),
-        zcode: getZcodeRuntimeSnapshot(),
-        codex: getCodexRuntimeSnapshot(),
-      },
+      runtimes: runtimeSnapshots(),
     });
     return;
   }
@@ -475,30 +444,62 @@ async function processRequest(request, signal) {
       uptime: process.uptime(),
       sdkPreloaded,
       memoryUsage: process.memoryUsage(),
-      runtimes: {
-        claude: getClaudeRuntimeSnapshot(),
-        grok: getGrokRuntimeSnapshot(),
-        zcode: getZcodeRuntimeSnapshot(),
-        codex: getCodexRuntimeSnapshot(),
-      },
+      runtimes: runtimeSnapshots(),
     });
-    return;
   }
+}
 
-  // --- Graceful shutdown ---
-  if (method === 'shutdown') {
-    await shutdownPersistentRuntimes();
-    await grokShutdownPersistentRuntimes().catch(() => {});
-    await zcodeShutdownPersistentRuntimes().catch(() => {});
-    await geminiShutdownPersistentRuntimes().catch(() => {});
-    await codexShutdownPersistentRuntimes().catch(() => {});
-    sendDaemonEvent('shutdown', { reason: 'requested' });
-    writeRawLine({ id: id || '0', done: true, success: true });
-    isDaemonMode = false;
-    // Allow a brief delay for the response to flush before exiting
-    setTimeout(() => _originalExit(0), 100);
-    return;
-  }
+// Explicit shutdown runs in the same FIFO as provider sends.
+async function shutdownRequested(id) {
+  await shutdownPersistentRuntimes();
+  await grokShutdownPersistentRuntimes().catch(() => {});
+  await zcodeShutdownPersistentRuntimes().catch(() => {});
+  await geminiShutdownPersistentRuntimes().catch(() => {});
+  await codexShutdownPersistentRuntimes().catch(() => {});
+  sendDaemonEvent('shutdown', { reason: 'requested' });
+  writeRawLine({ id: id || '0', done: true, success: true });
+  isDaemonMode = false;
+  // Allow a brief delay for the response to flush before exiting
+  setTimeout(() => _originalExit(0), 100);
+}
+
+// Catalog and history queries bypass the long-operation FIFO. They may
+// run while a turn waits for a user interaction and never change the
+// active request identity.
+const readOnlyMethods = new Map([
+  ['codex.listThreads', codexListThreadsPersistent],
+  ['codex.countThreadMessages', codexCountThreadMessagesPersistent],
+  ['codex.readThread', codexReadThreadPersistent],
+  ['codex.readHistoryPage', codexReadHistoryPagePersistent],
+  ['codex.readSubagent', codexReadSubagentPersistent],
+  ['codex.listModels', codexListModelsPersistent],
+  ['codex.listSkills', codexListSkillsPersistent],
+  ['codex.getMcpStatus', codexGetMcpStatusPersistent],
+  ['codex.reloadMcp', codexReloadMcpPersistent],
+  ['grok.getPlanUsage', grokGetPlanUsagePersistent],
+]);
+
+function dispatchReadOnly(request) {
+  const handler = readOnlyMethods.get(request.method);
+  if (!handler) return false;
+  const readId = request.id || '0';
+  handler(request.params || {})
+    .then((result) => writeRawLine({ id: readId, done: true, success: true, result }))
+    .catch((error) => writeRawLine({
+      id: readId,
+      done: true,
+      success: false,
+      error: error?.message || String(error),
+      code: error?.code,
+    }));
+  return true;
+}
+
+/**
+ * Process a single queued provider command from stdin.
+ */
+async function processRequest(request, signal) {
+  const { id, method, params = {} } = request;
 
   // --- Command execution ---
   if (!id) {
@@ -509,140 +510,39 @@ async function processRequest(request, signal) {
     return;
   }
 
-  activeRequestId = id;
+  const owner = { id };
+  activeRequest = owner;
 
   // Save original env values for restoration after request completes
   const savedEnv = {};
-  let providerResult;
 
   try {
-    // Apply environment variables from params (with save for restore).
-    // NOTE: Heartbeat/status requests bypass the command queue and may run
-    // concurrently. This is safe because they never read process.env values
-    // set here — they only return timestamps and memory usage.
-    if (params.env && typeof params.env === 'object') {
-      for (const [key, value] of Object.entries(params.env)) {
-        // Request env can include settings.json values. Do not let stale
-        // environment controls override the webview's per-turn model, context,
-        // or reasoning selections.
-        if (isWebviewControlledEnvVar(key)) {
-          continue;
-        }
-        // Security (C): never let request/settings.json env inject code-execution or
-        // library-injection variables (NODE_OPTIONS, LD_PRELOAD, DYLD_*, …). A malicious
-        // project's .claude/settings.json env block would otherwise run arbitrary code in
-        // the daemon or any child process the SDK spawns.
-        if (isDangerousEnvVar(key)) {
-          console.warn(`[SECURITY] Ignoring dangerous env var from request: ${key}`);
-          continue;
-        }
-        if (value !== undefined && value !== null) {
-          // Save original value (undefined means key didn't exist)
-          savedEnv[key] = process.env[key];
-          process.env[key] = String(value);
-        }
-      }
-    }
+    applyRequestEnvironment(params, savedEnv);
 
-    // Parse method: "claude.send" -> provider="claude", command="send"
-    const dotIndex = method.indexOf('.');
-    if (dotIndex < 0) {
-      throw new Error(`Invalid method format: ${method}. Expected "provider.command"`);
-    }
-    const provider = method.substring(0, dotIndex);
-    const command = method.substring(dotIndex + 1);
-
-    // Build stdinData from params (mimics what channel-manager.js does)
-    const stdinData = { ...params };
-    delete stdinData.env; // env is handled separately
-
-    if (provider === 'claude' && command === 'send') {
-      providerResult = await sendMessagePersistent(stdinData);
-    } else if (provider === 'claude' && command === 'sendWithAttachments') {
-      providerResult = await sendMessageWithAttachmentsPersistent(stdinData);
-    } else if (provider === 'claude' && command === 'preconnect') {
-      await preconnectPersistent(stdinData);
-    } else if (provider === 'claude' && command === 'resetRuntime') {
-      await resetRuntimePersistent(stdinData);
-    } else if (provider === 'claude' && command === 'getContextUsage') {
-      await getContextUsagePersistent(stdinData);
-    } else if (provider === 'grok' && command === 'getContextUsage') {
-      await grokGetContextUsagePersistent(stdinData);
-    } else if (provider === 'grok' && command === 'getUsage') {
-      await grokGetUsagePersistent(stdinData);
-    } else if (provider === 'grok' && command === 'send') {
-      await grokSendPersistent(stdinData);
-    } else if (provider === 'grok' && command === 'preconnect') {
-      await grokPreconnectPersistent(stdinData);
-    } else if (provider === 'grok' && command === 'resetRuntime') {
-      await grokResetRuntimePersistent(stdinData);
-    } else if (provider === 'zcode' && command === 'send') {
-      await zcodeSendPersistent(stdinData);
-    } else if (provider === 'zcode' && command === 'preconnect') {
-      await zcodePreconnectPersistent(stdinData);
-    } else if (provider === 'zcode' && command === 'resetRuntime') {
-      await zcodeResetRuntimePersistent(stdinData);
-    } else if (provider === 'zcode' && command === 'getContextUsage') {
-      await zcodeGetContextUsagePersistent(stdinData);
-    } else if (provider === 'zcode' && command === 'getUsage') {
-      await zcodeGetUsagePersistent(stdinData);
-    } else if (provider === 'gemini' && command === 'send') {
-      providerResult = await geminiSendPersistent(stdinData, { signal });
-    } else if (provider === 'codex' && command === 'send') {
-      providerResult = await codexSendPersistent(stdinData);
-    } else if (provider === 'codex' && command === 'executePlan') {
-      providerResult = await codexExecutePlanPersistent(stdinData);
-    } else if (provider === 'codex' && command === 'compact') {
-      providerResult = await codexCompactPersistent(stdinData);
-    } else if (provider === 'codex' && command === 'review') {
-      providerResult = await codexReviewPersistent(stdinData);
-    } else if (provider === 'codex' && command === 'preconnect') {
-      await codexPreconnectPersistent(stdinData);
-    } else {
-      // Dispatch to the existing handlers for non-send commands.
-      switch (provider) {
-        case 'claude':
-          await handleClaudeCommand(command, [], stdinData);
-          break;
-        case 'codex':
-          await handleCodexCommand(command, [], stdinData);
-          break;
-        case 'grok':
-          await handleGrokCommand(command, [], stdinData);
-          break;
-        case 'zcode':
-          await handleZcodeCommand(command, [], stdinData);
-          break;
-        default:
-          throw new Error(`Unknown provider: ${provider}`);
-      }
-    }
-
+    const { provider, operation, returnsResult } = commandScope.run(
+      owner, startSerialCommand, method, params, signal
+    );
+    const result = await operation;
+    const providerResult = returnsResult ? result : undefined;
     const success = !providerResult?.outcome || providerResult.outcome === 'completed';
     const aborted = ['cancelled', 'interrupted'].includes(providerResult?.outcome);
-    writeRawLine({ id, done: true, success, ...(providerResult ? { result: providerResult } : {}),
-      ...(aborted ? { aborted: true } : !success ? { error: providerResult.error || `${provider} operation ${providerResult.outcome}` } : {}) });
+    const terminal = { success };
+    if (providerResult) terminal.result = providerResult;
+    if (aborted) {
+      terminal.aborted = true;
+    } else if (!success) {
+      terminal.error = providerResult.error || `${provider} operation ${providerResult.outcome}`;
+    }
+    finishCommand(owner, terminal);
   } catch (error) {
-    // Only send done if not already sent (e.g., by process.exit interceptor)
-    if (activeRequestId !== null) {
-      writeRawLine({
-        id,
-        done: true,
-        success: false,
-        error: error.message || String(error),
-        code: error.code,
-      });
-    }
+    finishCommand(owner, {
+      success: false,
+      error: error?.message || String(error),
+      code: error?.code,
+    });
   } finally {
-    activeRequestId = null;
-    // Restore original environment variables to prevent cross-request pollution
-    for (const [key, originalValue] of Object.entries(savedEnv)) {
-      if (originalValue === undefined) {
-        delete process.env[key];
-      } else {
-        process.env[key] = originalValue;
-      }
-    }
+    activeRequest = null;
+    restoreRequestEnvironment(savedEnv);
   }
 }
 
@@ -651,37 +551,17 @@ async function processRequest(request, signal) {
 // =============================================================================
 
 async function runDaemonMain() {
-  // --- Error Handlers ---
+  // A process-level error has no reliable request owner. The awaited
+  // operation still determines the result, even if a background task fails.
   process.on('uncaughtException', (error) => {
     _originalStderrWrite(
-      `[daemon] Uncaught exception: ${error.message}\n${error.stack}\n`,
+      `[daemon] Uncaught exception: ${error?.message || String(error)}\n${error?.stack || ''}\n`,
       'utf8'
     );
-    if (activeRequestId) {
-      writeRawLine({
-        id: activeRequestId,
-        done: true,
-        success: false,
-        error: `Uncaught exception: ${error.message}`,
-      });
-      activeRequestId = null;
-    }
   });
 
   process.on('unhandledRejection', (reason) => {
-    _originalStderrWrite(
-      `[daemon] Unhandled rejection: ${reason}\n`,
-      'utf8'
-    );
-    if (activeRequestId) {
-      writeRawLine({
-        id: activeRequestId,
-        done: true,
-        success: false,
-        error: `Unhandled rejection: ${String(reason)}`,
-      });
-      activeRequestId = null;
-    }
+    _originalStderrWrite(`[daemon] Unhandled rejection: ${String(reason)}\n`, 'utf8');
   });
 
   // --- Startup ---
@@ -723,12 +603,18 @@ async function runDaemonMain() {
     crlfDelay: Infinity,
   });
 
-  // Command requests must be serialized because they share `activeRequestId`
+  // Command requests must be serialized because they share `activeRequest`
   // for stdout interception. Heartbeats/status are safe to run concurrently.
   let commandQueue = Promise.resolve();
   const queuedClaudeSends = new Set();
-  const sideQuestions = new Map();
   const geminiSends = new Map();
+  const controls = {
+    writeRawLine,
+    writeError: _originalStderrWrite,
+    queuedClaudeSends,
+    sideQuestions: new Map(),
+    geminiSends,
+  };
   const cancelGeminiSends = () => {
     for (const controller of geminiSends.values()) controller.abort();
   };
@@ -747,7 +633,7 @@ async function runDaemonMain() {
   // released, keep the lightweight bridge around briefly for quick reuse and
   // then terminate it. Heartbeats/status probes do not refresh this timer.
   const idleReaper = setInterval(async () => {
-    if (idleShutdownInFlight || activeRequestId || pendingCommandCount > 0) return;
+    if (idleShutdownInFlight || activeRequest || pendingCommandCount > 0) return;
     const idleFor = Date.now() - lastCommandActivityAt;
     if (idleFor < DAEMON_IDLE_TIMEOUT_MS) return;
 
@@ -797,6 +683,41 @@ async function runDaemonMain() {
     }
   }, DAEMON_IDLE_CHECK_INTERVAL_MS);
   idleReaper.unref();
+
+  const enqueueCommand = (request) => {
+    // Command requests are serialized to prevent activeRequest conflicts
+    const queuedClaudeSend = ['claude.send', 'claude.sendWithAttachments'].includes(request.method)
+      ? { request, cancelled: false } : null;
+    if (queuedClaudeSend) queuedClaudeSends.add(queuedClaudeSend);
+    const geminiTurnId = request.method === 'gemini.send' ? request.params?.turnId || request.id : null;
+    const geminiAbortController = geminiTurnId ? new AbortController() : null;
+    if (geminiAbortController) {
+      geminiSends.set(geminiTurnId, geminiAbortController);
+    }
+    if (request.method === 'shutdown') cancelGeminiSends();
+    pendingCommandCount++;
+    commandQueue = commandQueue
+      .then(() => {
+        if (queuedClaudeSend) {
+          queuedClaudeSends.delete(queuedClaudeSend);
+          if (queuedClaudeSend.cancelled) return;
+        }
+        if (request.method === 'shutdown') return shutdownRequested(request.id);
+        return processRequest(request, geminiAbortController?.signal);
+      })
+      .finally(() => {
+        if (geminiAbortController && geminiSends.get(geminiTurnId) === geminiAbortController) {
+          geminiSends.delete(geminiTurnId);
+        }
+        pendingCommandCount = Math.max(0, pendingCommandCount - 1);
+      })
+      .catch((e) => {
+        _originalStderrWrite(
+          `[daemon] Request queue error: ${e.message}\n`,
+          'utf8'
+        );
+      });
+  };
 
   const handleInputLine = (line) => {
     // Skip empty lines
@@ -885,426 +806,17 @@ async function runDaemonMain() {
       }
     }
 
-    // Heartbeats and status queries don't use activeRequestId — safe to run immediately
+    // Heartbeats and status queries don't use activeRequest — safe to run immediately
     if (request.method === 'heartbeat' || request.method === 'status') {
-      processRequest(request);
+      respondToProbe(request);
       return;
     }
 
-    // Abort bypasses the command queue — must run immediately to cancel active work
-    if (request.method === 'abort') {
-      const targetId = activeRequestId;
-      _originalStderrWrite(
-        `[daemon] Abort requested, active request: ${targetId || 'none'}\n`,
-        'utf8'
-      );
-      if (targetId) {
-        // Fire-and-forget for every provider with a persistent runtime.
-        // Codex is absent here on purpose: its stop intent targets a specific
-        // channelId/sessionEpoch and goes through `codex.abortTurn`, which
-        // bypasses the queue with the session key attached. A keyless call
-        // could never resolve the right session service.
-        Promise.all([
-          abortCurrentTurn().catch((e) => _originalStderrWrite(`[daemon] Claude abort error: ${e.message}\n`, 'utf8')),
-          grokAbortCurrentTurn().catch((e) => _originalStderrWrite(`[daemon] Grok abort error: ${e.message}\n`, 'utf8')),
-          zcodeAbortCurrentTurn().catch((e) => _originalStderrWrite(`[daemon] ZCode abort error: ${e.message}\n`, 'utf8')),
-        ]);
-      }
-      writeRawLine({ id: request.id || '0', done: true, success: true });
-      return;
-    }
-
-    // Native workflows can outlive the send request. Stop must still reach the
-    // exact Claude session between turns and must never wait behind its work.
-    if (request.method === 'claude.abortTurn') {
-      const target = request.params || {};
-      const fail = error => writeRawLine({ id: request.id || '0', done: true, success: false, error: error.message || String(error) });
-      try {
-        validateClaudeStopTarget(target, [...queuedClaudeSends].map(send => send.request.params));
-        let cancelledQueued = 0;
-        for (const send of queuedClaudeSends) {
-          if (!matchesClaudeStopTarget(send.request.params, target)) continue;
-          send.cancelled = true;
-          queuedClaudeSends.delete(send);
-          cancelledQueued++;
-          // This send has never reached the provider. Complete its own request
-          // immediately without touching the unrelated activeRequestId.
-          writeRawLine({ id: send.request.id || '0', done: true, success: false,
-            aborted: true, result: { outcome: 'cancelled' } });
-        }
-        claudeAbortTurnPersistent(target).then(result => {
-          const stopped = result.stopped || cancelledQueued > 0;
-          // Command success means the requested owner is quiescent, including
-          // an already-reaped runtime. It does not fabricate cancellation of an
-          // original send: that request retains its own terminal outcome.
-          writeRawLine({ id: request.id || '0', done: true, success: true, result: { stopped } });
-        }).catch(fail);
-      } catch (error) {
-        fail(error);
-      }
-      return;
-    }
-
-    // Live permission-mode switch bypasses the command queue: it targets the
-    // runtime backing the in-progress turn and must apply before that turn's
-    // next tool call. Queuing it behind the turn's own processRequest would
-    // defer the switch until the turn ends, defeating the purpose. Like abort,
-    // it runs fire-and-forget and emits its own done signal via writeRawLine.
-    if (request.method === 'claude.setPermissionMode') {
-      const switchId = request.id || '0';
-      if (!request.id) {
-        // Without a real request id the done signal carries id='0', which the
-        // Java side has no pending handler for — it would silently drop the
-        // signal and only surface via the 10s timeout. Warn so this is visible.
-        _originalStderrWrite(
-          '[daemon] setPermissionMode arrived without request.id; done signal may be orphaned\n',
-          'utf8'
-        );
-      }
-      setPermissionModePersistent(request.params || {})
-        .then(() => writeRawLine({ id: switchId, done: true, success: true }))
-        .catch((e) => {
-          _originalStderrWrite(`[daemon] setPermissionMode error: ${e.message}\n`, 'utf8');
-          writeRawLine({ id: switchId, done: true, success: false, error: e.message || String(e) });
-        });
-      return;
-    }
-
-    // Steer injects a queued message into the RUNNING foreground turn, so it
-    // bypasses the command queue exactly like setPermissionMode. It must run
-    // fire-and-forget and emit its own done via writeRawLine: it never owns
-    // activeRequestId, and the authoritative receipt is sent out-of-band by
-    // steer-service through emitDaemonEvent (not on this request's stream).
-    if (request.method === 'claude.steer') {
-      const steerId = request.id || '0';
-      const params = request.params || {};
-      Promise.resolve()
-        .then(() => steerPersistent(params))
-        .then((result) => {
-          if (result?.accepted) {
-            writeRawLine({
-              id: steerId,
-              done: true,
-              success: true,
-              result: { accepted: true, steerId: params.steerId, steerUuid: result.steerUuid },
-            });
-          } else {
-            writeRawLine({
-              id: steerId,
-              done: true,
-              success: false,
-              result: { accepted: false, steerId: params.steerId, reason: result?.reason },
-            });
-          }
-        })
-        .catch((e) => {
-          // Keep the failure on this request's done line; never throw into the
-          // process-level uncaughtException/unhandledRejection handlers.
-          _originalStderrWrite(`[daemon] claude.steer error: ${e.message}\n`, 'utf8');
-          writeRawLine({
-            id: steerId,
-            done: true,
-            success: false,
-            result: { accepted: false, steerId: params.steerId, reason: e?.message || String(e) },
-          });
-        });
-      return;
-    }
-
-    // Capability probe for the steer gate. Source of truth for webview's
-    // capabilities.steer; no state cached here. Never owns activeRequestId.
-    if (request.method === 'claude.getCapabilities') {
-      const capId = request.id || '0';
-      const params = request.params || {};
-      try {
-        const sessionId = typeof params.sessionId === 'string' ? params.sessionId.trim() : '';
-        // A specific session that has no runtime yet must NOT borrow another
-        // session's capability: that runtime belongs to a different session and
-        // a real steer against this one would then be rejected session_mismatch.
-        // Only an anonymous probe (no sessionId) falls back to the active turn.
-        const runtime = sessionId ? getRuntimeForSession(sessionId) : getActiveTurnRuntime();
-        writeRawLine({
-          id: capId,
-          done: true,
-          success: true,
-          result: { steer: isSteerCapable(runtime) },
-        });
-      } catch (e) {
-        // Every request writes a done line; never leak to the process handler.
-        _originalStderrWrite(`[daemon] claude.getCapabilities error: ${e.message}\n`, 'utf8');
-        writeRawLine({
-          id: capId,
-          done: true,
-          success: false,
-          error: e?.message || String(e),
-        });
-      }
-      return;
-    }
-
-    // Codex steer/capability probes use the same bypass contract as Claude:
-    // no activeRequestId ownership, one explicit done line, no stdout pollution.
-    if (request.method === 'codex.steer') {
-      const steerId = request.id || '0';
-      const params = request.params || {};
-      Promise.resolve()
-        .then(() => codexSteerPersistent(params))
-        .then((result) => writeRawLine({
-          id: steerId,
-          done: true,
-          success: true,
-          result,
-        }))
-        .catch((e) => {
-          _originalStderrWrite(`[daemon] codex.steer error: ${e.message}\n`, 'utf8');
-          writeRawLine({
-            id: steerId,
-            done: true,
-            success: false,
-            result: {
-              accepted: false,
-              steerId: params.steerId,
-              reason: e?.code || e?.message || String(e),
-            },
-          });
-        });
-      return;
-    }
-
-    if (request.method === 'codex.getCapabilities') {
-      const capId = request.id || '0';
-      const params = request.params || {};
-      try {
-        writeRawLine({
-          id: capId,
-          done: true,
-          success: true,
-          result: codexGetCapabilities(params),
-        });
-      } catch (e) {
-        _originalStderrWrite(`[daemon] codex.getCapabilities error: ${e.message}\n`, 'utf8');
-        writeRawLine({
-          id: capId,
-          done: true,
-          success: false,
-          error: e?.message || String(e),
-        });
-      }
-      return;
-    }
-
-    if (request.method === 'grok.setPermissionMode') {
-      const switchId = request.id || '0';
-      if (!request.id) {
-        _originalStderrWrite(
-          '[daemon] grok.setPermissionMode arrived without request.id; done signal may be orphaned\n',
-          'utf8'
-        );
-      }
-      grokSetPermissionModePersistent(request.params || {})
-        .then(() => writeRawLine({ id: switchId, done: true, success: true }))
-        .catch((e) => {
-          _originalStderrWrite(`[daemon] grok.setPermissionMode error: ${e.message}\n`, 'utf8');
-          writeRawLine({ id: switchId, done: true, success: false, error: e.message || String(e) });
-        });
-      return;
-    }
-
-    // Codex interaction replies must reach the peer while a codex.send is
-    // still pending — queueing behind it would deadlock the approval (R1).
-    // These run immediately and emit their own done signal; they never touch
-    // activeRequestId.
-    if (request.method === 'codex.respondInteraction'
-        || request.method === 'codex.respondInteractionError') {
-      const replyId = request.id || '0';
-      const handler = request.method === 'codex.respondInteraction'
-        ? codexRespondInteractionPersistent
-        : codexRespondInteractionErrorPersistent;
-      Promise.resolve().then(() => handler(request.params || {}))
-        .then((result) => writeRawLine({ id: replyId, done: true, success: true, result }))
-        .catch((e) => {
-          _originalStderrWrite('[daemon] codex interaction reply error: ' + (e.message || String(e)) + '\n');
-          // The code lets the host tell "answer again" from "this can no longer be delivered".
-          writeRawLine({ id: replyId, done: true, success: false, error: e.message || String(e),
-            ...(typeof e?.code === 'string' ? { code: e.code } : {}) });
-        });
-      return;
-    }
-
-    // Codex turn stop bypasses the queue for the same reason: the stop intent
-    // must reach the service while the send operation still owns the queue.
-    if (request.method === 'codex.abortTurn') {
-      const abortId = request.id || '0';
-      Promise.resolve().then(() => codexAbortTurnPersistent(request.params || {}))
-        .then((result) => writeRawLine({ id: abortId, done: true, success: true, result }))
-        .catch((e) => {
-          _originalStderrWrite('[daemon] codex.abortTurn error: ' + (e.message || String(e)) + '\n');
-          writeRawLine({ id: abortId, done: true, success: false, error: e.message || String(e) });
-        });
-      return;
-    }
-
-    if (request.method === 'codex.resetRuntime' || request.method === 'codex.releaseThread') {
-      const handler = request.method === 'codex.resetRuntime'
-        ? codexResetRuntimePersistent : codexReleaseThreadPersistent;
-      Promise.resolve().then(() => handler(request.params || {}))
-        .then((result) => writeRawLine({ id: request.id || '0', done: true, success: true, result }))
-        .catch((error) => writeRawLine({ id: request.id || '0', done: true, success: false,
-          error: error?.message || String(error) }));
-      return;
-    }
-
-    if (request.method === 'zcode.setPermissionMode') {
-      const switchId = request.id || '0';
-      zcodeSetPermissionModePersistent(request.params || {})
-        .then(() => writeRawLine({ id: switchId, done: true, success: true }))
-        .catch((e) => {
-          _originalStderrWrite(`[daemon] zcode.setPermissionMode error: ${e.message}\n`, 'utf8');
-          writeRawLine({ id: switchId, done: true, success: false, error: e.message || String(e) });
-        });
-      return;
-    }
-
-    if (request.method === 'gemini.setPermissionMode') {
-      const switchId = request.id || '0';
-      geminiSetPermissionModePersistent(request.params || {})
-        .then((status) => writeRawLine({ id: switchId, done: true, success: true, result: { status } }))
-        .catch((e) => {
-          _originalStderrWrite(`[daemon] gemini.setPermissionMode error: ${e.message}\n`, 'utf8');
-          writeRawLine({ id: switchId, done: true, success: false, error: e.message || String(e) });
-        });
-      return;
-    }
-
-    if (request.method === 'gemini.abortTurn') {
-      geminiSends.get(request.params?.turnId)?.abort();
-      writeRawLine({ id: request.id || '0', done: true, success: true });
-      return;
-    }
-
-    // Settings updates also bypass the queue: they become effective before a
-    // later FIFO operation and never mutate an active native turn in place.
-    if (request.method === 'codex.updateSettings') {
-      const controlId = request.id || '0';
-      Promise.resolve().then(() => codexUpdateSettingsPersistent(request.params || {}))
-        .then((result) => writeRawLine({ id: controlId, done: true, success: true, result }))
-        .catch((error) => writeRawLine({
-          id: controlId,
-          done: true,
-          success: false,
-          error: error?.message || String(error),
-        }));
-      return;
-    }
-
-    // On-demand title regeneration bypasses the long-operation FIFO: it only
-    // reads the session JSONL and appends one row, never touches a live
-    // runtime, and must not wait behind a streaming turn (the history-list
-    // refresh button would spin for minutes). Its daemon events go through
-    // the out-of-band stdout writer, so a concurrent active request is never
-    // disturbed.
-    if (request.method === 'claude.regenerateTitle') {
-      const { sessionId, cwd, supplierId } = request.params || {};
-      regenerateSessionTitle(sessionId, cwd || null, supplierId ?? null)
-        .then((result) => writeRawLine({ id: request.id || '0', done: true, ...result }))
-        .catch((error) => writeRawLine({
-          id: request.id || '0',
-          done: true,
-          success: false,
-          code: error?.code,
-          error: error?.message || String(error),
-        }));
-      return;
-    }
-
-    // Side questions (/btw) bypass the long-operation FIFO: they must be
-    // answerable while the main turn is still streaming, and they never touch
-    // the active request identity. The answer travels in the done envelope.
-    if (request.method === 'claude.cancelSideQuestion') {
-      sideQuestions.get(request.params?.sideQuestionId)?.abort();
-      writeRawLine({ id: request.id || '0', done: true, success: true });
-      return;
-    }
-    if (request.method === 'claude.askSideQuestion') {
-      const askId = request.id || '0';
-      const key = request.params?.sideQuestionId || askId;
-      const controller = new AbortController();
-      sideQuestions.set(key, controller);
-      Promise.resolve()
-        .then(() => askSideQuestionPersistent(request.params || {}, controller))
-        .then((result) => writeRawLine({ id: askId, done: true, success: true, result }))
-        .catch((error) => writeRawLine({
-          id: askId,
-          done: true,
-          success: false,
-          error: error?.message || String(error),
-          ...(typeof error?.code === 'string' ? { code: error.code } : {}),
-        }))
-        .finally(() => sideQuestions.delete(key));
-      return;
-    }
-
-    // Catalog and history queries bypass the long-operation FIFO. They may
-    // run while a turn waits for a user interaction and never change the
-    // active request identity.
-    const readOnlyCodexMethods = new Map([
-      ['codex.listThreads', codexListThreadsPersistent],
-      ['codex.countThreadMessages', codexCountThreadMessagesPersistent],
-      ['codex.readThread', codexReadThreadPersistent],
-      ['codex.readHistoryPage', codexReadHistoryPagePersistent],
-      ['codex.readSubagent', codexReadSubagentPersistent],
-      ['codex.listModels', codexListModelsPersistent],
-      ['codex.listSkills', codexListSkillsPersistent],
-      ['codex.getMcpStatus', codexGetMcpStatusPersistent],
-      ['codex.reloadMcp', codexReloadMcpPersistent],
-      ['grok.getPlanUsage', grokGetPlanUsagePersistent],
-    ]);
-    const readOnlyHandler = readOnlyCodexMethods.get(request.method);
-    if (readOnlyHandler) {
-      const readId = request.id || '0';
-      readOnlyHandler(request.params || {})
-        .then((result) => writeRawLine({ id: readId, done: true, success: true, result }))
-        .catch((error) => writeRawLine({
-          id: readId,
-          done: true,
-          success: false,
-          error: error?.message || String(error),
-          code: error?.code,
-        }));
-      return;
-    }
-
-    // Command requests are serialized to prevent activeRequestId conflicts
-    const queuedClaudeSend = ['claude.send', 'claude.sendWithAttachments'].includes(request.method)
-      ? { request, cancelled: false } : null;
-    if (queuedClaudeSend) queuedClaudeSends.add(queuedClaudeSend);
-    const geminiTurnId = request.method === 'gemini.send' ? request.params?.turnId || request.id : null;
-    const geminiAbortController = geminiTurnId ? new AbortController() : null;
-    if (geminiAbortController) {
-      geminiSends.set(geminiTurnId, geminiAbortController);
-    }
-    if (request.method === 'shutdown') cancelGeminiSends();
-    pendingCommandCount++;
-    commandQueue = commandQueue
-      .then(() => {
-        if (queuedClaudeSend) {
-          queuedClaudeSends.delete(queuedClaudeSend);
-          if (queuedClaudeSend.cancelled) return;
-        }
-        return processRequest(request, geminiAbortController?.signal);
-      })
-      .finally(() => {
-        if (geminiAbortController && geminiSends.get(geminiTurnId) === geminiAbortController) {
-          geminiSends.delete(geminiTurnId);
-        }
-        pendingCommandCount = Math.max(0, pendingCommandCount - 1);
-      })
-      .catch((e) => {
-        _originalStderrWrite(
-          `[daemon] Request queue error: ${e.message}\n`,
-          'utf8'
-        );
-      });
+    if (dispatchRuntimeControl(request, controls, activeRequest?.id)) return;
+    if (dispatchClaudeControl(request, controls)) return;
+    if (dispatchCodexControl(request, controls)) return;
+    if (dispatchReadOnly(request)) return;
+    enqueueCommand(request);
   };
   rl.on('line', handleInputLine);
 

@@ -11,6 +11,7 @@
  * the other CLI providers.
  */
 
+import { AsyncResource } from 'node:async_hooks';
 import { isDeepStrictEqual } from 'node:util';
 import { ZcodeAppServerClient } from './zcode-appserver-client.js';
 import { ZcodeEventNormalizer } from './zcode-event-normalizer.js';
@@ -429,8 +430,8 @@ export async function sendMessagePersistent(params = {}) {
 
   // --- Drive the turn ---
   const normalizer = new ZcodeEventNormalizer(
-    (line) => console.log(line),
-    (line) => console.error(line),
+    AsyncResource.bind((line) => console.log(line)),
+    AsyncResource.bind((line) => console.error(line)),
   );
   const turnOutcome = waitForTurn(sessionId, normalizer);
 

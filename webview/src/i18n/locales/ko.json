@@ -60,6 +60,16 @@
     "quiet": {
       "name": "IDE 밖에서만 소리 재생"
     },
+    "selectionToolbar": {
+      "name": "코드 선택 시 도구 모음 표시",
+      "keywords": "플로팅 도구 모음 팝업 편집기 빠른 작업 Send to CC GUI Ask CC GUI",
+      "hint": "현재 프로젝트에만 적용",
+      "off": "코드를 선택해도 CC GUI 도구 모음이 나타나지 않습니다.",
+      "on": "선택한 코드에 대한 참조를 보내거나 CC GUI에 질문할 수 있습니다.",
+      "note": "도구 모음을 꺼도 편집기의 우클릭 메뉴와 단축키는 사용할 수 있습니다.",
+      "send": "CC GUI로 보내기",
+      "ask": "CC GUI에 질문하기"
+    },
     "diff": {
       "name": "코드 차이 펼치기"
     },

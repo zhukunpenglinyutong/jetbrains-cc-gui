@@ -10,6 +10,7 @@ import { NotificationSettingsGroup } from './NotificationSettingsGroup';
 import { HistoryLoadTimeoutSetting } from './HistoryLoadTimeoutSetting';
 import { DEFAULT_HISTORY_LOAD_TIMEOUT_SECONDS } from '../../../utils/historyLoadTimeout';
 import { MarkdownReviewSettings } from './MarkdownReviewSettings';
+import { SelectionToolbarSetting } from './SelectionToolbarSetting';
 
 export interface BehaviorTabProps {
   sendShortcut?: 'enter' | 'cmdEnter';
@@ -172,6 +173,7 @@ const BehaviorTab = ({
       </SettingsGroup>
 
       <SettingsGroup group="tools" icon={Code}>
+        <SelectionToolbarSetting />
         <ToggleSetting id="diff" checked={diffExpandedByDefault} onChange={onDiffExpandedByDefaultChange} />
         <ToggleSetting id="expand" checked={toolActivityExpandedByDefault} onChange={onToolActivityExpandedByDefaultChange} />
         <ToggleSetting id="tools" checked={bashGroupCollapsedByDefault} onChange={onBashGroupCollapsedByDefaultChange} />

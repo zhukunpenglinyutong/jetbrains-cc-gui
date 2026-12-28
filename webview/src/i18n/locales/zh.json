@@ -134,6 +134,16 @@
       "on": "切到其他窗口时才响铃，留在 IDE 内保持安静。",
       "note": "只对已开启的提问或完成提示音生效。这里假设任务完成提示音已开启。"
     },
+    "selectionToolbar": {
+      "name": "选中代码时显示快捷工具栏",
+      "keywords": "悬浮弹窗 悬浮窗 浮动工具栏 悬浮工具栏 选区 编辑器 发送到 CC GUI 向 CC GUI 提问 Send to CC GUI Ask CC GUI",
+      "hint": "仅对当前项目生效",
+      "off": "选中代码后，CC GUI 工具栏不会弹出。",
+      "on": "在选区旁直接发送代码引用或向 CC GUI 提问。",
+      "note": "关闭后仍可使用编辑器右键菜单和快捷键。",
+      "send": "发送到 CC GUI",
+      "ask": "向 CC GUI 提问"
+    },
     "diff": {
       "name": "展开代码差异",
       "keywords": "默认展开差异 内联 diff",

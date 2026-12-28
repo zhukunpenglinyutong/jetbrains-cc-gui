@@ -276,10 +276,13 @@ public class HandlerContext {
 
     // Setters
     public void setSession(ClaudeSession session) {
-        if (this.session != session) {
+        synchronized (this) {
+            if (this.session == session) {
+                return;
+            }
             this.session = session;
-            sessionChanged.run();
         }
+        sessionChanged.run();
     }
 
     public void setSessionChanged(Runnable callback) {
