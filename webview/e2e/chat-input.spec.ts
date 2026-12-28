@@ -196,6 +196,13 @@ async function openChat(page: Page) {
 
 test.beforeEach(async ({ page }) => openChat(page));
 
+test('head styles and scripts cannot push the chat input out of view', async ({ page }) => {
+  await page.addStyleTag({ content: 'head, head > style, head > script { display: block !important; }' });
+
+  await expect(page.locator('head')).toHaveCSS('display', 'none');
+  await expect(page.locator('.input-editable')).toBeInViewport();
+});
+
 // A block can contain several bidi paragraphs. Its computed direction alone
 // cannot tell us where Chromium placed the text or its final punctuation.
 async function expectRtlLine(container: Locator, line: string) {
