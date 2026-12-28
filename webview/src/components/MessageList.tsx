@@ -446,7 +446,7 @@ export const MessageList = memo(forwardRef<MessageListRevealHandle, MessageListP
         if (!cachedSignature || cachedSignature.messageIndex !== messageIndex) {
           cachedSignature = {
             messageIndex,
-            signature: getMessageToolResultSignature(layout?.blocks ?? getContentBlocks(message), messageIndex, findToolResult),
+            signature: getMessageToolResultSignature(layout?.visible ?? getContentBlocks(message), messageIndex, findToolResult),
           };
           toolSignatureCache.set(message, cachedSignature);
         }

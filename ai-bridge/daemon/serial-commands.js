@@ -78,7 +78,7 @@ function dispatchChannelCommand(provider, command, stdinData) {
 
 // Return the original operation without awaiting or wrapping its promise.
 // The daemon owns the sole queue, request identity and environment lifetime.
-export function startSerialCommand(method, params, signal) {
+export function startSerialCommand(method, params, signal, sendDaemonEvent) {
   // Parse method: "claude.send" -> provider="claude", command="send"
   const dotIndex = method.indexOf('.');
   if (dotIndex < 0) {
@@ -92,7 +92,17 @@ export function startSerialCommand(method, params, signal) {
   delete stdinData.env; // env is handled separately
 
   if (method === 'gemini.send') {
-    return { provider, operation: geminiSendPersistent(stdinData, { signal }), returnsResult: true };
+    // The monitor outlives the request. Keep its epoch without retaining the prompt or attachments.
+    const { runtimeSessionEpoch } = stdinData;
+    const operation = geminiSendPersistent(stdinData, {
+      signal,
+      onBackgroundTasks: (sessionId, tasks) => sendDaemonEvent('task_event', {
+        sessionId,
+        runtimeSessionEpoch,
+        taskEvent: { subtype: 'gemini_background_tasks_changed', session_id: sessionId, tasks },
+      }),
+    });
+    return { provider, operation, returnsResult: true };
   }
   const resultHandler = resultHandlers.get(method);
   if (resultHandler) {

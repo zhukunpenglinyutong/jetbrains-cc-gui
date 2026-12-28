@@ -536,6 +536,7 @@
       "elapsed": "En cours depuis"
     },
     "backgroundTaskTypes": {
+      "schedule": "Tâche planifiée",
       "local_bash": "Commande",
       "local_agent": "Sous-agent",
       "remote_agent": "Agent distant",

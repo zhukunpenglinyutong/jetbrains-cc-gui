@@ -536,6 +536,7 @@
       "elapsed": "Em execução há"
     },
     "backgroundTaskTypes": {
+      "schedule": "Tarefa agendada",
       "local_bash": "Comando",
       "local_agent": "Subagente",
       "remote_agent": "Agente remoto",

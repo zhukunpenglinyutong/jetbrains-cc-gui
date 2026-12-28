@@ -1,4 +1,5 @@
 import type { SubagentHistoryResponse } from '../../types';
+import { isAgyTaskControl } from '../../utils/toolConstants';
 
 export interface SubagentProcessModel {
   notes: string[];
@@ -91,6 +92,7 @@ export function buildSubagentProcessModel(history?: SubagentHistoryResponse): Su
       if (item.type !== 'tool_use') return;
 
       const name = typeof item.name === 'string' ? item.name : 'Tool';
+      if (isAgyTaskControl(name)) return;
       const detail = getToolDetail(item.input);
       if (name.toLowerCase() === 'read' && detail) {
         pushUnique(model.readFiles, compactPath(detail));

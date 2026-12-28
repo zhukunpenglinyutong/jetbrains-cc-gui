@@ -234,12 +234,11 @@ describe('GenericToolBlock', () => {
     expect(container.textContent).toContain('app.yml');
   });
 
-  it('keeps manage_task as a background-task card instead of a plan entry', () => {
+  it('keeps agy task controls and their receipts out of generic tool cards', () => {
     const { container } = render(<GenericToolBlock name="manage_task"
-      input={{ Action: 'status', TaskId: 'conv-1/task-58' }} />);
-    expect(screen.getByText('Manage Task')).toBeTruthy();
-    fireEvent.click(container.querySelector('.task-header') as HTMLElement);
-    expect(container.textContent).toContain('TaskId');
+      input={{ Action: 'send_input', TaskId: 'conv-1/task-58', Input: 'answer' }}
+      result={{ type: 'tool_result', content: 'Status: RUNNING' }} />);
+    expect(container.firstChild).toBeNull();
   });
 
   it('summarizes an agy grep_search by its query without a folder icon and shows the scope on expansion', () => {

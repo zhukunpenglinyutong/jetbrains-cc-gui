@@ -28,6 +28,7 @@ class GeminiDaemonCoordinator {
     private final Supplier<BridgeDirectoryResolver> directoryResolverSupplier;
     private final EnvironmentConfigurator envConfigurator;
     private final Consumer<Map<String, String>> customEnvConfigurator;
+    private final DaemonBridge.DaemonEventListener listener;
 
     private volatile DaemonBridge daemonBridge;
     private final Object daemonLock = new Object();
@@ -38,13 +39,15 @@ class GeminiDaemonCoordinator {
             NodeDetector nodeDetector,
             Supplier<BridgeDirectoryResolver> directoryResolverSupplier,
             EnvironmentConfigurator envConfigurator,
-            Consumer<Map<String, String>> customEnvConfigurator
+            Consumer<Map<String, String>> customEnvConfigurator,
+            DaemonBridge.DaemonEventListener listener
     ) {
         this.log = log;
         this.nodeDetector = nodeDetector;
         this.directoryResolverSupplier = directoryResolverSupplier;
         this.envConfigurator = envConfigurator;
         this.customEnvConfigurator = customEnvConfigurator;
+        this.listener = listener;
     }
 
     DaemonBridge getDaemonBridge() {
@@ -75,6 +78,7 @@ class GeminiDaemonCoordinator {
             try {
                 if (current != null) {
                     current.stopGracefully();
+                    current.removeEventListener(this.listener);
                 }
 
                 DaemonBridge newBridge = new DaemonBridge(
@@ -84,6 +88,7 @@ class GeminiDaemonCoordinator {
                         customEnvConfigurator
                 );
                 if (newBridge.start()) {
+                    newBridge.addEventListener(this.listener);
                     daemonBridge = newBridge;
                     daemonRetryAfter = 0;
                     log.info("[GeminiDaemonCoordinator] Daemon bridge started successfully");
@@ -110,6 +115,7 @@ class GeminiDaemonCoordinator {
         }
         if (current != null) {
             current.stopGracefully();
+            current.removeEventListener(this.listener);
         }
     }
 }

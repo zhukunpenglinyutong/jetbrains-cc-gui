@@ -534,6 +534,7 @@
       "elapsed": "실행 시간"
     },
     "backgroundTaskTypes": {
+      "schedule": "예약된 작업",
       "local_bash": "명령",
       "local_agent": "서브에이전트",
       "remote_agent": "원격 에이전트",

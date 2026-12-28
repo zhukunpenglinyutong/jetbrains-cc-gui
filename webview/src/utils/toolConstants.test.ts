@@ -14,6 +14,15 @@ describe('local Promise computations', () => {
   });
 });
 
+describe('manage_task visibility', () => {
+  it.each([false, true])('hides native controls before and after arguments arrive with streaming=%s', isStreaming => {
+    for (const input of [undefined, {}, { Action: 'status' }, { Action: 'list' }, { Action: 'kill' }, { Action: 'send_input' }]) {
+      expect(isNonRenderedToolUse({ type: 'tool_use', name: 'manage_task', input }, isStreaming)).toBe(true);
+    }
+    expect(isNonRenderedToolUse({ type: 'tool_use', name: 'mcp__tracker__manage_task', input: { Action: 'status' } }, isStreaming)).toBe(false);
+  });
+});
+
 describe('normalizeToolName', () => {
   it('lowercases standard names', () => {
     expect(normalizeToolName('Edit')).toBe('edit');

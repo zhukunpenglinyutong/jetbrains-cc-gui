@@ -107,6 +107,7 @@ import {
   agentThinkingSummaries,
   checkpointSummaryText,
   checkpointTimestampMs,
+  decodeBackgroundTask,
   extractStepToolCalls,
   extractStepToolResultText,
   readStoredAgentUsageFields,
@@ -1113,7 +1114,7 @@ export function readStoredToolResultsSince(convId, cliHome, minStepIdx = -1) {
 /**
  * Read the stored result text for a specific `toolCallId` from a conversation's
  * SQLite database (`step_type = 132`). Used by ACP turns when `agy acp` omits
- * `rawOutput`/`content` on `invoke_subagent` `tool_call_update` notifications.
+ * `rawOutput`/`content` on subagent updates.
  *
  * @param {string} convId
  * @param {string} toolCallId
@@ -1127,7 +1128,18 @@ export function readStoredToolResultText(convId, toolCallId, cliHome, minStepIdx
   return readStoredToolResultsSince(convId, cliHome, minStepIdx).get(targetCallId) || '';
 }
 
-export function readTurnStoredSnapshot(convId, cliHome, { historyAfter } = {}) {
+// agy retains task_details after completion. Only RUNNING and WAITING are live.
+export function readBackgroundTasks(db, afterIdx, columns) {
+  const cols = columns ?? new Set(db.prepare('PRAGMA table_info(steps)').all().map(c => c.name));
+  if (!cols.has('task_details')) return [];
+  return db.prepare(`
+    SELECT task_details, step_payload FROM steps
+    WHERE step_type = 132 AND idx > ? AND status IN (2, 9) AND task_details IS NOT NULL
+    ORDER BY idx
+  `).all(afterIdx).map(row => decodeBackgroundTask(row.task_details, row.step_payload)).filter(Boolean);
+}
+
+export function readTurnStoredSnapshot(convId, cliHome, { historyAfter, tasksAfter } = {}) {
   const normalizedId = normalizeConversationId(convId);
   if (!normalizedId) return null;
   const baseHome = cliHome || homedir();
@@ -1217,6 +1229,7 @@ export function readTurnStoredSnapshot(convId, cliHome, { historyAfter } = {}) {
 
       return {
         conversationId: normalizedId,
+        ...(Number.isInteger(tasksAfter) && { backgroundTasks: readBackgroundTasks(db, tasksAfter, cols) }),
         maxUserIdx,
         maxStepIdx,
         latestReply,
@@ -1358,7 +1371,7 @@ export function thinkingSummaryDelta(previous, next) {
  * @param {string} [options.cliHome] Optional home directory override.
  * @param {unknown} [options.thinking] Plugin Thinking flag.
  * @param {number} [options.postResultKillDelayMs] Grace period in ms after terminal result before killing a lingering child.
- * @param {{signal?: AbortSignal}} [control] Cancellation for this turn.
+ * @param {{signal?: AbortSignal, onBackgroundTasks?: (sessionId: string, tasks: object[]) => void}} [control] Turn callbacks.
  * @returns {Promise<{outcome: string, sessionId?: string, error?: string}>} Result when the turn stream closes.
  */
 export async function sendMessage({
@@ -1375,7 +1388,7 @@ export async function sendMessage({
   cliHome = '',
   thinking,
   postResultKillDelayMs,
-} = {}, { signal } = {}) {
+} = {}, { signal, onBackgroundTasks } = {}) {
   if (signal?.aborted) return { outcome: 'cancelled' };
   const rejection = rejectInvalidGeminiResume(sessionId);
   if (rejection) return rejection;
@@ -1383,9 +1396,17 @@ export async function sendMessage({
   const showThinking = thinkingEnabled(thinking);
 
   let streamEnded = false;
+  let backgroundSession;
+  let backgroundSignature = '[]';
+  const clearBackgroundTasks = () => {
+    if (backgroundSession) onBackgroundTasks(backgroundSession, []);
+    backgroundSession = undefined;
+    backgroundSignature = '[]';
+  };
   const emitStreamEndOnce = () => {
     if (streamEnded) return;
     streamEnded = true;
+    clearBackgroundTasks();
     endStream();
   };
 
@@ -1860,8 +1881,18 @@ export async function sendMessage({
         return cachedDbSnapshot;
       }
       lastThinkingReadAt = Date.now();
-      const stored = readTurnStoredSnapshot(convId, cliHome);
+      const stored = readTurnStoredSnapshot(convId, cliHome, {
+        tasksAfter: onBackgroundTasks ? turnBoundary(null, convId) : undefined,
+      });
       if (!stored) return sameConversation ? cachedDbSnapshot : null;
+      if (stored.backgroundTasks && !streamEnded) {
+        const next = JSON.stringify(stored.backgroundTasks);
+        if (next !== backgroundSignature) {
+          onBackgroundTasks(convId, stored.backgroundTasks);
+          backgroundSession = stored.backgroundTasks.length ? convId : undefined;
+          backgroundSignature = next;
+        }
+      }
       const hadPriorStamp = Boolean(lastThinkingPollStamp);
       const stampChanged = stamp !== lastThinkingPollStamp;
       lastThinkingPollStamp = stamp;
@@ -1879,9 +1910,8 @@ export async function sendMessage({
       capturePreSendBoundary(requestedSessionId);
     }
 
-    // Every read copies the whole database. Without thinking, only an open tool
-    // needs the periodic poll for its stripped arguments.
-    const needsIdleDbReads = () => showThinking || emittedToolUseIds.size > emittedToolResultIds.size;
+    // Without thinking, only open calls and jobs need periodic snapshots.
+    const needsIdleDbReads = () => showThinking || backgroundSession || emittedToolUseIds.size > emittedToolResultIds.size;
 
     // Print mode stays quiet while the model is only thinking or waiting on a tool,
     // so a poll updates stored thinking, enriched tool inputs, and step usage
@@ -1941,6 +1971,7 @@ export async function sendMessage({
         const finalSnapshot = pollStoredThinking(polledSessionId, emittedAgentText, true, true);
         finishConversationUsage(finalSnapshot?.conversationId === polledSessionId ? finalSnapshot : null);
         retiredConversationIds.add(polledSessionId);
+        clearBackgroundTasks();
         conversationGeneration += 1;
         toolStates.clear();
         borrowedCallKeyByStep.clear();

@@ -9,7 +9,7 @@ import { clearPendingStreamStart, markPendingStreamStart } from '../utils/stream
 import { forceWebviewRepaint } from '../utils/forceWebviewRepaint.js';
 import { CODEX_SUBAGENT_STATUS_SETTLED_EVENT, trackCodexStatusRequest, trackCodexSubagentTasks } from '../utils/codexStatusRequestTracker';
 import type { SubagentHistoryResponse } from '../types/subagent';
-import { getClaudeBackgroundTasks, resetClaudeBackgroundTasks } from '../utils/claudeBackgroundTasks';
+import { getBackgroundSnapshot, resetBackgroundTasks } from '../utils/backgroundTasks';
 
 // Mock the repaint util so we can assert the session-transition path triggers it
 // without touching the real DOM (there is no #app element under jsdom).
@@ -123,7 +123,7 @@ describe('useWindowCallbacks integration', () => {
   });
 
   beforeEach(() => {
-    resetClaudeBackgroundTasks();
+    resetBackgroundTasks();
     window.__sessionTransitioning = false;
     window.__sessionTransitionToken = null;
     window.__deferredTransitionUpdateMessages = null;
@@ -296,17 +296,17 @@ describe('useWindowCallbacks integration', () => {
       subtype: 'background_tasks_changed', session_id,
       tasks: [{ task_id: 'workflow', task_type: 'local_workflow', description: 'Review sources' }] }));
     act(() => notify('workflow-session'));
-    expect(getClaudeBackgroundTasks().tasks).toHaveLength(1);
+    expect(getBackgroundSnapshot('claude').tasks).toHaveLength(1);
     act(() => { window.onStreamEnd?.(); window.setSessionId?.('workflow-session'); });
-    expect(getClaudeBackgroundTasks().tasks).toHaveLength(1);
+    expect(getBackgroundSnapshot('claude').tasks).toHaveLength(1);
     act(() => window.setSessionId?.('different-session'));
-    expect(getClaudeBackgroundTasks().tasks).toHaveLength(0);
+    expect(getBackgroundSnapshot('claude').tasks).toHaveLength(0);
     act(() => notify('workflow-session'));
-    expect(getClaudeBackgroundTasks().tasks).toHaveLength(0);
+    expect(getBackgroundSnapshot('claude').tasks).toHaveLength(0);
     act(() => notify('different-session'));
-    expect(getClaudeBackgroundTasks().tasks).toHaveLength(1);
+    expect(getBackgroundSnapshot('claude').tasks).toHaveLength(1);
     act(() => window.clearMessages?.());
-    expect(getClaudeBackgroundTasks().tasks).toHaveLength(0);
+    expect(getBackgroundSnapshot('claude').tasks).toHaveLength(0);
   });
 
   it('accepts a final empty Claude task snapshot while another provider is selected', () => {
@@ -316,11 +316,11 @@ describe('useWindowCallbacks integration', () => {
     const event = (tasks: unknown[]) => JSON.stringify({ type: 'system', subtype: 'background_tasks_changed',
       session_id: 'workflow-session', tasks });
     act(() => window.onTaskEvent?.(event([{ task_id: 'legacy-tool', task_type: 'legacy_task', description: 'Dev server' }])));
-    expect(getClaudeBackgroundTasks().tasks).toHaveLength(1);
+    expect(getBackgroundSnapshot('claude').tasks).toHaveLength(1);
     providerRef.current = 'codex';
     act(() => window.onTaskEvent?.(event([])));
     providerRef.current = 'claude';
-    expect(getClaudeBackgroundTasks().tasks).toHaveLength(0);
+    expect(getBackgroundSnapshot('claude').tasks).toHaveLength(0);
   });
 
   it('drains the latest usage update buffered before React callback registration', () => {

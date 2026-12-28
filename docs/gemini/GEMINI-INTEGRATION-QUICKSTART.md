@@ -14,7 +14,8 @@ and delete through the same shared history UI every other provider uses.
 ## Architecture Highlights
 
 ```text
-Gemini: Java -> GeminiCliBridge (MarkerCliBridge) -> ai-bridge gemini-channel -> agy CLI
+Gemini: Java -> GeminiCliBridge -> dedicated daemon -> persistent-agy-service -> agy acp
+Fallback: daemon or gemini-channel -> message-service -> agy print
 ```
 
 Key boundaries:
@@ -28,7 +29,8 @@ Key boundaries:
 
 ## Tool Surface
 
-agy's tool calls retain their native argument names: the live bridge merges
+agy's tool calls retain their native argument names. ACP reads `args` and
+`rawInput` from tool notifications. The print bridge merges
 `step_update.tool_info.parameters` with complete stored call arguments, and the
 history reader parses stored call arguments as-is. Later sparse events retain
 previously received fields. Database writes can lag behind a tool's DONE event,
@@ -98,7 +100,7 @@ before storing usage on messages.
 | `run_command` | `{CommandLine, Cwd, WaitMsBeforeAsync, toolSummary, NotificationTimeoutSeconds}` | command card (command + summary) |
 | `search_web` | `{Query}` | web-search card |
 | `read_url_content` | `{Url}` | web-fetch card (URL as the summary) |
-| `manage_task` | `{Action: list\|kill\|status\|send_input, TaskId, Input}` | background-task control card — **not** a plan entry |
+| `manage_task` | `{Action: list\|kill\|status\|send_input, TaskId, Input}` | Hidden in both streaming messages and history. The background-task panel shows active jobs. |
 | `invoke_subagent`, `manage_subagents` | `{Subagents:[{TypeName, Role, Prompt}]}`, conversation ids | subagent rows |
 
 A plain create is recorded as an addition, including when the file is empty.
@@ -141,11 +143,33 @@ clears it, and pending or failed calls leave the previous list in place. The
 panel maps `done` to completed and preserves `pending`, `in_progress`,
 `skipped`, and `failed` even after the turn settles.
 
-`manage_task` is *not* a todo tool — it lists, kills, reads the status of, or
-writes input to **backgrounded** work (`run_command` past `WaitMsBeforeAsync`,
-crons, timers). It stays a tool card: the print stream only emits
-`init` / `step_update` / `result`, so there is no background-task snapshot to
-drive a list. Adding such a list would need its own stream event.
+### Background tasks
+
+The [CLI task manager](https://antigravity.google/docs/cli/reference/) tracks
+background work such as long commands, timers and recurring jobs.
+`manage_task` operates on these jobs. Keep native calls and results paired in
+the transcript data. Hide the calls in chat and subagent details even before
+their arguments arrive. The panel uses job snapshots independently of these receipts.
+
+The Gemini daemon builds the live list from the conversation database. In agy
+1.6.1, a tool step (132) keeps its `task_details` after completion. Include only
+running (2) and waiting (9) steps created after this runtime's initial boundary.
+TaskDetails fields 1, 4, 7 and 8 supply the ID, description, title and time
+moved to the background. Do not forward the log tail or infer execution from
+`WaitMsBeforeAsync`. ACP checks the database and WAL signature while relevant
+tools or jobs are active, including between prompts. If a tool ran but the list
+is empty, ACP checks again one second after the reply, even if an earlier
+poll found no tasks. This covers late WAL commits. A running job
+keeps its ACP process out of the five-minute idle cleanup. Daemon print mode
+reuses the turn snapshot and clears its list when the stream ends.
+
+Each changed list travels as a `task_event` with subtype
+`gemini_background_tasks_changed`. The window checks the provider, session ID
+and runtime epoch. The daemon bridge replays active tasks when the page
+reconnects and clears them if the daemon exits. The shared panel is read-only
+for agy because ACP prompt cancellation targets the foreground request.
+A completed job disappears from the panel. The original command stays visible.
+History and standalone print without the daemon do not create a live list.
 
 ## Runtime Ownership
 

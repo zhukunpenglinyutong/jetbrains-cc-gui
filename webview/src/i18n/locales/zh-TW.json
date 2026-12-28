@@ -878,6 +878,7 @@
       "elapsed": "已執行"
     },
     "backgroundTaskTypes": {
+      "schedule": "排程工作",
       "local_bash": "指令",
       "local_agent": "子代理",
       "remote_agent": "遠端代理",

@@ -12,12 +12,14 @@ import java.io.PipedOutputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertTrue;
@@ -80,6 +82,60 @@ public class DaemonBridgeTest {
         } finally {
             bridge.stop();
         }
+    }
+
+    /** A reloaded page recovers only its own jobs and loses them with the daemon. */
+    @Test
+    public void geminiTasksReplayByEpochAndClearOnStop() throws Exception {
+        ControlledProcess process = new ControlledProcess(73);
+        process.emitReady();
+        DaemonBridge bridge = new DaemonBridge(null, null, null, new MutableTimeSource(0, nanos(0)),
+                () -> process, new DaemonBridge.DaemonLifecycleHooks() { });
+        var events = new LinkedBlockingQueue<JsonObject>();
+        bridge.addEventListener((event, data) -> {
+            if ("task_event".equals(event)) {
+                events.add(data);
+            }
+        });
+        try {
+            assertTrue(bridge.start());
+            String snapshot = """
+                    {"type":"daemon","event":"task_event","sessionId":"s","runtimeSessionEpoch":"e","taskEvent":\
+                    {"subtype":"gemini_background_tasks_changed","session_id":"s","tasks":%s}}
+                    """.strip();
+            String running = snapshot.formatted("[{\"task_id\":\"job\"}]");
+            process.emitLine(running);
+            JsonObject live = events.poll(2, TimeUnit.SECONDS);
+            assertEquals(1, live.getAsJsonObject("taskEvent").getAsJsonArray("tasks").size());
+            bridge.replayGeminiBackgroundTasks("s", "old");
+            assertTrue(events.remove().getAsJsonObject("taskEvent").getAsJsonArray("tasks").isEmpty());
+            bridge.replayGeminiBackgroundTasks("other", "e");
+            JsonObject wrongSession = events.remove();
+            assertEquals("other", wrongSession.get("sessionId").getAsString());
+            assertTrue(wrongSession.getAsJsonObject("taskEvent").getAsJsonArray("tasks").isEmpty());
+            bridge.replayGeminiBackgroundTasks("s", "e");
+            assertEquals(live, events.remove());
+
+            process.emitLine("""
+                    {"type":"daemon","event":"task_event","runtimeSessionEpoch":"no-session","taskEvent":\
+                    {"subtype":"gemini_background_tasks_changed","tasks":[{"task_id":"job"}]}}
+                    """.strip());
+            assertNotNull(events.poll(2, TimeUnit.SECONDS));
+            bridge.replayGeminiBackgroundTasks("s", "no-session");
+            assertTrue(events.remove().getAsJsonObject("taskEvent").getAsJsonArray("tasks").isEmpty());
+
+            process.emitLine(snapshot.formatted("[]"));
+            JsonObject finished = events.poll(2, TimeUnit.SECONDS);
+            bridge.replayGeminiBackgroundTasks("s", "e");
+            assertEquals(finished.get("taskEvent"), events.remove().get("taskEvent"));
+            process.emitLine(running);
+            assertEquals(live, events.poll(2, TimeUnit.SECONDS));
+        } finally {
+            bridge.stop();
+        }
+        JsonObject cleared = events.remove();
+        assertEquals("e", cleared.get("runtimeSessionEpoch").getAsString());
+        assertTrue(cleared.getAsJsonObject("taskEvent").getAsJsonArray("tasks").isEmpty());
     }
 
     /** Verifies that an idle daemon beyond the base timeout is considered stale. */

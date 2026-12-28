@@ -536,6 +536,7 @@
       "elapsed": "चलने का समय"
     },
     "backgroundTaskTypes": {
+      "schedule": "निर्धारित कार्य",
       "local_bash": "कमांड",
       "local_agent": "सबएजेंट",
       "remote_agent": "रिमोट एजेंट",

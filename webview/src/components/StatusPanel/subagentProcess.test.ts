@@ -11,6 +11,14 @@ function userMessage(blocks: unknown[]) {
 }
 
 describe('buildSubagentProcessModel', () => {
+  it('shows the original agy command without its task controls', () => {
+    const history = { success: true, provider: 'gemini', messages: [assistantMessage([
+      { type: 'tool_use', name: 'run_command', input: { CommandLine: 'pwd' } },
+      { type: 'tool_use', name: 'manage_task', input: { Action: 'list' } },
+    ])] };
+    expect(buildSubagentProcessModel(history).toolCalls.map(tool => tool.name)).toEqual(['run_command']);
+  });
+
   it('selects the latest native turn report even when only the earlier turn has final_answer phase', () => {
     const model = buildSubagentProcessModel({ success: true, completed: true, latestTurnId: 'new-turn', messages: [
       { type: 'assistant', raw: { codexTurnId: 'old-turn', codexPhase: 'final_answer', message: { content: [

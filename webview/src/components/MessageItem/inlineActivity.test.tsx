@@ -39,6 +39,18 @@ function Approval({ onClose }: { onClose: () => void }) {
 }
 
 describe('shared inline transcript', () => {
+  it.each([true, false])('keeps agy controls out of command groups and result lookups with streaming=%s', live => {
+    const lookup = vi.fn(() => null);
+    const messages = [assistant(tool('run', 'run_command', { CommandLine: 'pwd' }),
+      tool('partial', 'manage_task'), tool('list', 'manage_task', { Action: 'list' }),
+      tool('check', 'manage_task', { Action: 'status' }), file)];
+    const { container } = render(view(messages, 'gemini', live, lookup));
+    expect(container.querySelectorAll('.activity-summary')).toHaveLength(1);
+    expect(container.querySelectorAll('.activity-row')).toHaveLength(2);
+    expect(container.querySelector('.inline-tool')).toBeNull();
+    expect(lookup.mock.calls.flat()).not.toContain('check');
+  });
+
   it.each([
     ['Bash', [assistant(search), assistant(command, text)]],
     ['Edit', [assistant(tool('e', 'Edit')), assistant(tool('c', 'Edit'), text)]],

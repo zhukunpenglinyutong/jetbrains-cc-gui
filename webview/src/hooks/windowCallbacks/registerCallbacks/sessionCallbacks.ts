@@ -12,7 +12,7 @@ import { downloadJSON } from '../../../utils/exportMarkdown';
 import { releaseSessionTransition } from '../sessionTransition';
 import { drainPendingDependencyStatus } from '../settingsBootstrap';
 import { sendBridgeEvent } from '../../../utils/bridge';
-import { resetClaudeBackgroundTasks } from '../../../utils/claudeBackgroundTasks';
+import { resetBackgroundTasks } from '../../../utils/backgroundTasks';
 import { setClaudeFollowUpSession } from '../../useClaudeFollowUpActivity';
 import { advanceTranscriptIdentity, getSessionTransitionPending, isCurrentSessionTransitionCallback, isExpectedSessionTransitionId,
   isSessionTransitionPreparing, noteTranscriptSessionId } from '../../../utils/sessionTransitionState';
@@ -68,7 +68,7 @@ export function registerSessionAndSdkCallbacks(
     const wasTransitioning = getSessionTransitionPending();
     const oldId = currentSessionIdRef.current;
     if (!sessionId || oldId && oldId !== sessionId) {
-      resetClaudeBackgroundTasks();
+      resetBackgroundTasks();
       setClaudeFollowUpSession(null);
     }
     if (!wasTransitioning) releaseSessionTransition();

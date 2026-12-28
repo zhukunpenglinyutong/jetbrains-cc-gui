@@ -534,6 +534,7 @@
       "elapsed": "実行時間"
     },
     "backgroundTaskTypes": {
+      "schedule": "スケジュール済みタスク",
       "local_bash": "コマンド",
       "local_agent": "サブエージェント",
       "remote_agent": "リモートエージェント",

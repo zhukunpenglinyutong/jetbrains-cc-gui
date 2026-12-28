@@ -926,6 +926,7 @@
       "elapsed": "Running for"
     },
     "backgroundTaskTypes": {
+      "schedule": "Scheduled task",
       "local_bash": "Command",
       "local_agent": "Subagent",
       "remote_agent": "Remote agent",

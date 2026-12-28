@@ -1,7 +1,7 @@
-import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type RefObject } from 'react';
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type RefObject } from 'react';
 import { useTranslation } from 'react-i18next';
-import { getVisibleClaudeBackgroundTasks, subscribeClaudeBackgroundTasks } from '../../utils/claudeBackgroundTasks';
-import { ClaudeBackgroundTaskRow, backgroundTaskKey, orderBackgroundTasks } from './ClaudeBackgroundTaskRow';
+import { backgroundTaskKey, getBackgroundSnapshot, subscribeBackgroundTasks, type BackgroundTask } from '../../utils/backgroundTasks';
+import { ClaudeBackgroundTaskRow, orderBackgroundTasks } from './ClaudeBackgroundTaskRow';
 import './ClaudeBackgroundTasksPanel.css';
 
 interface Props {
@@ -54,20 +54,28 @@ function useFitToWindow(rootRef: RefObject<HTMLDivElement | null>, active: boole
  * Rendered as a zero-height anchor right above the status tabs, so the pill rides
  * their top border (or the input area's when the tabs are collapsed).
  */
-export function ClaudeBackgroundTasksPanel({ provider, sessionId, foregroundActive, onStop }: Props) {
+export const ClaudeBackgroundTasksPanel = memo(function ClaudeBackgroundTasksPanel({
+  provider, sessionId, foregroundActive, onStop,
+}: Props) {
+  const snapshot = useSyncExternalStore(subscribeBackgroundTasks, () => getBackgroundSnapshot(provider, sessionId));
+  if (!snapshot.tasks.length) return null;
+  return <TaskPanel key={`${provider}:${snapshot.sessionId}`} tasks={snapshot.tasks}
+    foregroundActive={foregroundActive} onStop={provider === 'claude' ? onStop : undefined} />;
+});
+
+function TaskPanel({ tasks, foregroundActive, onStop }: {
+  tasks: readonly BackgroundTask[];
+  foregroundActive: boolean;
+  onStop?: () => void;
+}) {
   const { t } = useTranslation();
-  const tasks = useSyncExternalStore(subscribeClaudeBackgroundTasks, () => getVisibleClaudeBackgroundTasks(provider, sessionId));
-  const [open, setOpen] = useState(false);
-  const [expanded, setExpanded] = useState<ReadonlySet<string>>(new Set());
+  const [isOpen, setOpen] = useState(false);
+  const [expanded, setExpanded] = useState<ReadonlySet<string>>(() => new Set());
   const rootRef = useRef<HTMLDivElement>(null);
-  const visible = tasks.length > 0;
-  const isOpen = open && visible;
+  // The collapsed pill only needs the count. Clock ticks can reuse the open list.
+  const rows = useMemo(() => isOpen ? orderBackgroundTasks(tasks) : [], [isOpen, tasks]);
   const now = useNow(isOpen);
   useFitToWindow(rootRef, isOpen);
-
-  useEffect(() => {
-    if (!visible) setOpen(false);
-  }, [visible]);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -84,8 +92,6 @@ export function ClaudeBackgroundTasksPanel({ provider, sessionId, foregroundActi
       document.removeEventListener('keydown', onKeyDown);
     };
   }, [isOpen]);
-
-  if (!visible) return null;
 
   const count = tasks.length;
   const toggle = (key: string) => setExpanded(previous => {
@@ -114,25 +120,24 @@ export function ClaudeBackgroundTasksPanel({ provider, sessionId, foregroundActi
               {t('chat.backgroundTasksTitle')}
               <span className="claude-bg-sub">{t('chat.backgroundTasksActive', { count })}</span>
             </span>
-            {foregroundActive
+            {onStop && (foregroundActive
               ? <span className="claude-bg-hint">{t('chat.backgroundTasksStopAfterAnswer')}</span>
               : <button type="button" className="claude-bg-stop" onClick={onStop}>
                 <span className="codicon codicon-debug-stop" aria-hidden="true" />
                 {t('chat.stopBackgroundTasks')}
-              </button>}
+              </button>)}
             <button type="button" className="claude-bg-icon-btn" title={t('common.close')} aria-label={t('common.close')}
               onClick={() => setOpen(false)}>
               <span className="codicon codicon-close" aria-hidden="true" />
             </button>
           </div>
           <ul className="claude-bg-list">
-            {orderBackgroundTasks(tasks).map(({ task, depth }) => {
-              const key = backgroundTaskKey(task);
-              const parent = tasks.find(candidate => candidate.taskId === task.parentTaskId);
+            {rows.map(({ task, depth, parent }) => {
+              const key = backgroundTaskKey(task.taskId, task.runId);
               return (
                 <ClaudeBackgroundTaskRow key={key} task={task} depth={depth} parent={parent} now={now}
                   expanded={expanded.has(key)} onToggle={() => toggle(key)}
-                  onJumpToParent={() => parent && jumpTo(backgroundTaskKey(parent))} />
+                  onJumpToParent={() => parent && jumpTo(backgroundTaskKey(parent.taskId, parent.runId))} />
               );
             })}
           </ul>

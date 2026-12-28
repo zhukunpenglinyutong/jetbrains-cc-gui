@@ -56,6 +56,7 @@ import com.github.claudecodegui.permission.PermissionService;
 import com.github.claudecodegui.provider.claude.ClaudeSDKBridge;
 import com.github.claudecodegui.provider.codex.CodexSDKBridge;
 import com.github.claudecodegui.provider.common.MarkerCliBridge;
+import com.github.claudecodegui.provider.gemini.GeminiCliBridge;
 import java.util.Map;
 import com.github.claudecodegui.provider.common.MessageCallback;
 import com.github.claudecodegui.provider.common.SDKResult;
@@ -1292,6 +1293,9 @@ public class ChatWindowDelegate {
             if (sessionId != null && !sessionId.isBlank() && "claude".equals(session.getProvider())) {
                 this.host.getClaudeSDKBridge().replayFollowUpActivity(sessionId, session.getRuntimeSessionEpoch(), active ->
                         this.host.callJavaScript("onClaudeFollowUpActivity", JsUtils.escapeJs(sessionId), active.toString()));
+            } else if (sessionId != null && !sessionId.isBlank() && "gemini".equals(session.getProvider())
+                    && session.getCliBridge("gemini") instanceof GeminiCliBridge gemini) {
+                gemini.replayBackgroundTasks(sessionId, session.getRuntimeSessionEpoch());
             }
 
             LOG.info("Replayed current session state to frontend: sessionId="

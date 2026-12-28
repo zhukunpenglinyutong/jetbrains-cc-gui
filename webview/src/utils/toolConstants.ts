@@ -141,6 +141,13 @@ export function isTransientInternalToolName(toolName: string | undefined): boole
   return TRANSIENT_INTERNAL_TOOL_NAMES.has(lower) || TRANSIENT_INTERNAL_TOOL_NAMES.has(normalizeToolName(lower));
 }
 
+// Match native agy names and ACP titles before normalization strips MCP namespaces.
+const AGY_TASK_CONTROL = /^manage[ _-]task$/i;
+
+export function isAgyTaskControl(name: string | undefined): boolean {
+  return !!name && AGY_TASK_CONTROL.test(name);
+}
+
 /**
  * Whether a content block is a tool_use that renders nothing in the message
  * list (plan snapshots, TaskCreate, polling, local Promise computations,
@@ -158,6 +165,8 @@ export function isNonRenderedToolUse(
   const toolName = normalizeToolName(block.name ?? '');
   if (toolName === 'subagentactivity' || toolName === 'sub_agent_activity') return true;
   if (toolName === 'write_stdin') return true;
+  // Task controls can arrive before their Action argument.
+  if (isAgyTaskControl(block.name)) return true;
   // Local Promise bookkeeping has no tool action to display or include in command batches.
   if (toolName === 'promise.resolve') return true;
   if (toolName === 'exec' && block.input && typeof block.input === 'object') {

@@ -922,6 +922,7 @@
       "elapsed": "已运行"
     },
     "backgroundTaskTypes": {
+      "schedule": "定时任务",
       "local_bash": "命令",
       "local_agent": "子代理",
       "remote_agent": "远程代理",

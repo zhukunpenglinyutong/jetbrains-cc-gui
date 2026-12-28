@@ -29,6 +29,7 @@ import {
   sendMessage as sendPrintMessage,
 } from './message-service.js';
 import {
+  cleanupStaleRuntimes,
   createAgyAcpTurnHandler,
   extractAcpToolOutput,
   getRuntimeSnapshot,
@@ -779,8 +780,15 @@ test('pre-ACP agy still uses the print protocol and emits its session ID', async
     return write.call(this, chunk, ...args);
   };
   try {
-    const params = { cwd: TMP_DIR, cliHome: TMP_DIR, runtimeSessionEpoch: 'old-version' };
-    const result = await sendMessagePersistent({ ...params, message: 'legacy print works' });
+    const { cliHome, db, add } = taskDatabase(SECOND_SESSION);
+    add(1, 2);
+    db.close();
+    const events = [];
+    const params = { cwd: TMP_DIR, cliHome, runtimeSessionEpoch: 'old-version' };
+    const result = await sendMessagePersistent({ ...params, message: 'legacy print works' }, {
+      onBackgroundTasks: (id, tasks) => events.push([id, tasks.map(task => task.task_id)]),
+    });
+    assert.deepEqual(events, [[SECOND_SESSION, [SECOND_SESSION + '/task-1']], [SECOND_SESSION, []]]);
     assert.deepEqual(result, { outcome: 'completed', sessionId: SECOND_SESSION });
     const output = lines.join('\n');
     assert.equal(output.split('[MESSAGE_START]').length, 2);
@@ -969,6 +977,119 @@ function buildStoredToolStepPayload({ callId, name, args = {}, resultText, wrapR
     encodeProtobufBytes(140, field140),
   ]);
 }
+
+function taskDatabase(sessionId) {
+  const cliHome = mkdtempSync(join(TMP_DIR, 'tasks-'));
+  const dir = join(cliHome, '.gemini', 'antigravity-cli', 'conversations');
+  mkdirSync(dir, { recursive: true });
+  const db = new DatabaseSync(join(dir, sessionId + '.db'));
+  db.exec('PRAGMA journal_mode=WAL');
+  db.exec('CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER, status INTEGER, step_payload BLOB, task_details BLOB)');
+  const insert = db.prepare('INSERT INTO steps VALUES (?, 132, ?, ?, ?)');
+  const add = (idx, status, name = 'run_command') => insert.run(idx, status,
+    buildStoredToolStepPayload({ callId: 'call-' + idx, name, resultText: '' }),
+    Buffer.concat([
+      encodeProtobufBytes(1, sessionId + '/task-' + idx),
+      encodeProtobufBytes(3, 'private log tail'),
+      encodeProtobufBytes(4, 'command'),
+      encodeProtobufBytes(7, 'Job ' + idx),
+      encodeProtobufBytes(8, Buffer.concat([Buffer.from([8]), encodeProtobufVarint(1720000000)])),
+    ]));
+  return { cliHome, db, add };
+}
+
+test('agy keeps late background jobs across prompts and reaps only idle processes', async (t) => {
+  t.mock.timers.enable({ apis: ['setInterval', 'Date'], now: Date.now() });
+  const { cliHome, db, add } = taskDatabase(FIRST_SESSION);
+  t.after(async () => { await shutdownPersistentRuntimes(); db.close(); });
+  add(1, 2); // An abandoned row from the previous process.
+  const events = [];
+  let turn = 0;
+  const client = stubClient({
+    async prompt() {
+      turn++;
+      this.onNotification('session/update', { sessionId: FIRST_SESSION, update: {
+        sessionUpdate: 'tool_call', toolCallId: 'turn-' + turn, name: turn === 1 ? 'run_command' : 'manage_task',
+        status: 'completed', rawOutput: 'ok',
+      } });
+      // An empty poll can run after the tool completes but before the prompt settles.
+      if (turn === 1) t.mock.timers.tick(1000);
+      return { stopReason: 'end_turn' };
+    },
+  });
+  const send = () => sendMessagePersistent({
+    cliHome, sessionId: FIRST_SESSION, cwd: TMP_DIR, runtimeSessionEpoch: 'tasks', message: 'test',
+  }, { clientFactory: () => client, onBackgroundTasks: (id, tasks) => events.push([id, tasks]) });
+  assert.equal((await send()).outcome, 'completed');
+  assert.deepEqual(events, []);
+  // The first background step commits after the final turn snapshot.
+  add(2, 2);
+  add(3, 9, 'schedule');
+  add(4, 3);
+  add(5, 6);
+  t.mock.timers.tick(1000);
+  const job = (idx, task_type) => ({
+    task_id: FIRST_SESSION + '/task-' + idx, description: 'Job ' + idx, task_type, started_at: 1720000000000,
+  });
+  assert.deepEqual(events, [[FIRST_SESSION, [job(2, 'run_command'), job(3, 'schedule')]]]);
+  t.mock.timers.tick(310_000);
+  await cleanupStaleRuntimes();
+  assert.equal(getRuntimeSnapshot().runtimeCount, 1);
+  db.exec('UPDATE steps SET status=3 WHERE idx=2');
+  t.mock.timers.tick(1000);
+  assert.deepEqual(events.at(-1), [FIRST_SESSION, [job(3, 'schedule')]]);
+  assert.equal((await send()).outcome, 'completed');
+  assert.equal(events.length, 2);
+  db.exec('UPDATE steps SET status=3 WHERE idx=3');
+  t.mock.timers.tick(1000);
+  assert.deepEqual(events.at(-1), [FIRST_SESSION, []]);
+  t.mock.timers.tick(310_000);
+  await cleanupStaleRuntimes();
+  assert.equal(getRuntimeSnapshot().runtimeCount, 0);
+});
+
+test('background task monitor stays closed if ACP exits as the prompt resolves', async (t) => {
+  t.mock.timers.enable({ apis: ['setInterval', 'Date'], now: Date.now() });
+  const { cliHome, db, add } = taskDatabase(FIRST_SESSION);
+  t.after(async () => { await shutdownPersistentRuntimes(); db.close(); });
+  const events = [];
+  let onExit;
+  const client = stubClient({
+    async prompt() {
+      this.onNotification('session/update', { sessionId: FIRST_SESSION, update: {
+        sessionUpdate: 'tool_call', toolCallId: 'cmd', name: 'run_command', status: 'completed', rawOutput: 'ok',
+      } });
+      add(2, 2);
+      this.alive = false;
+      onExit();
+      return { stopReason: 'end_turn' };
+    },
+  });
+  const result = await sendMessagePersistent({
+    cliHome, sessionId: FIRST_SESSION, cwd: TMP_DIR, runtimeSessionEpoch: 'exit-race', message: 'test',
+  }, {
+    clientFactory: (opts) => { onExit = opts.onExit; return client; },
+    onBackgroundTasks: (id, tasks) => events.push([id, tasks]),
+  });
+  assert.equal(result.outcome, 'completed');
+  t.mock.timers.tick(2000);
+  assert.deepEqual(events, []);
+});
+
+test('manage_task settles once without reading hidden output from SQLite', (t) => {
+  const results = [];
+  const resolveToolOutput = t.mock.fn();
+  const handler = createAgyAcpTurnHandler({
+    emitToolUse: () => {},
+    resolveToolOutput,
+    emitToolResult: result => results.push(result),
+  });
+  const update = { sessionUpdate: 'tool_call_update', toolCallId: 'check', name: 'manage_task', status: 'completed', content: [] };
+  handler.handleNotification('session/update', { update });
+  handler.handleNotification('session/update', { update });
+  assert.equal(resolveToolOutput.mock.callCount(), 0);
+  assert.deepEqual(results, [{ toolUseId: 'check', content: '', isError: false }]);
+});
 
 test('createAgyAcpTurnHandler backfills empty invoke_subagent output via resolveToolOutput only', () => {
   const events = [];
