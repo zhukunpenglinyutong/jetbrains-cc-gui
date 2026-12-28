@@ -49,6 +49,7 @@ public class SettingsHandlerRoutingTest {
             "get_send_shortcut", "set_send_shortcut",
             "get_auto_open_file_enabled", "get_markdown_review_config",
             "set_markdown_review_config", "set_auto_open_file_enabled",
+            "get_selection_floating_toolbar", "set_selection_floating_toolbar",
             "get_load_history_on_startup", "set_load_history_on_startup",
             "get_history_load_timeout", "set_history_load_timeout",
             "get_permission_dialog_timeout", "set_permission_dialog_timeout",
@@ -135,7 +136,7 @@ public class SettingsHandlerRoutingTest {
 
     @Test
     public void preservesDeclaredOrderAndTheTwoDispatchOnlyCommands() {
-        assertEquals(87, DECLARED.size());
+        assertEquals(89, DECLARED.size());
         assertEquals(DECLARED, Arrays.asList(handler.getSupportedTypes()));
         var dispatcher = new MessageDispatcher();
         dispatcher.registerHandler(handler);
@@ -153,7 +154,7 @@ public class SettingsHandlerRoutingTest {
         types.removeAll(SPECIAL_ROUTES);
         types.add("get_ai_title_generation_enabled");
         types.add("set_ai_title_generation_enabled");
-        assertEquals(82, types.size());
+        assertEquals(84, types.size());
         for (String type : types) {
             for (String content : new String[] { "  {\"requestId\":\"a:b\"}\n", null }) {
                 expectedContent = content;
@@ -308,6 +309,8 @@ public class SettingsHandlerRoutingTest {
             @Override public void handleGetMarkdownReviewConfig() { received("get_markdown_review_config"); }
             @Override public void handleSetMarkdownReviewConfig(String value) { received("set_markdown_review_config", value); }
             @Override public void handleSetAutoOpenFileEnabled(String value) { received("set_auto_open_file_enabled", value); }
+            @Override public void handleGetSelectionFloatingToolbar() { received("get_selection_floating_toolbar"); }
+            @Override public void handleSetSelectionFloatingToolbar(String value) { received("set_selection_floating_toolbar", value); }
             @Override public void handleGetLoadHistoryOnStartup() { received("get_load_history_on_startup"); }
             @Override public void handleSetLoadHistoryOnStartup(String value) { received("set_load_history_on_startup", value); }
             @Override public void handleGetHistoryLoadTimeout() { received("get_history_load_timeout"); }

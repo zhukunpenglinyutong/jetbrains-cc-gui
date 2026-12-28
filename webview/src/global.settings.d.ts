@@ -99,6 +99,8 @@ interface Window {
    */
   updateAutoOpenFileEnabled?: (json: string) => void;
 
+  onSelectionFloatingToolbarChanged?: (enabled: boolean) => void;
+
   /**
    * Update commit AI prompt configuration
    */

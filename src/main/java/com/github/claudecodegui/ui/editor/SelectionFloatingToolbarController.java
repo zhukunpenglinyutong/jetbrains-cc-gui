@@ -40,6 +40,7 @@ import com.intellij.openapi.util.IconLoader;
 import com.intellij.ui.JBColor;
 import com.intellij.ui.awt.RelativePoint;
 import com.intellij.util.Alarm;
+import com.intellij.util.messages.Topic;
 import com.intellij.util.ui.JBUI;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
@@ -71,6 +72,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 @Service(Service.Level.PROJECT)
 public final class SelectionFloatingToolbarController implements Disposable {
 
+    public static final Topic<Runnable> ENABLED_CHANGED = Topic.create("CC GUI selection toolbar", Runnable.class);
     private static final Logger LOG = Logger.getInstance(SelectionFloatingToolbarController.class);
     static final String SEND_SELECTION_ACTION_ID = "ClaudeCodeGUI.SendSelectionToTerminalAction";
     static final String ASK_GUI_ACTION_ID = "ClaudeCodeGUI.QuickFixWithClaudeAction";
@@ -122,11 +124,15 @@ public final class SelectionFloatingToolbarController implements Disposable {
     }
 
     public void setEnabled(boolean enabled) {
-        this.enabled = enabled;
+        if (this.enabled == enabled) {
+            return;
+        }
         PropertiesComponent.getInstance(project).setValue(ENABLED_KEY, enabled, DEFAULT_ENABLED);
+        this.enabled = enabled;
         if (!enabled) {
             tracker.clear();
         }
+        project.getMessageBus().syncPublisher(ENABLED_CHANGED).run();
     }
 
     // --- Event subscriptions ---

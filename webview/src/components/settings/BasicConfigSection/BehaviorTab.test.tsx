@@ -1,7 +1,8 @@
-import { fireEvent, render, screen } from '@testing-library/react';
-import { describe, expect, it, vi } from 'vitest';
+import { act, fireEvent, render, screen } from '@testing-library/react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { ComponentProps } from 'react';
 import BehaviorTab from './BehaviorTab';
+import { BRIDGE_READY_EVENT } from '../../../utils/bridgeStartup';
 import {
   MAX_PERMISSION_DIALOG_TIMEOUT_SECONDS,
   MIN_PERMISSION_DIALOG_TIMEOUT_SECONDS,
@@ -45,6 +46,66 @@ function renderBehaviorTab(overrides: Partial<ComponentProps<typeof BehaviorTab>
   render(<BehaviorTab {...props} />);
   return props;
 }
+
+describe('BehaviorTab selection toolbar', () => {
+  afterEach(() => { delete window.sendToJava; });
+
+  it('reads the project choice, sends changes and follows the IDE menu without writing back', () => {
+    window.sendToJava = vi.fn();
+    const { unmount } = render(<BehaviorTab />);
+    const toggle = screen.getByRole('checkbox', { name: 'preview.selectionToolbar.name' }) as HTMLInputElement;
+    expect(window.sendToJava).toHaveBeenCalledWith('get_selection_floating_toolbar:');
+    expect(toggle.disabled).toBe(true);
+    act(() => window.onSelectionFloatingToolbarChanged!(false));
+    expect(toggle.checked).toBe(false);
+    expect(toggle.disabled).toBe(false);
+    fireEvent.click(toggle);
+    expect(window.sendToJava).toHaveBeenLastCalledWith('set_selection_floating_toolbar:true');
+
+    act(() => window.onSelectionFloatingToolbarChanged!(true));
+    expect(toggle.checked).toBe(true);
+    fireEvent.click(toggle);
+    expect(window.sendToJava).toHaveBeenLastCalledWith('set_selection_floating_toolbar:false');
+    vi.mocked(window.sendToJava).mockClear();
+    act(() => window.onSelectionFloatingToolbarChanged!(false));
+    expect(toggle.checked).toBe(false);
+    act(() => window.onSelectionFloatingToolbarChanged!(true));
+    expect(toggle.checked).toBe(true);
+    expect(window.sendToJava).not.toHaveBeenCalled();
+    unmount();
+    expect(window.onSelectionFloatingToolbarChanged).toBeUndefined();
+  });
+
+  it('loads when the bridge arrives late and retains the IDE value if a write fails', () => {
+    const { unmount } = render(<BehaviorTab />);
+    window.sendToJava = vi.fn();
+    window.dispatchEvent(new Event(BRIDGE_READY_EVENT));
+    expect(window.sendToJava).toHaveBeenCalledWith('get_selection_floating_toolbar:');
+    act(() => window.onSelectionFloatingToolbarChanged!(true));
+    const toggle = screen.getByRole('checkbox', { name: 'preview.selectionToolbar.name' }) as HTMLInputElement;
+    window.sendToJava = vi.fn(() => false);
+    fireEvent.click(toggle);
+    expect(toggle.checked).toBe(true);
+    unmount();
+    vi.mocked(window.sendToJava).mockClear();
+    window.dispatchEvent(new Event(BRIDGE_READY_EVENT));
+    expect(window.sendToJava).not.toHaveBeenCalled();
+  });
+
+  it('retries a refused initial read once without polling the IDE', () => {
+    vi.useFakeTimers();
+    try {
+      const reads = vi.fn(() => false);
+      window.sendToJava = message => message === 'get_selection_floating_toolbar:' ? reads() : true;
+      render(<BehaviorTab />);
+      expect(reads).toHaveBeenCalledTimes(1);
+      act(() => { vi.advanceTimersByTime(2000); });
+      expect(reads).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
 
 describe('BehaviorTab ask user question notification toggle', () => {
   it('renders unchecked by default and fires the change callback with true on click', () => {

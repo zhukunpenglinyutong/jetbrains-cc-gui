@@ -134,6 +134,16 @@
       "note": "Only applies to enabled sounds. This example assumes completion sounds are on.",
       "keywords": "Unfocused"
     },
+    "selectionToolbar": {
+      "name": "Show toolbar on code selection",
+      "keywords": "floating toolbar popup pop-up editor quick actions Send to CC GUI Ask CC GUI",
+      "hint": "Applies only to this project",
+      "off": "The selection stays highlighted without the CC GUI toolbar.",
+      "on": "Send a reference to the selected code or ask CC GUI a question.",
+      "note": "The editor’s context menu and keyboard shortcuts work with the toolbar off.",
+      "send": "Send to CC GUI",
+      "ask": "Ask CC GUI"
+    },
     "diff": {
       "name": "Expand code diffs",
       "off": "Expand the file to see changed lines.",

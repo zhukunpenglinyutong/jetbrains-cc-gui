@@ -60,6 +60,16 @@
     "quiet": {
       "name": "Sons hors IDE seulement"
     },
+    "selectionToolbar": {
+      "name": "Afficher la barre d’outils lors de la sélection de code",
+      "keywords": "barre flottante actions rapides éditeur Send to CC GUI Ask CC GUI",
+      "hint": "Uniquement pour le projet actuel",
+      "off": "Le code reste sélectionné sans afficher la barre d’outils de CC GUI.",
+      "on": "Envoyez une référence au code sélectionné ou posez une question à CC GUI.",
+      "note": "Le menu contextuel de l’éditeur et les raccourcis clavier restent disponibles.",
+      "send": "Envoyer à CC GUI",
+      "ask": "Demander à CC GUI"
+    },
     "diff": {
       "name": "Déplier les différences"
     },

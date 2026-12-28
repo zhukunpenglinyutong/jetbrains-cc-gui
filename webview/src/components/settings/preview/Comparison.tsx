@@ -38,7 +38,7 @@ function Decision({ id, on, outcome, decide }: SceneProps & { outcome: Outcome; 
 function Scene(props: SceneProps) {
   switch (props.id) {
     case 'review': case 'draft': case 'keep': case 'orphan':
-    case 'batch': case 'expand': case 'tools': case 'diff':
+    case 'selectionToolbar': case 'batch': case 'expand': case 'tools': case 'diff':
       return <ActivityDemo {...props} />;
     case 'ask': case 'done': case 'focus': case 'askSound': case 'doneSound': case 'quiet':
       return <AlertDemo {...props} />;

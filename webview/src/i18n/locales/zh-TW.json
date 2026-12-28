@@ -134,6 +134,16 @@
       "on": "切到其他視窗時才響鈴，留在 IDE 內保持安靜。",
       "note": "只對已開啟的提問或完成提示音生效。這裡假設任務完成提示音已開啟。"
     },
+    "selectionToolbar": {
+      "name": "選取程式碼時顯示快捷工具列",
+      "keywords": "懸浮視窗 懸浮窗 浮動工具列 懸浮工具列 選取範圍 編輯器 發送到 CC GUI 向 CC GUI 提問 Send to CC GUI Ask CC GUI",
+      "hint": "僅對目前專案生效",
+      "off": "選取程式碼後，CC GUI 工具列不會彈出。",
+      "on": "在選取範圍旁直接傳送程式碼參照或向 CC GUI 提問。",
+      "note": "關閉後仍可使用編輯器的右鍵選單和快速鍵。",
+      "send": "發送到 CC GUI",
+      "ask": "向 CC GUI 提問"
+    },
     "diff": {
       "name": "展開程式碼差異",
       "keywords": "默認展開差異 內聯 diff",

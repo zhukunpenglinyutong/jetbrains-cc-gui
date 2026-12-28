@@ -81,6 +81,8 @@ public class SettingsHandler extends BaseMessageHandler {
         "get_markdown_review_config",
         "set_markdown_review_config",
         "set_auto_open_file_enabled",
+        "get_selection_floating_toolbar",
+        "set_selection_floating_toolbar",
         "get_load_history_on_startup",
         "set_load_history_on_startup",
         "get_history_load_timeout",
@@ -162,11 +164,9 @@ public class SettingsHandler extends BaseMessageHandler {
         }, true);
     }
 
-    /**
-     * Unregister the theme change callback to prevent notifications to a disposed webview.
-     * Should be called when the owning ClaudeChatWindow is disposed.
-     */
+    /** Release subscriptions when the owning chat window is disposed. */
     public synchronized void dispose() {
+        projectConfigHandler.dispose();
         if (usageHandler != null) {
             usageHandler.dispose();
         }

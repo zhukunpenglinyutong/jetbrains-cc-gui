@@ -88,6 +88,12 @@ final class ProjectSettingsRoutes {
             case "set_auto_open_file_enabled":
                 projectConfigHandler.handleSetAutoOpenFileEnabled(content);
                 return true;
+            case "get_selection_floating_toolbar":
+                projectConfigHandler.handleGetSelectionFloatingToolbar();
+                return true;
+            case "set_selection_floating_toolbar":
+                projectConfigHandler.handleSetSelectionFloatingToolbar(content);
+                return true;
             case "get_load_history_on_startup":
                 projectConfigHandler.handleGetLoadHistoryOnStartup();
                 return true;
