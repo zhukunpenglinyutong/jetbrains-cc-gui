@@ -96,3 +96,7 @@ logs/*.log
 
 # Local PR description
 /docs/markdown-review-pr.md
+
+# Local audit reports and supporting files
+/output/pdf/
+/outputs/ccgui-*/
