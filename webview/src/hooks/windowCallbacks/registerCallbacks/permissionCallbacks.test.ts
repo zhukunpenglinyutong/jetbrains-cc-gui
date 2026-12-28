@@ -393,4 +393,21 @@ describe('Codex command approval suggestions', () => {
       proposedExecpolicyAmendment: ['git', 'status'],
     })).toEqual(['accept', 'acceptForSession', 'decline', ruleDecision]);
   });
+
+  it('forwards Codex itemId as toolUseId so approvals bind to their tool blocks', () => {
+    const { result } = renderHook(() => useDialogManagement({ t }));
+    act(() => { registerDialogCallbacks(result.current); });
+    act(() => {
+      window.onCodexRuntimeEvent?.(JSON.stringify({
+        kind: 'interactionRequested',
+        channelId: 'C',
+        itemId: 'codex-item-42',
+        interactionKey: 'approval-key',
+        dialogToken: 'approval-token',
+        deliverySequence: 1,
+        payload: { method: 'item/commandExecution/requestApproval', params: { command: 'npm test' } },
+      }));
+    });
+    expect(result.current.currentPermissionRequest?.toolUseId).toBe('codex-item-42');
+  });
 });

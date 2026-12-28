@@ -331,6 +331,9 @@ export function registerPermissionCallbacks(options: PermissionCallbacks, getTra
       const params = event.payload?.params ?? {};
       const deadlineAt = typeof params.deadlineAt === 'number' ? params.deadlineAt : undefined;
       const dialogToken = event.dialogToken ?? `${event.interactionKey}:${event.deliverySequence ?? 0}`;
+      const toolUseId = [event.itemId, params.itemId, params.item_id, params.callId, params.call_id]
+        .find((value): value is string => typeof value === 'string' && value.trim().length > 0)
+        ?.trim();
       if (method === 'mcpServer/elicitation/request') {
         openAskUserQuestionDialog(buildMcpQuestionRequest(event, method, params));
         acknowledgeCodexDelivery('show');
@@ -345,6 +348,7 @@ export function registerPermissionCallbacks(options: PermissionCallbacks, getTra
         openAskUserQuestionDialog({
           requestId: event.interactionKey,
           toolName: method,
+          toolUseId,
           questions: questions as never,
           provider: 'codex',
           isBlocking: params.isBlocking !== false,
@@ -359,6 +363,7 @@ export function registerPermissionCallbacks(options: PermissionCallbacks, getTra
       openPermissionDialog({
         channelId: event.channelId ?? event.interactionKey,
         toolName: method || 'Codex approval',
+        toolUseId,
         inputs: params,
         suggestions: buildCodexApprovalSuggestions(params),
         deadlineMs: deadlineAt,

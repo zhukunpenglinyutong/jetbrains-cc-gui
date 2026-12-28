@@ -5,6 +5,8 @@ import { useDialogCountdownTimeout } from '../hooks/useDialogCountdownTimeout';
 import { DEFAULT_PERMISSION_DIALOG_TIMEOUT_SECONDS } from '../utils/permissionDialogTimeout';
 import MarkdownBlock from './MarkdownBlock';
 import { useSheetControl } from './RequestJournal';
+import { formatPermissionToolName } from './permissionReceipt';
+import { readCodexApprovalPermissions } from '../hooks/codexDialogResults';
 import { useDialogResize } from '../hooks/useDialogResize';
 import { useRequestKeyGuard } from '../hooks/useRequestKeyGuard';
 import { clearDialogDraft, readDialogDraft, writeDialogDraft } from '../utils/dialogStateStorage';
@@ -174,11 +176,7 @@ function getProposedChanges(inputs: Record<string, unknown>): Array<Record<strin
 }
 
 function getRequestedPermissions(inputs: Record<string, unknown>): Record<string, unknown> | null {
-  const value = inputs.permissions ?? inputs.additionalPermissions
-    ?? inputs.additional_permissions ?? inputs.requestedPermissions;
-  return value && typeof value === 'object' && !Array.isArray(value)
-    ? value as Record<string, unknown>
-    : null;
+  return readCodexApprovalPermissions(inputs);
 }
 
 const PermissionDialog = ({
@@ -445,13 +443,11 @@ const PermissionDialog = ({
 
   // Map tool name to display title
   const getToolTitle = (toolName: string): string => {
-    const key = `permission.tools.${toolName}`;
-    const translated = t(key);
-    // If translation key does not exist, return default template
-    if (translated === key) {
-      return t('permission.tools.execute', { toolName });
+    const mapped = formatPermissionToolName(toolName, t);
+    if (mapped !== toolName) {
+      return mapped;
     }
-    return translated;
+    return t('permission.tools.execute', { toolName });
   };
 
   if (collapsed) return (

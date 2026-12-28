@@ -16,6 +16,7 @@ import ContextUsageDialog from './ContextUsageDialog';
 import WorkspaceDiffDialog from './WorkspaceDiffDialog';
 import { DEFAULT_PERMISSION_DIALOG_TIMEOUT_SECONDS } from '../utils/permissionDialogTimeout';
 import { useRequestJournal } from './RequestJournal';
+import { buildPermissionReceipt, resolveNativeDecisionReceipt } from './permissionReceipt';
 import './RequestSheet.less';
 import { setSkipNewSessionConfirm } from '../utils/skipNewSessionConfirm';
 
@@ -118,12 +119,14 @@ export const AppDialogs = ({
 
   const { active, record } = useRequestJournal();
   const recordExpiry = () => record(t('permission.timedOut'));
-  const permissionReceipt = (sent: void | boolean, label: string) => {
+  const permissionReceipt = (sent: void | boolean, label: string, granted = true) => {
     if (sent !== false && currentPermissionRequest) {
-      const { toolName, inputs } = currentPermissionRequest;
-      const tool = t('permission.tools.' + toolName, { defaultValue: toolName });
-      const path = typeof inputs.file_path === 'string' ? inputs.file_path : '';
-      record(tool + ' · ' + label, [t('permission.dialogTitle'), path || toolName, label].join(' · '));
+      const receipt = buildPermissionReceipt(currentPermissionRequest, label, t, { granted });
+      record(receipt.label, receipt.detail, {
+        tool: receipt.tool,
+        target: receipt.target,
+        detailItems: receipt.detailItems,
+      });
     }
     return sent;
   };
@@ -173,12 +176,14 @@ export const AppDialogs = ({
         isOpen={permissionDialogOpen && active?.kind === 'permission'}
         request={currentPermissionRequest}
         onExpired={recordExpiry}
-        onApprove={id => permissionReceipt(handlePermissionApprove(id), t('permission.allow'))}
-        onSkip={id => permissionReceipt(handlePermissionSkip(id), t('permission.deny'))}
-        onApproveAlways={id => permissionReceipt(handlePermissionApproveAlways(id), t(currentPermissionRequest?.provider === 'codex' ? 'permission.allowSession' : 'permission.allowAlways'))}
-        onCancel={id => permissionReceipt(handlePermissionCancel(id), t('common.cancel'))}
-        onDecision={(id, choice) => permissionReceipt(handlePermissionDecision(id, choice),
-          t('applyNetworkPolicyAmendment' in choice ? 'permission.allowWithNetworkRule' : 'permission.allowWithRule'))}
+        onApprove={id => permissionReceipt(handlePermissionApprove(id), t('permission.allow'), true)}
+        onSkip={id => permissionReceipt(handlePermissionSkip(id), t('permission.deny'), false)}
+        onApproveAlways={id => permissionReceipt(handlePermissionApproveAlways(id), t(currentPermissionRequest?.provider === 'codex' ? 'permission.allowSession' : 'permission.allowAlways'), true)}
+        onCancel={id => permissionReceipt(handlePermissionCancel(id), t('common.cancel'), false)}
+        onDecision={(id, choice) => {
+          const { label, granted } = resolveNativeDecisionReceipt(choice, t);
+          return permissionReceipt(handlePermissionDecision(id, choice), label, granted);
+        }}
         timeoutSeconds={permissionDialogTimeoutSeconds}
       />
       <AskUserQuestionDialog

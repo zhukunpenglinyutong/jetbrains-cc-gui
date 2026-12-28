@@ -500,4 +500,55 @@ describe('PermissionDialog', () => {
     expect(onApprove).toHaveBeenCalledWith('perm-1');
     chatInput.remove();
   });
+
+  it('displays localized Codex approval titles and matches requested_permissions without additionalPermissions', () => {
+    const { rerender } = render(
+      <PermissionDialog
+        isOpen
+        request={buildRequest({
+          provider: 'codex',
+          toolName: 'item/commandExecution/requestApproval',
+          codexMethod: 'item/commandExecution/requestApproval',
+          inputs: { command: 'npm test' },
+        })}
+        onApprove={vi.fn()}
+        onSkip={vi.fn()}
+        onApproveAlways={vi.fn()}
+      />,
+    );
+    expect(screen.getByText('permission.tools.codexCommandExecution')).toBeTruthy();
+
+    rerender(
+      <PermissionDialog
+        isOpen
+        request={buildRequest({
+          provider: 'codex',
+          toolName: 'item/permissions/requestApproval',
+          codexMethod: 'item/permissions/requestApproval',
+          inputs: { additionalPermissions: { network: { enabled: true } } },
+        })}
+        onApprove={vi.fn()}
+        onSkip={vi.fn()}
+        onApproveAlways={vi.fn()}
+      />,
+    );
+    expect(screen.getByText('permission.tools.codexPermissions')).toBeTruthy();
+    expect(screen.queryByTestId('codex-permission-scope')).toBeNull();
+
+    rerender(
+      <PermissionDialog
+        isOpen
+        request={buildRequest({
+          provider: 'codex',
+          toolName: 'item/permissions/requestApproval',
+          codexMethod: 'item/permissions/requestApproval',
+          inputs: { requested_permissions: { fileSystem: { write: ['/tmp'] } } },
+        })}
+        onApprove={vi.fn()}
+        onSkip={vi.fn()}
+        onApproveAlways={vi.fn()}
+      />,
+    );
+    expect(screen.getByTestId('codex-permission-scope').textContent).toContain('fileSystem');
+  });
 });

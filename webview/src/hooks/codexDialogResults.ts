@@ -12,15 +12,27 @@ export function buildCodexUserInputAnswers(
   ]));
 }
 
+/**
+ * Read the native permissions profile that `buildCodexPermissionApprovalResult`
+ * submits when approved. Shared by the dialog, receipt, and submission helper so
+ * displayed scopes match submitted grants without broadening to unrelated fields
+ * such as `additionalPermissions`.
+ */
+export function readCodexApprovalPermissions(
+  inputs: Record<string, unknown> | undefined,
+): Record<string, unknown> | null {
+  const source = inputs?.permissions ?? inputs?.requestedPermissions ?? inputs?.requested_permissions;
+  return source && typeof source === 'object' && !Array.isArray(source)
+    ? { ...(source as Record<string, unknown>) }
+    : null;
+}
+
 /** Build the native permissions profile response without converting it to a boolean decision. */
 export function buildCodexPermissionApprovalResult(
   inputs: Record<string, unknown> | undefined,
   scope: 'turn' | 'session',
 ): { permissions: Record<string, unknown>; scope: 'turn' | 'session' } {
-  const source = inputs?.permissions ?? inputs?.requestedPermissions ?? inputs?.requested_permissions;
-  const permissions = source && typeof source === 'object' && !Array.isArray(source)
-    ? { ...(source as Record<string, unknown>) }
-    : {};
+  const permissions = readCodexApprovalPermissions(inputs) ?? {};
   return { permissions, scope };
 }
 
