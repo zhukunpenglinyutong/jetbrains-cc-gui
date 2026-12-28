@@ -1,6 +1,7 @@
 import { act, renderHook } from '@testing-library/react';
 import type { TFunction } from 'i18next';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { AddToast } from '../../../components/Toast';
 import { useDialogManagement } from '../../useDialogManagement';
 import { registerPermissionCallbacks } from './permissionCallbacks';
 import { sendBridgeEvent } from '../../../utils/bridge';
@@ -140,6 +141,7 @@ it.each([
 describe('Codex CLI version notice', () => {
   beforeEach(() => localStorage.clear());
   afterEach(() => {
+    vi.unstubAllGlobals();
     vi.restoreAllMocks();
     localStorage.clear();
   });
@@ -149,75 +151,142 @@ describe('Codex CLI version notice', () => {
 
   const setup = () => {
     const { result } = renderHook(() => useDialogManagement({ t }));
-    const addToast = vi.fn();
+    const display = vi.fn().mockResolvedValue(true);
+    let delivery: Promise<boolean> | undefined;
+    const addToast: AddToast = (message, type, _action, gate) => {
+      delivery = gate?.(() => display(message, type), new AbortController().signal);
+    };
     const currentProviderRef = { current: 'codex' };
     act(() => registerPermissionCallbacks({ ...result.current, addToast,
       currentProviderRef, currentSessionIdRef: { current: 'root' } }, () => translated));
-    const emit = (version: string, { channelId = 'C', sessionEpoch = 'epoch', rootThreadId = null as string | null,
-      minimumVersion = '0.160.0' } = {}) =>
+    const emit = async (version: string, { channelId = 'C', sessionEpoch = 'epoch', rootThreadId = null as string | null,
+      minimumVersion = '0.160.0', noticeShown = false } = {}) => {
+      delivery = undefined;
       act(() => window.onCodexRuntimeEvent?.(JSON.stringify({ kind: 'nativeWarning', channelId, sessionEpoch,
-        rootThreadId, payload: { method: 'cliVersionOutdated', version, minimumVersion,
+        rootThreadId, payload: { method: 'cliVersionOutdated', version, minimumVersion, noticeShown,
           message: `Codex CLI ${version} is older than ${minimumVersion}.` } })));
-    return { addToast, emit, currentProviderRef };
+      await delivery;
+    };
+    return { display, emit, currentProviderRef };
   };
 
-  it('is not scoped to a conversation, since the service can still report an earlier root', () => {
-    const { addToast, emit } = setup();
-    emit('0.159.0', { rootThreadId: 'earlier-root' });
-    expect(addToast).toHaveBeenCalledTimes(1);
+  it('is not scoped to a conversation, since the service can still report an earlier root', async () => {
+    const { display, emit } = setup();
+    await emit('0.159.0', { rootThreadId: 'earlier-root' });
+    expect(display).toHaveBeenCalledTimes(1);
   });
 
-  it('waits for Codex to be the selected provider without consuming the notice', () => {
-    const { addToast, emit, currentProviderRef } = setup();
+  it('waits for Codex to be the selected provider without consuming the notice', async () => {
+    const { display, emit, currentProviderRef } = setup();
     currentProviderRef.current = 'claude';
-    emit('0.159.0');
-    expect(addToast).not.toHaveBeenCalled();
+    await emit('0.159.0');
+    expect(display).not.toHaveBeenCalled();
     currentProviderRef.current = 'codex';
-    emit('0.159.0');
-    expect(addToast).toHaveBeenCalledTimes(1);
+    await emit('0.159.0');
+    expect(display).toHaveBeenCalledTimes(1);
   });
 
-  it('shows a localized notice with the versions', () => {
-    const { addToast, emit } = setup();
-    emit('0.159.0');
-    expect(addToast).toHaveBeenCalledExactlyOnceWith('chat.codexCliOutdated|0.159.0|0.160.0', 'warning');
-    expect(sendBridgeEvent).not.toHaveBeenCalled();
+  it('shows a localized notice with the versions', async () => {
+    const { display, emit } = setup();
+    await emit('0.159.0');
+    expect(display).toHaveBeenCalledExactlyOnceWith('chat.codexCliOutdated|0.159.0|0.160.0', 'warning');
+    expect(sendBridgeEvent).toHaveBeenCalledExactlyOnceWith('codex_cli_notice_shown', '0.159.0/0.160.0');
   });
 
-  it('does not repeat when the runtime restarts with the same CLI, however much later', () => {
-    const { addToast, emit } = setup();
+  it('does not repeat when the runtime restarts with the same CLI, however much later', async () => {
+    const { display, emit } = setup();
     vi.useFakeTimers();
     vi.setSystemTime(new Date('2026-11-04T00:00:00Z'));
-    emit('0.159.0');
-    emit('0.159.0');
+    await emit('0.159.0');
+    await emit('0.159.0');
     vi.advanceTimersByTime(24 * 60 * 60 * 1000);
-    emit('0.159.0', { sessionEpoch: 'next-epoch' });
-    expect(addToast).toHaveBeenCalledTimes(1);
+    await emit('0.159.0', { sessionEpoch: 'next-epoch' });
+    expect(display).toHaveBeenCalledTimes(1);
   });
 
-  it('does not repeat in other chat tabs', () => {
+  it('does not repeat in other chat tabs', async () => {
     const first = setup();
-    first.emit('0.159.0');
+    await first.emit('0.159.0');
     const second = setup();
-    second.emit('0.159.0', { channelId: 'other-channel' });
-    expect(first.addToast).toHaveBeenCalledTimes(1);
-    expect(second.addToast).not.toHaveBeenCalled();
+    await second.emit('0.159.0', { channelId: 'other-channel' });
+    expect(first.display).toHaveBeenCalledTimes(1);
+    expect(second.display).not.toHaveBeenCalled();
   });
 
-  it('notices a different CLI or a raised minimum version', () => {
-    const { addToast, emit } = setup();
-    emit('0.159.0');
-    emit('0.158.0');
-    emit('0.159.0', { minimumVersion: '0.170.0' });
-    expect(addToast).toHaveBeenCalledTimes(3);
+  it('notices a different CLI or a raised minimum version', async () => {
+    const { display, emit } = setup();
+    await emit('0.159.0');
+    await emit('0.158.0');
+    await emit('0.159.0', { minimumVersion: '0.170.0' });
+    expect(display).toHaveBeenCalledTimes(3);
   });
 
-  it('still shows once per chat window when storage is unavailable', () => {
-    vi.spyOn(Storage.prototype, 'getItem').mockImplementation(() => { throw new Error('denied'); });
-    const { addToast, emit } = setup();
-    emit('0.159.0');
-    emit('0.159.0');
-    expect(addToast).toHaveBeenCalledTimes(1);
+  it('does not persist a cancelled display and allows another attempt', async () => {
+    const { display, emit } = setup();
+    display.mockResolvedValueOnce(false);
+    await emit('0.159.0');
+    expect(localStorage.length).toBe(0);
+    expect(sendBridgeEvent).not.toHaveBeenCalled();
+    await emit('0.159.0');
+    expect(display).toHaveBeenCalledTimes(2);
+    expect(sendBridgeEvent).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not record a notice if the provider changes before the first visible frame', async () => {
+    const { display, emit, currentProviderRef } = setup();
+    display.mockImplementationOnce(async () => {
+      currentProviderRef.current = 'claude';
+      return true;
+    });
+    await emit('0.159.0');
+    expect(sendBridgeEvent).not.toHaveBeenCalled();
+    currentProviderRef.current = 'codex';
+    await emit('0.159.0');
+    expect(display).toHaveBeenCalledTimes(2);
+    expect(sendBridgeEvent).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps concurrent deliveries distinct within a tab when Web Locks are denied', async () => {
+    const { display, emit } = setup();
+    vi.stubGlobal('navigator', { locks: { request: vi.fn().mockRejectedValue(new Error('denied')) } });
+    await Promise.all([emit('0.159.0'), emit('0.159.0'), emit('0.158.0')]);
+    expect(display).toHaveBeenCalledTimes(2);
+    expect(JSON.parse(localStorage.getItem('codex-cli-notices:v1')!))
+      .toEqual(['0.159.0/0.160.0', '0.158.0/0.160.0']);
+  });
+
+  it('honors the IDE receipt in a new browser and still publishes the runtime event', async () => {
+    const { display, emit } = setup();
+    const listener = vi.fn();
+    window.addEventListener('codex-runtime-event', listener, { once: true });
+    await emit('0.159.0', { noticeShown: true });
+    expect(listener).toHaveBeenCalledTimes(1);
+    expect(display).not.toHaveBeenCalled();
+    expect(sendBridgeEvent).not.toHaveBeenCalled();
+    await emit('0.159.0', { minimumVersion: '0.170.0' });
+    expect(display).toHaveBeenCalledTimes(1);
+  });
+
+  it('bounds both histories and recovers from a malformed cache', async () => {
+    const { display, emit } = setup();
+    localStorage.setItem('codex-cli-notices:v1', '{');
+    await emit('invalid');
+    expect(display).not.toHaveBeenCalled();
+    for (let patch = 0; patch < 65; patch++) await emit('0.153.' + patch);
+    expect(localStorage.length).toBe(1);
+    expect(JSON.parse(localStorage.getItem('codex-cli-notices:v1')!)).toHaveLength(64);
+    await emit('0.153.1');
+    expect(display).toHaveBeenCalledTimes(65);
+    await emit('0.153.0');
+    expect(display).toHaveBeenCalledTimes(66);
+  });
+
+  it.each(['getItem', 'setItem'] as const)('still shows once per window when %s fails', async method => {
+    vi.spyOn(Storage.prototype, method).mockImplementation(() => { throw new Error('denied'); });
+    const { display, emit } = setup();
+    await emit('0.159.0');
+    await emit('0.159.0');
+    expect(display).toHaveBeenCalledTimes(1);
   });
 });
 
