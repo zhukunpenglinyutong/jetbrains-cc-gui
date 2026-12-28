@@ -38,7 +38,9 @@ final class SessionSendPreflight {
             String rejection = null;
             try {
                 rejection = nodeVersionError();
-                if (rejection == null) send.run();
+                if (rejection == null) {
+                    send.run();
+                }
             } finally {
                 finish(clientMessageId, rejection);
             }
@@ -76,7 +78,9 @@ final class SessionSendPreflight {
     void syncLoadingState() {
         synchronized (replyLock) {
             ClaudeSession session = context.getSession();
-            if (session == null) return;
+            if (session == null) {
+                return;
+            }
             // A successful send publishes the turn before dropping its pending
             // count. Read in reverse order so the handoff cannot look idle.
             // A check made from the rejection callback must already see the
