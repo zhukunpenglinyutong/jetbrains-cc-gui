@@ -1,0 +1,307 @@
+/* Thinking Block - Minimalist */
+.thinking-block {
+    margin-bottom: 16px;
+    font-size: 12.5px;
+}
+
+.thinking-header {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    cursor: pointer;
+    user-select: none;
+    color: var(--text-tertiary); /* Matches screenshot gray */
+    transition: opacity 0.2s;
+    background: transparent;
+    font-weight: 500;
+    font-size: 13px;
+}
+
+.thinking-header:hover {
+    opacity: 0.8;
+}
+
+.thinking-icon {
+    font-size: 10px;
+    opacity: 0.8;
+}
+
+.thinking-content {
+    margin-top: 8px;
+    padding-left: 12px;
+    border-left: 2px solid var(--color-thinking-border);
+    color: var(--text-tertiary);
+    font-family: inherit;
+    font-size: 12px;
+    line-height: 1.5;
+    word-wrap: break-word;
+    overflow-wrap: break-word;
+    max-width: 100%;
+    /* Accordion: animate the collapse so auto-folding the previous thinking
+       block (when a newer one arrives mid-stream) eases shut instead of
+       snapping. grid-template-rows tracks the streaming content height, so
+       the open state stays fluid while only the collapse is animated. */
+    display: grid;
+    grid-template-rows: 0fr;
+    transition: grid-template-rows 0.2s ease;
+}
+
+.thinking-content.expanded {
+    grid-template-rows: 1fr;
+}
+
+.thinking-content-inner {
+    overflow: hidden;
+    min-height: 0;
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .thinking-content {
+        transition: none;
+    }
+}
+
+.thinking-content .markdown-content {
+    font-size: inherit;
+    line-height: inherit;
+    color: inherit;
+}
+
+.thinking-content .markdown-content h1, .thinking-content .markdown-content h2, .thinking-content .markdown-content h3,
+.thinking-content .markdown-content h4, .thinking-content .markdown-content h5, .thinking-content .markdown-content h6 {
+    color: inherit;
+    font-size: 1em;
+    margin-top: 0;
+    margin-bottom: 0;
+}
+
+.thinking-content .markdown-content code {
+    font-size: inherit;
+}
+
+.thinking-content .markdown-content pre {
+    font-size: inherit;
+    line-height: inherit;
+}
+
+.thinking-content .markdown-content p {
+    margin-bottom: 0;
+    white-space: pre-wrap;
+}
+
+.thinking-content .markdown-content ul,
+.thinking-content .markdown-content ol {
+    margin: 0;
+}
+
+.thinking-content .markdown-content li {
+    margin-bottom: 0;
+    white-space: pre-wrap;
+}
+
+/* 思考状态指示器 */
+.thinking-status {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    padding: 12px 16px;
+    color: var(--text-secondary);
+    font-size: 13px;
+}
+
+.thinking-status-icon {
+    font-size: 16px;
+    animation: thinking-pulse 1.5s ease-in-out infinite;
+}
+
+.thinking-status-text {
+    color: var(--text-tertiary);
+}
+
+.streaming-connect-status {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    padding: 4px 0;
+    color: var(--text-tertiary);
+    font-size: 12.5px;
+    line-height: 1.4;
+}
+
+@keyframes thinking-pulse {
+    0%, 100% {
+        opacity: 1;
+        transform: scale(1);
+    }
+    50% {
+        opacity: 0.6;
+        transform: scale(1.1);
+    }
+}
+
+/* Tool Block - Compact "Step" Style */
+.tool-block {
+    margin: 4px 0;
+    border-radius: 4px;
+    background: var(--color-tool-bg);
+    border: 1px solid var(--border-primary);
+    overflow: hidden;
+    max-width: 100%; /* 防止超出容器 */
+    box-sizing: border-box;
+}
+
+.tool-main-line {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 6px 12px;
+    font-size: 13px;
+    min-width: 0; /* 允许内容缩小 */
+}
+
+.tool-icon {
+    color: var(--color-tool-icon);
+    font-size: 14px;
+    width: 16px;
+    display: flex;
+    justify-content: center;
+}
+
+.tool-name {
+    color: var(--color-tool-name);
+    font-weight: 500;
+}
+
+.tool-summary {
+    color: var(--color-tool-summary);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    flex: 1;
+    font-family: var(--cc-gui-code-font-family, var(--idea-editor-font-family, 'JetBrains Mono', 'Consolas', monospace));
+    font-size: 12px;
+}
+
+.tool-file-link {
+    color: var(--color-tool-file-link);
+    text-decoration: none;
+    cursor: pointer;
+}
+
+.tool-file-link:hover {
+    text-decoration: underline;
+}
+
+.tool-params {
+    padding: 6px 12px;
+    background: var(--color-tool-bg-secondary);
+    border-top: 1px solid var(--border-primary);
+    font-family: var(--idea-editor-font-family, 'JetBrains Mono', 'Consolas', monospace);
+    font-size: 12px;
+    color: var(--color-tool-param-text);
+    max-width: 100%;
+    overflow-x: auto; /* 参数过长时内部滚动 */
+    box-sizing: border-box;
+}
+
+.tool-param-line {
+    display: flex;
+    margin-bottom: 4px;
+}
+
+.tool-param-line:last-child {
+    margin-bottom: 0;
+}
+
+.param-key {
+    color: var(--color-tool-param-key);
+    min-width: 80px;
+    flex-shrink: 0;
+}
+
+.param-value {
+    color: var(--color-tool-param-value);
+    white-space: pre-wrap;
+    word-break: break-all;
+}
+
+/* ============================================
+   Conversation viewport
+   ============================================ */
+
+.messages-shell {
+    display: flex;
+    flex-direction: row;
+    flex: 1;
+    min-height: 0;
+    position: relative;
+}
+
+.messages-shell .messages-container {
+    flex: 1;
+    min-width: 0;
+}
+
+/* File link hover tooltip */
+.file-link-tooltip {
+    position: fixed;
+    background: var(--bg-elevated);
+    color: var(--text-primary);
+    border: 1px solid var(--border-secondary);
+    box-shadow: var(--shadow-sm);
+    padding: 6px 10px;
+    border-radius: 6px;
+    font-size: 12px;
+    line-height: 1.4;
+    max-width: 400px;
+    width: max-content;
+    white-space: normal;
+    word-break: break-all;
+    overflow-wrap: anywhere;
+    pointer-events: none !important;
+    z-index: 100;
+    animation: file-link-tooltip-fade-in 0.15s ease;
+}
+
+@keyframes file-link-tooltip-fade-in {
+    from { opacity: 0; margin-top: -4px; }
+    to { opacity: 1; margin-top: 0; }
+}
+
+.message-duration {
+    margin-top: 8px;
+    display: flex;
+    justify-content: center;
+
+    .message-duration-inner {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        padding: 5px 14px;
+        border: 1px solid var(--border-secondary);
+        border-radius: 6px;
+        font-size: 12px;
+        color: var(--text-tertiary);
+    }
+
+    .message-duration-flag {
+        font-size: 12px;
+        opacity: 0.7;
+    }
+
+    .message-duration-cost {
+        opacity: 0.8;
+    }
+
+    .message-duration-value {
+        font-family: var(--cc-gui-code-font-family, var(--idea-editor-font-family, monospace));
+    }
+
+    .message-duration-separator {
+        opacity: 0.5;
+    }
+
+    .message-duration-tokens {
+        font-family: var(--idea-editor-font-family, monospace);
+    }
+}

@@ -15,10 +15,12 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { registerMessageCallbacks } from './messageCallbacks';
 import { registerStreamingCallbacks } from './streamingCallbacks';
 import { releaseSessionTransition } from '../sessionTransition';
+import { prepareSessionTransition } from '../../../utils/sessionTransitionState';
 import type { UseWindowCallbacksOptions } from '../../useWindowCallbacks';
 import {
   markPendingStreamStart,
   isPendingStreamStartActive,
+  shouldSuppressLoadingReset,
   clearPendingStreamStart,
 } from '../../../utils/streamLifecycle';
 
@@ -39,6 +41,7 @@ function createHarness(loadingValues: boolean[]) {
     },
     setLoadingStartTime: () => {},
     setIsThinking: () => {},
+    setStreamingActive: () => {},
     setHistoryData: () => {},
     userPausedRef: ref(false),
     isUserAtBottomRef: ref(true),
@@ -353,6 +356,114 @@ describe('loading resync after the immunity window', () => {
 
     window.showLoading!('true');
     expect(loadingValues).not.toContain(false);
+  });
+
+  it.each(['end', 'loading'])('keeps a slow submission pending after an identified old %s', signal => {
+    const values: boolean[] = [];
+    const callbacks = createHarness(values);
+    const dispose = registerStreamingCallbacks(callbacks);
+    try {
+      markPendingStreamStart('slow');
+      vi.advanceTimersByTime(8001);
+      if (signal === 'end') window.onStreamEnd!(-1, '41');
+      else window.showLoading!('false', '41');
+      expect(values).not.toContain(false);
+      expect(window.__pendingStreamClientMessageId).toBe('slow');
+      vi.advanceTimersByTime(0);
+      expect(syncRequests()).toHaveLength(1);
+
+      // A real idle reply can still release the queue if startup actually failed.
+      window.showLoading!('false');
+      expect(values).toEqual([false]);
+      expect(window.__pendingStreamClientMessageId).toBeUndefined();
+    } finally {
+      dispose();
+    }
+  });
+
+  it.each([
+    ['end', 10], ['loading', 10], ['end', 8001], ['loading', 8001],
+  ] as const)('guards an old %s during a pending session swap after %i ms', (signal, lag) => {
+    const values: boolean[] = [];
+    const dispose = registerStreamingCallbacks(createHarness(values));
+    try {
+      markPendingStreamStart('new-submission');
+      prepareSessionTransition('next', () => {}, 'swap');
+      window.__sessionTransitioning = true;
+      vi.advanceTimersByTime(lag);
+      if (signal === 'end') window.onStreamEnd!('11', '41');
+      else window.showLoading!('false', '41');
+      expect(values).not.toContain(false);
+      expect(window.__pendingStreamClientMessageId).toBe('new-submission');
+      vi.advanceTimersByTime(Math.max(0, 8000 - lag));
+      expect(syncRequests()).toHaveLength(1);
+
+      window.showLoading!('true');
+      expect(releaseSessionTransition(false, 'swap')).toBe(true);
+      expect(window.__pendingStreamClientMessageId).toBe('new-submission');
+      window.showLoading!('false');
+      expect(values).toEqual([true, false]);
+    } finally {
+      releaseSessionTransition(false, 'swap');
+      dispose();
+    }
+  });
+
+  it('keeps the history guard independent of untagged resets during a swap', () => {
+    markPendingStreamStart();
+    prepareSessionTransition('next', () => {}, 'swap');
+    try {
+      vi.advanceTimersByTime(7999);
+      expect(isPendingStreamStartActive()).toBe(true);
+      expect(shouldSuppressLoadingReset()).toBe(false);
+      expect(shouldSuppressLoadingReset('0')).toBe(false);
+      expect(shouldSuppressLoadingReset('41')).toBe(true);
+      vi.advanceTimersByTime(1);
+      expect(isPendingStreamStartActive()).toBe(false);
+      expect(shouldSuppressLoadingReset('41')).toBe(true);
+    } finally {
+      releaseSessionTransition(false, 'swap');
+    }
+  });
+
+  it.each([undefined, '0', '41'])('still accepts a genuine reset while preparing a swap (%s)', id => {
+    const values: boolean[] = [];
+    const dispose = registerStreamingCallbacks(createHarness(values));
+    try {
+      // An untagged reset or zero can be our own startup failure. A known
+      // stream is authoritative once no newer submission is pending.
+      if (id !== '41') markPendingStreamStart('new-submission');
+      prepareSessionTransition('next', () => {}, 'swap');
+      window.__sessionTransitioning = true;
+      window.showLoading!('false', id);
+      expect(window.__pendingStreamClientMessageId).toBeUndefined();
+      if (id !== '41') markPendingStreamStart('another-submission');
+      window.onStreamEnd!('11', id);
+      expect(values).toEqual([false, false]);
+      expect(window.__pendingStreamClientMessageId).toBeUndefined();
+      vi.advanceTimersByTime(8001);
+      expect(syncRequests()).toHaveLength(0);
+    } finally {
+      releaseSessionTransition(false, 'swap');
+      dispose();
+    }
+  });
+
+  it.each([undefined, '0'])('accepts a slow startup terminal with no active stream (%s)', owner => {
+    const values: boolean[] = [];
+    const callbacks = createHarness(values);
+    const dispose = registerStreamingCallbacks(callbacks);
+    try {
+      markPendingStreamStart('slow');
+      vi.advanceTimersByTime(8001);
+      window.onStreamEnd!(-1, owner);
+      expect(values).toEqual([false]);
+      expect(window.__pendingStreamClientMessageId).toBeUndefined();
+      vi.advanceTimersByTime(0);
+      expect(syncRequests()).toHaveLength(0);
+    } finally {
+      dispose();
+    }
   });
 
   it('does not ask once the dispatched turn has started streaming', () => {

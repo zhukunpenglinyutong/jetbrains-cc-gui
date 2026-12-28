@@ -143,6 +143,57 @@ function recordingSink() {
   };
 }
 
+test('id-less structured calls get distinct IDs and each result pairs with its own call', () => {
+  const sink = recordingSink();
+  const dispatch = createOpenCodeEventDispatcher(sink);
+  for (const output of ['first', 'second']) {
+    const event = parseOpenCodeEvent(JSON.stringify({
+      part: { type: 'tool', tool: 'lookup', state: { status: 'completed', output } },
+    }));
+    assert.match(event.id, /^opencode-tool-\d+$/);
+    dispatch(event);
+  }
+
+  assert.deepEqual(sink.calls.map(([type]) => type), ['toolUse', 'toolResult', 'toolUse', 'toolResult']);
+  const [first, second] = [sink.calls[0][1].id, sink.calls[2][1].id];
+  assert.notEqual(first, second);
+  assert.deepEqual(sink.calls[1][1], { toolUseId: first, content: 'first', isError: false });
+  assert.deepEqual(sink.calls[3][1], { toolUseId: second, content: 'second', isError: false });
+});
+
+test('repeated terminal snapshots emit one pair per dispatcher and prefer callID to part ID', () => {
+  const start = { type: 'tool', id: 'part-1', callID: 'call-1', tool: 'read' };
+  const done = { ...start, state: { status: 'completed', output: { size: 2 } } };
+  for (const sessionID of ['session-a', 'session-b']) {
+    const sink = recordingSink();
+    const dispatch = createOpenCodeEventDispatcher(sink);
+    for (const part of [start, start, done, done]) {
+      const event = parseOpenCodeEvent(JSON.stringify({ sessionID, part }));
+      assert.equal(event.sessionId, sessionID);
+      dispatch(event);
+    }
+    assert.deepEqual(sink.calls, [
+      ['toolUse', { id: 'call-1', name: 'read', input: {} }],
+      ['toolResult', { toolUseId: 'call-1', content: '{"size":2}', isError: false }],
+    ]);
+  }
+});
+
+test('legacy tool failures keep the call ID and session-only and error envelopes still pass through', () => {
+  const parse = (event) => parseOpenCodeEvent(JSON.stringify({ session_id: 'ses_x', ...event }));
+  assert.deepEqual(parse({}), { kind: 'session', sessionId: 'ses_x' });
+  const sink = recordingSink();
+  const dispatch = createOpenCodeEventDispatcher(sink);
+  dispatch(parse({ type: 'tool_call', id: 'legacy', name: 'read', input: 'not-json' }));
+  dispatch(parse({ type: 'tool_result', tool_id: 'legacy', error: { message: 'missing file' } }));
+  dispatch(parse({ type: 'session.error', error: 'disconnected' }));
+  assert.deepEqual(sink.calls, [
+    ['toolUse', { kind: 'tool_use', id: 'legacy', name: 'read', input: { raw: 'not-json' }, sessionId: 'ses_x' }],
+    ['toolResult', { toolUseId: 'legacy', content: 'missing file', isError: true }],
+    ['sendError', 'disconnected'],
+  ]);
+});
+
 test('dispatcher replays tool turn as paired tool_use + tool_result on one callID', () => {
   const sink = recordingSink();
   const dispatch = createOpenCodeEventDispatcher(sink);

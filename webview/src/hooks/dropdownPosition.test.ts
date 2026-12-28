@@ -1,7 +1,34 @@
 import { describe, expect, it } from 'vitest';
-import { getSubmenuLayout, isSubmenuHeightClipped } from './dropdownPosition';
+import { getMainDropdownLayout, getSubmenuLayout, isSubmenuHeightClipped } from './dropdownPosition';
 
 const viewport = { width: 420, height: 700, left: 0, top: 0 };
+
+describe('getMainDropdownLayout', () => {
+  it.each([301, 330.921875])('keeps the menu inside the resized viewport when its trigger starts at %s', top => {
+    const layout = getMainDropdownLayout({
+      trigger: { left: 160, right: 199, top, bottom: top + 29, width: 39, height: 29 },
+      viewport: { ...viewport, width: 393, height: 300 },
+      measuredWidth: 377,
+      preferredAlignment: 'right',
+    });
+
+    expect(layout.bottom).toBe(4);
+    expect(layout.maxHeight).toBe(288);
+    expect(layout.left).toBe(8);
+  });
+
+  it('preserves the trigger gap and available height for an on-screen button', () => {
+    const layout = getMainDropdownLayout({
+      trigger: { left: 200, right: 340, top: 620, bottom: 648, width: 140, height: 28 },
+      viewport,
+      preferredAlignment: 'right',
+      padding: 10,
+      gap: 6,
+    });
+
+    expect(layout).toEqual({ left: 140, bottom: 86, maxHeight: 604 });
+  });
+});
 
 describe('getSubmenuLayout', () => {
   it('flips a wide model submenu left and overlaps the trigger so it stays in view', () => {

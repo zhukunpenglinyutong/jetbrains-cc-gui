@@ -390,6 +390,42 @@ test('free text on a choice question goes through OMP\'s "Other" row and its fol
   ]);
 });
 
+test('a late Other answer to a withdrawn select cannot answer the next input on the same bridge', async () => {
+  const opened = Promise.withResolvers();
+  const submitted = Promise.withResolvers();
+  const { bridge, asked, sent } = harness({
+    answers: ({ questions: [question] }) => {
+      if (question.id !== 'choice') return { next: 'Paris' };
+      opened.resolve();
+      return submitted.promise;
+    },
+  });
+  const first = bridge.handle({
+    type: 'extension_ui_request', id: 'choice', method: 'select', title: 'Color?', options: ['Blue', OTHER],
+  });
+  await opened.promise;
+  await bridge.handle({ type: 'extension_ui_request', id: 'cancel', method: 'cancel', targetId: 'choice' });
+  submitted.resolve({ choice: ['Green'] });
+  await first;
+  assert.deepEqual(sent, []);
+
+  await bridge.handle({ type: 'extension_ui_request', id: 'next', method: 'input', title: 'City?' });
+  assert.deepEqual(asked.answers.map(({ questions }) => questions[0].id), ['choice', 'next']);
+  assert.deepEqual(sent, [{ type: 'extension_ui_response', id: 'next', value: 'Paris' }]);
+});
+
+test('an editor consumes Other text once and only on the bridge that received it', async () => {
+  const first = harness({ answers: answering('Green', 'Paris') });
+  const second = harness({ answers: answering('Rome') });
+  await first.request({ method: 'select', title: 'Color?', options: ['Blue', OTHER] });
+  const city = { method: 'input', title: 'City?' };
+  assert.equal((await second.request(city)).value, 'Rome');
+  assert.equal((await first.request({ method: 'editor', title: 'Color?' })).value, 'Green');
+  assert.equal((await first.request(city)).value, 'Paris');
+  assert.deepEqual(first.asked.answers.map(({ questions }) => questions[0].id), ['req-1', 'req-3']);
+  assert.deepEqual(second.asked.answers.map(({ questions }) => questions[0].id), ['req-1']);
+});
+
 test('typed text is not carried over to an unrelated later input', async () => {
   const replies = [{ 'ui-1': 'DuckDB' }, { 'ui-2': 'A' }, { 'ui-3': 'my note' }];
   const { bridge, sent, idle } = harness({ answers: async () => replies.shift() });
@@ -669,6 +705,38 @@ test('rounds whose count does not follow the toggles are shown as ordinary selec
     multiSelect: false,
     choiceOnly: true,
   }]);
+});
+
+test('a failed checkbox probe restoration falls back to ordinary selects for the remaining rounds', async () => {
+  const { request, asked, sent } = harness({ answers: answering('B', DONE) });
+  const round = { method: 'select', title: '(1 selected) Pick', options: ['A', 'B', DONE] };
+  await request(round);
+  const changed = { ...round, title: '(2 selected) Pick' };
+  await request(changed);
+  // Toggling A back did not restore the count. Both remaining rounds need their own dialogs.
+  await request(changed);
+  await request(round);
+
+  assert.deepEqual(sent.map(({ id, value }) => [id, value]), [
+    ['req-1', 'A'], ['req-2', 'A'], ['req-3', 'B'], ['req-4', DONE],
+  ]);
+  assert.deepEqual(asked.answers.map(({ questions: [q] }) => [q.id, q.question, q.multiSelect]), [
+    ['req-3', changed.title, false], ['req-4', round.title, false],
+  ]);
+});
+
+test('withdrawing a queued checkbox round discards pending toggles for an identical question', async () => {
+  const { bridge, request, asked, sent } = harness({ answers: answering(['A', 'B'], ['B']) });
+  const round = { method: 'select', title: 'Pick', options: ['A', 'B', OTHER, DONE] };
+  await request(round);
+  const next = bridge.handle({ type: 'extension_ui_request', id: 'queued', ...round, title: '(1 selected) Pick' });
+  await bridge.handle({ type: 'extension_ui_request', id: 'cancel', method: 'cancel', targetId: 'queued' });
+  await next;
+
+  const result = await ompCheckboxQuestion(request, { title: 'Pick', labels: ['A', 'B'] });
+  assert.deepEqual(result, { checked: ['B'], typed: undefined });
+  assert.deepEqual(asked.answers.map(({ questions }) => questions[0].id), ['req-1', 'req-2']);
+  assert.deepEqual(sent.map(({ id, value }) => [id, value]), [['req-1', 'A'], ['req-2', 'B'], ['req-3', DONE]]);
 });
 
 test('an answer that comes after OMP withdrew a checkbox question is not replayed into the next one', async () => {

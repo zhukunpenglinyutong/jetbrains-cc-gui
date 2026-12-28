@@ -52,9 +52,13 @@ final class ClaudeModelCatalog {
     }
 
     static JsonObject read(int status, InputStream stream) throws IOException {
-        if (status != 200) throw new IOException("Catalog request failed");
+        if (status != 200) {
+            throw new IOException("Catalog request failed");
+        }
         byte[] bytes = stream.readNBytes(MAX_BYTES + 1);
-        if (bytes.length > MAX_BYTES) throw new IOException("Catalog too large");
+        if (bytes.length > MAX_BYTES) {
+            throw new IOException("Catalog too large");
+        }
         JsonObject body = JsonParser.parseString(new String(bytes, StandardCharsets.UTF_8)).getAsJsonObject();
         Set<String> ids = new TreeSet<>();
         // DeepSeek returns an unpaginated list. Never infer retirement from a partial page.
@@ -69,7 +73,9 @@ final class ClaudeModelCatalog {
                 complete = false;
             }
         }
-        if (ids.isEmpty()) throw new IOException("Empty catalog");
+        if (ids.isEmpty()) {
+            throw new IOException("Empty catalog");
+        }
         JsonObject result = new JsonObject();
         JsonArray names = new JsonArray();
         ids.forEach(names::add);

@@ -1213,11 +1213,17 @@ public class ClaudeSession {
         }
 
         return CompletableFuture.runAsync(() -> {
+            // The worker can start after a successor has reused the same channel and runtime.
+            // Release the lock before the provider waits for a control acknowledgement.
+            synchronized (state.getMessageStateLock()) {
+                if (!ownsInterruptTarget(provider, channelId, turnOwner, runtimeSessionEpoch)) {
+                    return;
+                }
+            }
             try {
                 this.providerRouter.interruptChannel(provider, channelId, sessionId, runtimeSessionEpoch);
                 synchronized (this.state.getMessageStateLock()) {
-                    if (!this.isCurrentChannel(provider, channelId) || !this.state.isCurrentTurn(turnOwner)
-                            || !Objects.equals(runtimeSessionEpoch, this.state.getRuntimeSessionEpoch())) {
+                    if (!ownsInterruptTarget(provider, channelId, turnOwner, runtimeSessionEpoch)) {
                         return;
                     }
                     this.state.setError(null);
@@ -1232,8 +1238,7 @@ public class ClaudeSession {
                 }
             } catch (Exception e) {
                 synchronized (this.state.getMessageStateLock()) {
-                    if (this.isCurrentChannel(provider, channelId) && this.state.isCurrentTurn(turnOwner)
-                            && Objects.equals(runtimeSessionEpoch, this.state.getRuntimeSessionEpoch())) {
+                    if (ownsInterruptTarget(provider, channelId, turnOwner, runtimeSessionEpoch)) {
                         state.getExecutionState().stopFailed(executionTurn);
                         this.state.setError(e.getMessage());
                         this.state.setLoading(false);
@@ -1247,9 +1252,11 @@ public class ClaudeSession {
                 : java.util.concurrent.ForkJoinPool.commonPool());
     }
 
-    private boolean isCurrentChannel(String provider, String channelId) {
-        return Objects.equals(provider, this.state.getProvider())
-                && Objects.equals(channelId, this.state.getChannelId());
+    private boolean ownsInterruptTarget(String provider, String channelId, Object turnOwner, String runtimeSessionEpoch) {
+        return state.isCurrentTurn(turnOwner)
+                && Objects.equals(provider, state.getProvider())
+                && Objects.equals(channelId, state.getChannelId())
+                && Objects.equals(runtimeSessionEpoch, state.getRuntimeSessionEpoch());
     }
 
     /**

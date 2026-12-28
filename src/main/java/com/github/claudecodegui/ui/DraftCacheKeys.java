@@ -64,11 +64,14 @@ public final class DraftCacheKeys {
 
     /** The scope prefix and every open window's key, as consumed by {@code pruneClosedDrafts}. */
     public String openWindowsJson() {
+        // The page can receive this list after another window has registered and saved its draft.
+        long capturedAt = System.currentTimeMillis();
         JsonArray open = new JsonArray();
         openWindows.keySet().forEach(open::add);
         JsonObject request = new JsonObject();
         request.addProperty("scope", scope() + ":");
         request.add("open", open);
+        request.addProperty("capturedAt", capturedAt);
         return request.toString();
     }
 

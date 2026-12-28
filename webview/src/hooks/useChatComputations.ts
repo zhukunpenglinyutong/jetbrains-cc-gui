@@ -13,6 +13,7 @@ import type { RestoredSessionTitle } from '../contexts/SessionContext';
 import type { RewindableMessage } from '../components/RewindSelectDialog';
 import { displayTimestampMs } from '../utils/chatTimestamp';
 import { displayToolResults, keepDisplayedLookup, type DisplayedLookup } from '../utils/displayToolResults';
+import { parseRawMessage } from '../utils/rawMessage';
 import { hasSameMessagePrefix } from '../utils/messageTail';
 import {
   containsAnyTag,
@@ -255,17 +256,21 @@ export function useChatComputations({
   const toolScope = useMemo(() => streamingActive ? { currentProvider, currentSessionId, getContentBlocks } : null,
     [streamingActive, currentProvider, currentSessionId, getContentBlocks]);
   const toolMessages = useToolMessages(messages, toolScope);
-  const rawResults = useMemo(() => new WeakMap<ClaudeRawMessage, { results: ToolResultEntry[]; ids: string[] }>(), [currentSessionId]);
+  const rawResults = useMemo(() => new WeakMap<ClaudeRawMessage | ClaudeMessage, { results: ToolResultEntry[]; ids: string[] }>(), [currentSessionId]);
   const previousSnapshot = useRef<ToolResultSnapshot | null>(null);
   const { toolResults, repeated } = useMemo(() => {
     const repeated = new Set<string>();
     const seen = new Set<string>();
     const entries = new Map<string, ToolResultEntry>();
     for (const message of toolMessages) {
-      const raw = message.raw;
-      if (!raw || typeof raw !== 'object') continue;
-      let extracted = rawResults.get(raw);
+      // Older snapshots serialize user receipts. Cache their parsed blocks
+      // by immutable row so a text delta cannot repeatedly decode them.
+      const key = typeof message.raw === 'string' && message.type === 'user' ? message : message.raw;
+      if (!key || typeof key !== 'object') continue;
+      let extracted = rawResults.get(key);
       if (!extracted) {
+        const raw = parseRawMessage(message.raw) as ClaudeRawMessage | null;
+        if (!raw) continue;
         const content = raw.content ?? raw.message?.content;
         extracted = { results: [], ids: [] };
         if (Array.isArray(content)) {
@@ -274,7 +279,7 @@ export function useChatComputations({
             if (block?.type === 'tool_use' && block.id) extracted.ids.push(block.id);
           }
         }
-        rawResults.set(raw, extracted);
+        rawResults.set(key, extracted);
       }
       for (const id of extracted.ids) {
         if (seen.has(id)) repeated.add(id);
@@ -453,6 +458,7 @@ export function useChatComputations({
 
   return {
     findToolResult: findDisplayedResult,
+    repeatedToolIds: repeated.size ? repeated : undefined,
     getToolResultRaw,
     fileChangeMgmt,
     filteredFileChanges,

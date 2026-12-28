@@ -1,0 +1,328 @@
+.bubbleHeaderContent {
+  width: 100%;
+}
+
+.bubbleActions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px 24px;
+  min-height: 32px;
+  margin-top: 12px;
+}
+
+.catalogActions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.secondaryButton,
+.primaryButton,
+.dangerButton,
+.iconButton,
+.pageButton {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 30px;
+  padding: 0 10px;
+  color: var(--text-primary);
+  background: var(--bg-secondary);
+  border: 1px solid var(--border-secondary);
+  border-radius: 4px;
+  cursor: pointer;
+}
+
+.secondaryButton {
+  justify-self: start;
+}
+
+.secondaryButton:hover,
+.iconButton:hover {
+  background: var(--bg-hover);
+  border-color: var(--border-hover);
+}
+
+.iconButton {
+  width: 30px;
+  padding: 0;
+}
+
+.primaryButton {
+  color: var(--text-white);
+  background: var(--accent-primary);
+  border-color: var(--accent-primary);
+}
+
+.primaryButton:hover {
+  background: var(--accent-primary-hover);
+}
+
+.dangerButton {
+  color: var(--color-error);
+}
+
+.dangerButton:hover {
+  background: color-mix(in srgb, var(--color-error) 12%, transparent);
+  border-color: var(--color-error);
+}
+
+.secondaryButton:disabled,
+.primaryButton:disabled,
+.dangerButton:disabled,
+.iconButton:disabled,
+.pageButton:disabled {
+  cursor: default;
+  opacity: 0.55;
+}
+
+.searchBox {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  height: 34px;
+  margin: 20px 0 18px;
+  padding: 0 10px;
+  color: var(--text-tertiary);
+  background: var(--bg-primary);
+  border: 1px solid var(--border-secondary);
+  border-radius: 4px;
+}
+
+.repositorySettings {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 16px;
+  margin-top: 20px;
+  padding-bottom: 20px;
+  border-bottom: 1px solid var(--border-primary);
+}
+
+.hatchHeader {
+  align-items: flex-start;
+}
+
+.hatchSection {
+  margin-top: 0;
+  padding: 0;
+  background: transparent;
+  border: 0;
+  border-radius: 0;
+}
+
+.hatchDescriptionField textarea {
+  min-height: 260px;
+  height: 100%;
+  padding: 8px;
+  resize: vertical;
+  color: var(--text-primary);
+  background: var(--bg-primary);
+  border: 1px solid var(--border-secondary);
+  border-radius: 4px;
+  outline: none;
+}
+
+.hatchWorkspace {
+  display: grid;
+  grid-template-columns: minmax(0, 1.35fr) minmax(260px, 0.65fr);
+  gap: 18px;
+  align-items: stretch;
+  margin-top: 18px;
+}
+
+.hatchFields {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+  gap: 16px;
+  min-height: 318px;
+}
+
+.hatchFieldGrid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+}
+
+.referenceWorkspace {
+  display: grid;
+  grid-template-rows: auto auto;
+  align-content: start;
+  gap: 14px;
+  padding-left: 18px;
+  border-left: 1px solid var(--border-primary);
+}
+
+.referencePicker {
+  display: grid;
+  gap: 8px;
+  color: var(--text-primary);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.referenceChooseButton {
+  justify-self: start;
+}
+
+.referenceDropzone {
+  display: grid;
+  align-content: center;
+  justify-items: center;
+  min-height: 132px;
+  gap: 7px;
+  padding: 10px;
+  color: var(--text-tertiary);
+  text-align: center;
+  border: 1px dashed var(--border-secondary);
+}
+
+.referenceDropzone > .codicon {
+  color: var(--text-tertiary);
+  font-size: 20px;
+}
+
+.referenceDropzone p {
+  max-width: 100%;
+  margin: 0;
+  overflow: hidden;
+  color: var(--text-tertiary);
+  font-size: 12px;
+  font-weight: 400;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.hatchActions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.hatchActions {
+  flex-wrap: wrap;
+}
+
+.hatchHeaderActions {
+  flex-wrap: nowrap;
+}
+
+.hatchDirectoryShortcut {
+  margin-top: 12px;
+}
+
+.hatchFooter {
+  display: grid;
+  align-items: start;
+  justify-content: initial;
+  gap: 12px;
+  margin-top: 16px;
+  padding-top: 16px;
+  border-top: 1px solid var(--border-primary);
+}
+
+.hatchDirectoryRow {
+  align-items: flex-end;
+  padding-top: 12px;
+  border-top: 1px solid var(--border-primary);
+}
+
+.hatchDirectoryRow > div {
+  min-width: 0;
+}
+
+.hatchDirectoryRow > div > span {
+  display: block;
+  color: var(--text-primary);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.pathText {
+  min-width: 0;
+  flex: 1;
+  overflow: hidden;
+  color: var(--text-tertiary);
+  font-family: var(--code-font-family, monospace);
+  font-size: 11px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.skillStatus {
+  padding: 3px 7px;
+  border: 1px solid var(--border-secondary);
+  border-radius: 4px;
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.skillStatus_installed { color: var(--color-success); }
+.skillStatus_broken { color: var(--color-warning); }
+.skillStatus_missing,
+.skillStatus_loading { color: var(--text-tertiary); }
+
+.bubbleSettings {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 16px;
+  width: 100%;
+  margin-top: 20px;
+  padding-bottom: 20px;
+  border-bottom: 1px solid var(--border-primary);
+}
+
+.placeholderHint {
+  display: grid;
+  gap: 10px;
+  margin-top: 18px;
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+
+.placeholderTitle {
+  font-weight: 600;
+}
+
+.placeholderTableWrap {
+  width: 100%;
+  overflow-x: auto;
+}
+
+.placeholderTable {
+  width: 100%;
+  border-collapse: collapse;
+  color: var(--text-secondary);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.placeholderTable th,
+.placeholderTable td {
+  padding: 8px 10px;
+  text-align: left;
+  vertical-align: top;
+  border: 1px solid var(--border-primary);
+}
+
+.placeholderTable th {
+  color: var(--text-primary);
+  background: var(--bg-secondary);
+  font-weight: 600;
+}
+
+.placeholderTable th:first-child,
+.placeholderTable td:first-child {
+  width: 130px;
+  white-space: nowrap;
+}
+
+.placeholderTable code {
+  padding: 2px 6px;
+  color: var(--text-primary);
+  background: var(--bg-secondary);
+  border: 1px solid var(--border-secondary);
+  border-radius: 4px;
+}

@@ -3,8 +3,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   SETTINGS_BOOTSTRAP_BRIDGE_MESSAGES,
   useSettingsWindowCallbacks,
-  type SettingsWindowCallbacksDeps,
 } from './useSettingsWindowCallbacks';
+import { createDeps } from './settingsWindowCallbacks.fixture';
 import type { CommitAiConfig } from '../../../types/aiFeatureConfig';
 import type { PromptEnhancerConfig } from '../../../types/promptEnhancer';
 
@@ -15,61 +15,6 @@ vi.mock('react-i18next', () => ({
 }));
 
 describe('useSettingsWindowCallbacks', () => {
-  const createDeps = (): SettingsWindowCallbacksDeps => ({
-    setNodePath: vi.fn(),
-    setNodeVersion: vi.fn(),
-    setMinNodeVersion: vi.fn(),
-    setSavingNodePath: vi.fn(),
-    setClaudeCliPath: vi.fn(),
-    setSavingClaudeCliPath: vi.fn(),
-    setClaudeConfigDir: vi.fn(),
-    setSavingClaudeConfigDir: vi.fn(),
-    setWorkingDirectory: vi.fn(),
-    setSavingWorkingDirectory: vi.fn(),
-    setCommitPrompt: vi.fn(),
-    setSavingCommitPrompt: vi.fn(),
-    setCommitAiConfig: vi.fn(),
-    setPromptEnhancerConfig: vi.fn(),
-    setProjectCommitPrompt: vi.fn(),
-    setSavingProjectCommitPrompt: vi.fn(),
-    setEditorFontConfig: vi.fn(),
-    setUiFontConfig: vi.fn(),
-    setCodeFontConfig: vi.fn(),
-    setIdeTheme: vi.fn(),
-    setLocalStreamingEnabled: vi.fn(),
-    setLoadHistoryOnStartup: vi.fn(),
-    setHistoryLoadTimeoutSeconds: vi.fn(),
-    setCodexSandboxMode: vi.fn(),
-    setLocalSendShortcut: vi.fn(),
-    setLoading: vi.fn(),
-    setCodexLoading: vi.fn(),
-    setCodexConfigLoading: vi.fn(),
-    setSoundNotificationEnabled: vi.fn(),
-    setSoundOnlyWhenUnfocused: vi.fn(),
-    setSelectedSound: vi.fn(),
-    setCustomSoundPath: vi.fn(),
-    setSystemNotificationOnlyWhenUnfocused: vi.fn(),
-    setAskUserQuestionSoundNotificationEnabled: vi.fn(),
-    updateProviders: vi.fn(),
-    updateActiveProvider: vi.fn(),
-    loadProviders: vi.fn(),
-    loadCodexProviders: vi.fn(),
-    loadAgents: vi.fn(),
-    updateAgents: vi.fn(),
-    handleAgentOperationResult: vi.fn(),
-    handleAgentImportPreviewResult: vi.fn(),
-    handleAgentImportResult: vi.fn(),
-    updateCodexProviders: vi.fn(),
-    updateActiveCodexProvider: vi.fn(),
-    updateCurrentCodexConfig: vi.fn(),
-    updateHooks: vi.fn(),
-    updateHookSource: vi.fn(),
-    updateHookMutationResult: vi.fn(),
-    cleanupAgentsTimeout: vi.fn(),
-    showAlert: vi.fn(),
-    addToast: vi.fn(),
-  });
-
   beforeEach(() => {
     vi.useFakeTimers();
     // Force setTimeout path so fake timers control deferred batches. Asserting

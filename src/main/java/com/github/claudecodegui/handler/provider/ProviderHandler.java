@@ -164,13 +164,17 @@ public class ProviderHandler extends BaseMessageHandler {
     private void loadModelCatalog(String content) {
         HandlerContext.JsSender sender = context.captureJavaScriptExecutor();
         ApplicationManager.getApplication().executeOnPooledThread(() -> {
-            if (context.isDisposed()) return;
+            if (context.isDisposed()) {
+                return;
+            }
             JsonObject result = new JsonObject();
             String requestId;
             try {
                 JsonObject input = JsonParser.parseString(content).getAsJsonObject();
                 requestId = input.get("requestId").getAsString();
-                if (!requestId.matches("[a-zA-Z0-9-]{1,80}")) return;
+                if (!requestId.matches("[a-zA-Z0-9-]{1,80}")) {
+                    return;
+                }
                 try {
                     result = ClaudeModelCatalog.fetch(input.get("base").getAsString(), input.get("token").getAsString());
                 } catch (InterruptedException interrupted) {

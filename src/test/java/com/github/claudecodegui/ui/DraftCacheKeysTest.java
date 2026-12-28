@@ -46,6 +46,17 @@ public class DraftCacheKeysTest {
         assertEquals(open, request.getAsJsonArray("open").get(0).getAsString());
     }
 
+    @Test
+    public void windowListReportsWhenItWasCaptured() {
+        DraftCacheKeys keys = new DraftCacheKeys(() -> "scope");
+        long before = System.currentTimeMillis();
+        JsonObject request = JsonParser.parseString(keys.openWindowsJson()).getAsJsonObject();
+        long after = System.currentTimeMillis();
+
+        long capturedAt = request.get("capturedAt").getAsLong();
+        assertTrue(capturedAt >= before && capturedAt <= after);
+    }
+
     /** Verifies that closing a window asks one ready page to delete its draft. */
     @Test
     public void closingAWindowAsksTheFirstReadyPageToPrune() {

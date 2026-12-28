@@ -1,0 +1,251 @@
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import type { ClaudeMessage } from '../../../types';
+import { prepareSessionTransition, finishSessionTransition } from '../../../utils/sessionTransitionState';
+import type { UseWindowCallbacksOptions } from '../../useWindowCallbacks';
+import type { ReplaySnapshotState } from '../../useStreamingMessages';
+import { registerMessageCallbacks } from './messageCallbacks';
+
+const ref = <T,>(current: T) => ({ current });
+const prompt = (content: string): ClaudeMessage => ({ type: 'user', content, timestamp: '2026-11-01T12:00:00Z' });
+const answer = (content: string): ClaudeMessage => ({ type: 'assistant', content, timestamp: '2026-11-01T12:00:01Z' });
+
+function register(initial: ClaudeMessage[] = [], defer = false) {
+  let rows = initial;
+  const log: string[] = [];
+  const queue: Array<React.SetStateAction<ClaudeMessage[]>> = [];
+  const patch = vi.fn((row: ClaudeMessage) => row);
+  const replay = ref<ReplaySnapshotState>(null);
+  const streaming = ref(false);
+  const turn = ref(7);
+  const streamingIndex = ref(-1);
+  const provider = ref('claude');
+
+  function commit() {
+    for (const update of queue.splice(0)) {
+      rows = typeof update === 'function' ? update(rows) : update;
+      log.push('rows ' + rows.map(row => row.content).join('/'));
+    }
+  }
+
+  const options = {
+    currentSessionIdRef: ref('session'),
+    currentProviderRef: provider,
+    replaySnapshotStateRef: replay,
+    isStreamingRef: streaming,
+    streamingTurnIdRef: turn,
+    streamingMessageIndexRef: streamingIndex,
+    streamingContentRef: ref(''),
+    streamingThinkingRef: ref(''),
+    turnIdCounterRef: ref(7),
+    setMessages: (update: React.SetStateAction<ClaudeMessage[]>) => {
+      queue.push(update);
+      if (!defer) commit();
+    },
+    findLastAssistantIndex: (list: ClaudeMessage[]) =>
+      list.reduce((last, row, i) => row.type === 'assistant' ? i : last, -1),
+    extractRawBlocks: () => [],
+    patchAssistantForStreaming: patch,
+    setStatus: (text: string) => log.push('status ' + text),
+    addToast: (text: string) => log.push('toast ' + text),
+    suppressNextStatusToastRef: ref(false),
+    closeContextUsageDialog: () => log.push('close'),
+    setHistoryData: vi.fn(),
+  } as unknown as UseWindowCallbacksOptions;
+  registerMessageCallbacks(options, () => log.push('reset'), epoch => log.push('render ' + epoch));
+  return { rows: () => rows, commit, log, streaming, turn, streamingIndex, patch, replay, options, provider };
+}
+
+beforeEach(() => {
+  vi.useFakeTimers();
+  window.__minAcceptedUpdateSequence = 0;
+  window.__previousTurnSequence = undefined;
+  window.__sessionTransitioning = false;
+  window.__deferredTransitionUpdateMessages = null;
+  window.__messageBaseIndex = 0;
+  window.__prependedHistoryMessageCount = 0;
+  window.__historySurfaceRefreshEpoch = 0;
+  window.__lastAcceptedMessageCount = undefined;
+  window.__pendingHistoryRefreshMessageCount = undefined;
+});
+
+afterEach(() => {
+  window.__cancelPendingUpdateMessages?.();
+  finishSessionTransition();
+  vi.unstubAllGlobals();
+  vi.useRealTimers();
+});
+
+it('keeps the first timer deadline while accepting a same-sequence correction and ignoring an older clear', () => {
+  const state = register();
+  state.streaming.current = true;
+  window.updateMessages!(JSON.stringify([prompt('first')]), 6);
+  vi.advanceTimersByTime(9);
+  window.updateMessages!(JSON.stringify([prompt('corrected')]), '6');
+  window.updateMessages!(JSON.stringify([prompt('older')]), 5);
+  window.clearMessages!(5);
+  vi.advanceTimersByTime(6);
+  expect(state.log).toEqual([]);
+  vi.advanceTimersByTime(1);
+  expect(state.log).toEqual(['rows corrected']);
+  expect(window.__minAcceptedUpdateSequence).toBe(6);
+  expect(window.__pendingUpdateTimer).toBeNull();
+});
+
+it('cancels the old timer and consumes the pending startup payload in registration order', () => {
+  const old = register();
+  old.streaming.current = true;
+  // The old sequence must beat the new barrier so the stale check cannot mask a leaked timer.
+  window.updateMessages!(JSON.stringify([prompt('outgoing')]), 15);
+  window.__pendingUpdateMessages = { json: JSON.stringify([prompt('restored')]), sequence: 14 };
+  window.__pendingStatusText = 'ready';
+  window.__pendingSummaryText = 'summary';
+  window.__pendingHistoryLoadComplete = { expectedMessageCount: 1 };
+  const next = register();
+  vi.advanceTimersByTime(16);
+  expect(old.log).toEqual([]);
+  expect(next.log).toEqual([
+    'rows restored', 'status ready', 'toast ready', 'status summary', 'rows restored', 'render 1',
+  ]);
+  expect(window.__pendingUpdateMessages).toBeUndefined();
+  expect(window.__pendingHistoryLoadComplete).toBeUndefined();
+  expect(window.__pendingUpdateTimer).toBeNull();
+});
+
+it.each(['older', 'bad base', 'same sequence'])('flushes the baseline and resumes deltas before a %s tail', kind => {
+  const state = register();
+  state.streaming.current = true;
+  vi.stubGlobal('__flushDeferredStreamingRenders', () => state.log.push('delta'));
+  window.updateMessages!(JSON.stringify([prompt('base')]), 10);
+  window.updateMessageTail!(JSON.stringify([answer('tail')]), kind === 'bad base' ? -1 : 1,
+    kind === 'older' ? 9 : 10);
+  vi.advanceTimersByTime(16);
+  const expected = ['rows base', 'delta'];
+  if (kind === 'same sequence') expected.push('rows base/tail');
+  expect(state.log).toEqual(expected);
+  expect(window.__minAcceptedUpdateSequence).toBe(10);
+});
+
+it('rechecks a timer during a switch and releases its latest eligible snapshot only after clear', () => {
+  const state = register();
+  state.streaming.current = true;
+  window.updateMessages!(JSON.stringify([prompt('restored')]), 22);
+  prepareSessionTransition('target', () => state.log.push('accepted'), 'switch-1');
+  window.__sessionTransitioning = true;
+  vi.advanceTimersByTime(16);
+  state.streaming.current = false;
+  expect(window.__deferredTransitionUpdateMessages?.sequence).toBe(22);
+  window.updateMessages!(JSON.stringify([prompt('preview')]), 21);
+  window.historyLoadComplete!(1, 'switch-1');
+  window.clearMessages!(22, 'wrong-token');
+  expect(state.log).toEqual([]);
+  window.clearMessages!(22, 'switch-1');
+  expect(state.log).toEqual(['accepted', 'close', 'rows ', 'rows restored', 'rows restored', 'render 2']);
+  expect(window.__deferredTransitionUpdateMessages).toBeNull();
+  expect(window.__sessionTransitioning).toBe(false);
+  window.updateMessages!(JSON.stringify([prompt('stale')]), 21);
+  expect(state.rows()).toEqual([prompt('restored')]);
+});
+
+it.each(['full', 'tail'])('stamps a deferred %s with its dispatch turn without using the new live patch', transport => {
+  const state = register([prompt('base')], true);
+  state.streaming.current = true;
+  if (transport === 'full') {
+    window.updateMessages!(JSON.stringify([prompt('base'), answer('old')]), 1);
+    window.__flushPendingUpdateMessages!();
+  } else {
+    window.updateMessageTail!(JSON.stringify([answer('old')]), 1, 1);
+  }
+  state.turn.current = 8;
+  state.commit();
+  expect(state.rows()).toMatchObject([prompt('base'), { content: 'old', __turnId: 7 }]);
+  expect(state.patch).not.toHaveBeenCalled();
+  expect(state.streamingIndex.current).toBe(-1);
+});
+
+it('retains the continuation and closed duration when a replay is committed after the active turn changes', () => {
+  const closed = { ...answer('before'), __compactClosed: true, __turnId: 5, durationMs: 41 };
+  const state = register([prompt('base'), closed, { ...answer('after'), __turnId: 5 }], true);
+  state.replay.current = {
+    sequence: 11, closed: true, turnId: 5, durationMs: 12,
+    patchAssistant: row => ({ ...row, content: 'frozen' }),
+  };
+  window.updateMessages!(JSON.stringify([prompt('base'), answer('original')]), 11);
+  expect(state.replay.current).toBeNull();
+  state.turn.current = 8;
+  state.streaming.current = true;
+  state.commit();
+  expect(state.rows()).toMatchObject([prompt('base'), {
+    content: 'frozen', __turnId: 5, __compactClosed: true, isStreaming: false, durationMs: 41,
+  }, { content: 'after', __turnId: 5 }]);
+});
+
+it('uses backend counts for a delayed refresh and splice while retaining prepended rows', () => {
+  const archived = prompt('archived');
+  const state = register([archived]);
+  window.__prependedHistoryMessageCount = 1;
+  window.historyLoadComplete!('2');
+  const pageRow = state.rows()[0];
+  window.updateMessages!(JSON.stringify([prompt('active')]), 2);
+  expect(window.__pendingHistoryRefreshMessageCount).toBe(2);
+  window.updateMessages!(JSON.stringify([prompt('active'), answer('first')]), 3);
+  expect(state.log.at(-1)).toBe('render 1');
+  expect(window.__pendingHistoryRefreshMessageCount).toBeUndefined();
+  window.updateMessageTail!(JSON.stringify([answer('revised')]), 1, 4);
+  expect(state.rows().map(row => row.content)).toEqual(['archived', 'active', 'revised']);
+  expect(state.rows()[0]).toBe(pageRow);
+  const previous = state.rows();
+  window.updateMessageTail!(JSON.stringify([answer('gap')]), 4, 5);
+  expect(state.rows()).toBe(previous);
+});
+
+it('keeps an equal sequence valid inside one turn and retires it once the next turn claims the page', () => {
+  const state = register();
+  window.updateMessages!(JSON.stringify([prompt('initial')]), 17);
+  window.updateMessages!(JSON.stringify([prompt('corrected')]), 17);
+  window.__previousTurnSequence = 17;
+  window.updateMessages!(JSON.stringify([prompt('old')]), 17);
+  window.updateMessageTail!(JSON.stringify([answer('stale')]), 1, 17);
+  expect(state.log).toEqual(['rows initial', 'rows corrected']);
+});
+
+it('retains two sends with separate files through repeated shorter confirmations of the same text', () => {
+  const send = (id: string, fileName: string): ClaudeMessage => ({
+    ...prompt('read'),
+    raw: { clientMessageId: id, message: { content: [
+      { type: 'attachment', fileName, mediaType: 'text/plain' }, { type: 'text', text: 'read' },
+    ] } },
+  });
+  const first = send('one', 'first.txt');
+  const second = { ...send('two', 'second.txt'), isOptimistic: true };
+  const reply = answer('done');
+  const state = register([first, reply, second]);
+  const confirmation = JSON.stringify([{ ...prompt('read'), raw: {
+    clientMessageId: 'one', message: { content: [{ type: 'text', text: 'read' }] },
+  } }, reply]);
+  for (const sequence of [1, 1, 2]) {
+    window.updateMessages!(confirmation, sequence);
+    expect(state.rows()).toEqual([first, reply, second]);
+  }
+});
+
+it.each(['full', 'tail'])('uses the captured Claude segment for a %s even after the live buffer advances', transport => {
+  const state = register([prompt('base')], true);
+  state.streaming.current = true;
+  const content = state.options.streamingContentRef;
+  content.current = 'first segment';
+  state.options.captureStreamingAssistantPatch = () => {
+    const frozen = content.current;
+    return row => ({ ...row, content: frozen });
+  };
+  if (transport === 'full') {
+    window.updateMessages!(JSON.stringify([prompt('base'), answer('old')]), 1);
+    window.__flushPendingUpdateMessages!();
+  } else {
+    window.updateMessageTail!(JSON.stringify([answer('old')]), 1, 1);
+  }
+  content.current = 'next segment';
+  state.commit();
+  expect(state.rows()).toMatchObject([prompt('base'), { content: 'first segment', __turnId: 7 }]);
+  expect(state.streamingIndex.current).toBe(1);
+  expect(state.patch).not.toHaveBeenCalled();
+});

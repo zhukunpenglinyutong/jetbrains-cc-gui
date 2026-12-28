@@ -7,7 +7,7 @@ import type { ContextInfo, ViewMode } from '../hooks';
 import { DEFAULT_STATUS } from './MessagesContext';
 import { forceWebviewRepaint } from '../utils/forceWebviewRepaint';
 import { getDraftIdentity, getSessionTransitionPending, subscribeSessionTransition, subscribeTranscript } from '../utils/sessionTransitionState';
-import { captureRecoveryAttachments, isValidAttachment, RecoveredAttachments } from '../components/ChatInputBox/hooks/useAttachmentPersistence';
+import { captureRecoveryAttachments, isValidAttachment, RecoveredAttachments, type RecoveredDraft } from '../components/ChatInputBox/hooks/useAttachmentPersistence';
 import {
   deferDraftRestore, draftCacheKey, mirrorDraft, prepareRecoveryDraft, pruneDrafts, readInitialDraft, readSessionDraft,
   invalidateRecoveryDraft, recoveryDraftToken, writeDraft, type InitialDraft,
@@ -82,7 +82,7 @@ export function UIStateProvider({ children }: { children: ReactNode }) {
   const [draftInput, updateDraftInput] = useState<string>('');
   const [draftReady, setDraftReady] = useState(() => !draftCacheKey());
   const draftRef = useRef(draftInput);
-  const [recoveredAttachments, setRecoveredAttachments] = useState<{ current: unknown[] | undefined }>({ current: undefined });
+  const [recoveredAttachments, setRecoveredAttachments] = useState<RecoveredDraft>({ current: undefined });
   const [pendingRecovery, setPendingRecovery] = useState<UIStateContextValue['pendingRecovery']>();
   const finishRecovery = useRef<(() => void) | undefined>(undefined);
   useEffect(() => {
@@ -161,6 +161,8 @@ export function UIStateProvider({ children }: { children: ReactNode }) {
         const changed = images?.length !== initialImageIds.length
           || images.some((image, index) => image.id !== initialImageIds[index] || !saved.some(item => item.id === image.id));
         if (!images || (!manual && (draftDirtyRef.current || changed))) {
+          // A missed or expired ticket only has a regular draft. Do not offer it over a new edit.
+          if (!attachments) return discard();
           setPendingRecovery({ restore: () => apply(true), discard });
           return;
         }
@@ -170,7 +172,11 @@ export function UIStateProvider({ children }: { children: ReactNode }) {
         const extra = saved.filter(item => !images.some(image => image.id === item.id));
         stop();
         finishRecovery.current = release;
-        setRecoveredAttachments({ current: [...images, ...extra] });
+        setRecoveredAttachments({
+          current: [...images, ...extra],
+          capturedIds: new Set(images.map(image => image.id)),
+          text: next === existing ? undefined : { before: existing, after: next },
+        });
         setPendingRecovery(undefined);
       };
       apply(false);

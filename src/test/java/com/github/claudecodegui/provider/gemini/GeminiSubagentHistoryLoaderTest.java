@@ -106,6 +106,49 @@ public class GeminiSubagentHistoryLoaderTest {
     }
 
     @Test
+    public void explicitAgentWinsOverToolMappingForBothStatusAndTranscript() throws Exception {
+        Path home = temporaryFolder.newFolder("gemini-explicit-agent").toPath();
+        Path conversations = home.resolve("conversations");
+        byte[] tool = concatBytes(
+                protoMessage(5, protoMessage(4, concatBytes(
+                        protoField(1, "call"), protoField(2, "invoke_subagent")))),
+                protoMessage(140, protoMessage(2, protoField(1,
+                        "conversationId=" + CHILD_A_ID + "\nconversationId=" + CHILD_A_ID
+                                + "\nconversation_id='" + CHILD_B_ID + "'"))));
+        createDb(conversations.resolve(PARENT_ID + ".db"),
+                blobStep(1, 132, tool),
+                step(2, 101, "[Message] timestamp=1 sender=" + CHILD_A_ID + " priority=HIGH content=Answer A"),
+                step(3, 101, "[Message] timestamp=2 sender=task-1 priority=HIGH content=Background task\n"
+                        + "[Message] timestamp=3 sender=" + CHILD_B_ID + " priority=HIGH content=Answer B\n"
+                        + "Next line\u007ftrailing data"),
+                step(4, 101, "[Message] timestamp=4 sender=" + CHILD_B_ID + "/task-1 priority=HIGH content=Task finished"));
+        createDb(conversations.resolve(CHILD_B_ID + ".db"),
+                blobStep(1, 14, protoMessage(19, protoField(2, "Prompt B"))));
+
+        GeminiSubagentHistoryLoader loader = new GeminiSubagentHistoryLoader(home);
+        assertEquals(Map.of(CHILD_A_ID, "Answer A", CHILD_B_ID, "Answer B\nNext line"),
+                loader.loadParentStep101Completions(PARENT_ID));
+        String explicit = "  " + CHILD_B_ID + "  ";
+        List<GeminiSubagentHistoryLoader.StatusResult> results = loader.loadStatuses(PARENT_ID, List.of(
+                new GeminiSubagentHistoryLoader.StatusRequest("call", explicit),
+                new GeminiSubagentHistoryLoader.StatusRequest("call", null),
+                new GeminiSubagentHistoryLoader.StatusRequest("call--1", " "),
+                new GeminiSubagentHistoryLoader.StatusRequest("call--2", null),
+                new GeminiSubagentHistoryLoader.StatusRequest("call", "invalid/id")));
+        assertEquals(CHILD_B_ID, results.get(0).agentId());
+        assertEquals("Answer B\nNext line", results.get(0).resultText());
+        assertEquals(CHILD_A_ID, results.get(1).agentId());
+        assertEquals(CHILD_B_ID, results.get(2).agentId());
+        assertNull(results.get(3).agentId());
+        assertEquals("Invalid agent id", results.get(4).error());
+
+        GeminiSubagentHistoryLoader.SessionResult session = loader.loadChildSession(PARENT_ID, "call", explicit);
+        assertEquals(CHILD_B_ID, session.agentId());
+        assertEquals("Answer B\nNext line", session.resultText());
+        assertEquals("Prompt B", textOf(session.messages().get(0)));
+    }
+
+    @Test
     public void loadStatusesReturnsRunningForMissingChildDbAndCompletedWhenStep101Present() throws Exception {
         Path home = temporaryFolder.newFolder("gemini-statuses").toPath();
         Path conversationsDir = home.resolve("conversations");

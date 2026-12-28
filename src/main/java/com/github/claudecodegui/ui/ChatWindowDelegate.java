@@ -148,6 +148,11 @@ public class ChatWindowDelegate {
         WebviewWatchdog getWebviewWatchdog();
         PermissionHandler getPermissionHandler();
         void interruptDueToPermissionDenial();
+        default void interruptDueToPermissionDenial(ClaudeSession owner) {
+            if (getSession() == owner) {
+                interruptDueToPermissionDenial();
+            }
+        }
         boolean isFrontendReady();
         boolean isRuntimeRecoveryPage();
         void setFrontendReady(boolean ready);
@@ -801,7 +806,7 @@ public class ChatWindowDelegate {
         }));
 
         PermissionHandler permissionHandler = new PermissionHandler(handlerContext);
-        permissionHandler.setPermissionDeniedCallback(host::interruptDueToPermissionDenial);
+        permissionHandler.setSessionPermissionDeniedCallback(host::interruptDueToPermissionDenial);
         host.setPermissionHandler(permissionHandler);
         messageDispatcher.registerHandler(permissionHandler);
 
