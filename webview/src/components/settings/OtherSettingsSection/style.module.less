@@ -16,24 +16,6 @@
   font-size: 13px;
 }
 
-.fieldHeader {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  margin-bottom: 12px;
-
-  .codicon {
-    font-size: 16px;
-    color: var(--accent-primary);
-  }
-}
-
-.fieldLabel {
-  font-size: 14px;
-  font-weight: 600;
-  color: var(--text-secondary);
-}
-
 .historyCompletionSection {
   margin-bottom: 24px;
 }
@@ -70,6 +52,7 @@
 }
 
 .historyListContainer {
+  container: history / inline-size;
   margin-top: 12px;
   border: 1px solid var(--border-secondary);
   border-radius: 6px;
@@ -82,15 +65,43 @@
 
 .historyActions {
   display: flex;
+  flex: none;
   align-items: center;
   gap: 8px;
   padding: 8px 12px;
   border-bottom: 1px solid var(--border-secondary);
   background: var(--bg-tertiary);
+
+  button { white-space: nowrap; }
+  svg { flex: none; }
+  .addButton { margin-inline-end: auto; }
+  .clearLowButton {
+    min-width: 0;
+    span { overflow: hidden; text-overflow: ellipsis; }
+  }
 }
 
-.actionsSpacer {
-  flex: 1;
+@container history (max-width: 450px) {
+  .historyActions {
+    gap: 4px;
+    padding-inline: 6px;
+    button { padding-inline: 4px; }
+  }
+}
+
+@container history (290px < width <= 355px) {
+  .historyActions:not(:lang(zh)) svg { display: none; }
+}
+
+@container history (230px < width <= 290px) {
+  .historyActions svg { display: none; }
+}
+
+@container history (max-width: 230px) {
+  .historyActions button {
+    padding-inline: 6px;
+    span { display: none; }
+  }
 }
 
 .addButton {
@@ -292,83 +303,6 @@
   }
 }
 
-.toggleWrapper {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  cursor: pointer;
-  user-select: none;
-  margin-bottom: 8px;
-}
-
-.toggleInput {
-  display: none;
-}
-
-.toggleSlider {
-  position: relative;
-  width: 44px;
-  height: 24px;
-  background: var(--bg-tertiary);
-  border: 1px solid var(--border-secondary);
-  border-radius: 12px;
-  transition: all 0.2s ease;
-  flex-shrink: 0;
-
-  &::after {
-    content: '';
-    position: absolute;
-    top: 2px;
-    left: 2px;
-    width: 18px;
-    height: 18px;
-    background: var(--text-tertiary);
-    border-radius: 50%;
-    transition: all 0.2s ease;
-  }
-}
-
-.toggleInput:checked + .toggleSlider {
-  background: var(--accent-primary);
-  border-color: var(--accent-primary);
-
-  &::after {
-    left: 22px;
-    background: #ffffff;
-  }
-}
-
-.toggleInput:focus + .toggleSlider {
-  box-shadow: 0 0 0 2px rgba(0, 120, 212, 0.3);
-}
-
-.toggleLabel {
-  font-size: 13px;
-  color: var(--text-secondary);
-}
-
-.formHint {
-  display: flex;
-  align-items: flex-start;
-  gap: 4px;
-  font-size: 12px;
-  color: var(--text-tertiary);
-
-  .codicon {
-    font-size: 12px;
-    margin-top: 2px;
-  }
-
-  code {
-    background: var(--color-code-bg);
-    padding: 1px 4px;
-    border-radius: 3px;
-    font-family: var(--idea-editor-font-family, monospace);
-    font-size: 11px;
-  }
-}
-
-/* 响应式适配 */
 @media (max-width: 480px) {
   .sectionTitle {
     font-size: 16px;
@@ -378,10 +312,6 @@
   .sectionDesc {
     font-size: 12px;
     margin-bottom: 16px;
-  }
-
-  .formHint {
-    font-size: 11px;
   }
 }
 
@@ -411,251 +341,4 @@
   border-top: 1px solid var(--border-secondary);
 }
 
-/* 编辑器对话框样式 */
-.editorOverlay {
-  position: fixed;
-  top: 0;
-  left: 0;
-  right: 0;
-  bottom: 0;
-  background: rgba(0, 0, 0, 0.5);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  z-index: 1000;
-  animation: fadeIn 0.15s ease;
-}
-
-@keyframes fadeIn {
-  from {
-    opacity: 0;
-  }
-  to {
-    opacity: 1;
-  }
-}
-
-.editorDialog {
-  background: var(--bg-primary);
-  border: 1px solid var(--border-secondary);
-  border-radius: 8px;
-  width: 90%;
-  max-width: 480px;
-  box-shadow: 0 8px 32px rgba(0, 0, 0, 0.3);
-  animation: slideIn 0.2s ease;
-}
-
-@keyframes slideIn {
-  from {
-    opacity: 0;
-    transform: translateY(-20px);
-  }
-  to {
-    opacity: 1;
-    transform: translateY(0);
-  }
-}
-
-.editorHeader {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: 16px;
-  border-bottom: 1px solid var(--border-secondary);
-}
-
-.editorTitle {
-  margin: 0;
-  font-size: 16px;
-  font-weight: 600;
-  color: var(--text-primary);
-}
-
-.editorCloseButton {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  width: 28px;
-  height: 28px;
-  background: transparent;
-  border: none;
-  color: var(--text-tertiary);
-  cursor: pointer;
-  border-radius: 4px;
-  transition: all 0.15s ease;
-
-  &:hover {
-    background: var(--bg-tertiary);
-    color: var(--text-secondary);
-  }
-
-  .codicon {
-    font-size: 16px;
-  }
-}
-
-.editorBody {
-  padding: 16px;
-}
-
-.editorField {
-  margin-bottom: 16px;
-
-  &:last-child {
-    margin-bottom: 0;
-  }
-}
-
-.editorLabel {
-  display: block;
-  font-size: 13px;
-  font-weight: 500;
-  color: var(--text-secondary);
-  margin-bottom: 8px;
-}
-
-.editorTextarea {
-  width: 100%;
-  padding: 10px 12px;
-  background: var(--bg-secondary);
-  border: 1px solid var(--border-secondary);
-  border-radius: 6px;
-  font-size: 13px;
-  color: var(--text-primary);
-  resize: vertical;
-  min-height: 80px;
-  font-family: inherit;
-  transition: border-color 0.15s ease;
-
-  &:focus {
-    outline: none;
-    border-color: var(--accent-primary);
-  }
-
-  &::placeholder {
-    color: var(--text-tertiary);
-  }
-}
-
-.importanceControl {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
-.importanceButton {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  width: 32px;
-  height: 32px;
-  background: var(--bg-secondary);
-  border: 1px solid var(--border-secondary);
-  border-radius: 6px;
-  color: var(--text-secondary);
-  cursor: pointer;
-  transition: all 0.15s ease;
-
-  &:hover:not(:disabled) {
-    background: var(--bg-tertiary);
-    border-color: var(--accent-primary);
-    color: var(--accent-primary);
-  }
-
-  &:disabled {
-    opacity: 0.5;
-    cursor: not-allowed;
-  }
-
-  .codicon {
-    font-size: 14px;
-  }
-}
-
-.importanceInput {
-  width: 60px;
-  padding: 6px 8px;
-  background: var(--bg-secondary);
-  border: 1px solid var(--border-secondary);
-  border-radius: 6px;
-  font-size: 14px;
-  font-weight: 500;
-  color: var(--text-primary);
-  text-align: center;
-  font-family: var(--idea-editor-font-family, monospace);
-
-  &:focus {
-    outline: none;
-    border-color: var(--accent-primary);
-  }
-
-  /* Hide number input spinners */
-  &::-webkit-outer-spin-button,
-  &::-webkit-inner-spin-button {
-    -webkit-appearance: none;
-    margin: 0;
-  }
-
-  -moz-appearance: textfield;
-}
-
-.editorHint {
-  display: flex;
-  align-items: flex-start;
-  gap: 4px;
-  font-size: 12px;
-  color: var(--text-tertiary);
-  margin-top: 8px;
-
-  .codicon {
-    font-size: 12px;
-    margin-top: 1px;
-  }
-}
-
-.editorFooter {
-  display: flex;
-  justify-content: flex-end;
-  gap: 8px;
-  padding: 12px 16px;
-  border-top: 1px solid var(--border-secondary);
-  background: var(--bg-secondary);
-  border-radius: 0 0 8px 8px;
-}
-
-.editorCancelButton {
-  padding: 8px 16px;
-  background: transparent;
-  border: 1px solid var(--border-secondary);
-  border-radius: 6px;
-  font-size: 13px;
-  color: var(--text-secondary);
-  cursor: pointer;
-  transition: all 0.15s ease;
-
-  &:hover {
-    background: var(--bg-tertiary);
-    border-color: var(--text-tertiary);
-  }
-}
-
-.editorSaveButton {
-  padding: 8px 16px;
-  background: var(--accent-primary);
-  border: none;
-  border-radius: 6px;
-  font-size: 13px;
-  font-weight: 500;
-  color: #ffffff;
-  cursor: pointer;
-  transition: all 0.15s ease;
-
-  &:hover:not(:disabled) {
-    filter: brightness(1.1);
-  }
-
-  &:disabled {
-    opacity: 0.5;
-    cursor: not-allowed;
-  }
-}
+@import './history-editor.less';

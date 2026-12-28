@@ -1,42 +1,45 @@
-/* 导入公共 mixins */
-@import '../../../styles/less/mixins.less';
-
 .header {
   display: flex;
-  justify-content: space-between;
   align-items: center;
-  padding: 12px 16px;
-  border-bottom: 1px solid var(--border-primary);
-  background: var(--bg-secondary);
-}
-
-.headerLeft {
-  display: flex;
-  align-items: center;
-  .flex-gap-horizontal(8px);
-}
-
-.backBtn {
-  display: flex;
-  align-items: center;
-  padding: 6px 8px;
-  border: none;
-  border-radius: 4px;
-  background: transparent;
-  color: var(--text-tertiary);
-  cursor: pointer;
-  font-size: 13px;
-  .flex-gap-horizontal(4px);
-
-  &:hover {
-    background: var(--bg-hover);
-    color: var(--text-secondary);
+  min-height: 48px;
+  flex: none;
+  gap: 6px;
+  padding: 0 14px 0 12px;
+  border-block: 1px solid var(--sp-line);
+  color: var(--sp-sub);
+  background: var(--sp-bar);
+  > button, .search button {
+    display: grid;
+    place-items: center;
+    border: 0;
+    border-radius: 5px;
+    background: none;
+    color: inherit;
+    width: 30px;
+    height: 30px;
+    padding: 0;
+    cursor: pointer;
+    &:hover { background: var(--bg-hover); color: var(--sp-text); }
   }
+  > :last-child:not(button):not(.search) { margin-left: auto; }
 }
-
-.title {
-  font-size: 18px;
-  font-weight: 600;
-  margin: 0;
-  color: var(--text-primary);
+.title { font-size: 15px; color: var(--sp-text); font-weight: 600; margin: 0; }
+.tip, .search { display: flex; align-items: center; gap: 5px; }
+.tip { margin-left: auto; font-size: 12px; svg { flex: none; } }
+.search {
+  flex: 1;
+  min-width: 0;
+  border: 1px solid var(--accent-secondary);
+  border-radius: 6px;
+  background: var(--sp-field);
+  padding-left: 9px;
+  input { flex: 1; min-width: 0; outline: 0; background: none; border: none; font: inherit; font-size: 13px; color: var(--sp-text); }
+  input::-webkit-search-cancel-button { display: none; }
 }
+@container settings (max-width: 365px) { .header { padding-inline: 9px; } }
+@container settings (max-width: 260px) {
+  .header { gap: 4px; }
+  .title { font-size: 14px; white-space: nowrap; }
+  .tip { overflow-wrap: anywhere; }
+}
+@container settings (max-width: 335px) { .tip { font-size: 11.5px; svg { display: none; } } }

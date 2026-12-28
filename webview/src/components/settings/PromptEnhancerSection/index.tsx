@@ -22,7 +22,7 @@ const PromptEnhancerSection = ({
 
   return (
     <div className={styles.configSection}>
-      <AiFeatureSettingsCard
+      <AiFeatureSettingsCard preview="enhance"
         title={t('settings.promptEnhancer.title')}
         description={t('settings.promptEnhancer.description')}
         testId="prompt-enhancer-provider-card"

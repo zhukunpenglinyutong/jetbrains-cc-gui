@@ -1,3 +1,6 @@
+import MessageSquareIcon from 'kubai-icons-react/line/icons/message-square';
+import PanelsTopLeftIcon from 'kubai-icons-react/line/icons/panels-top-left';
+import PaintBucketIcon from 'kubai-icons-react/line/icons/paint-bucket';
 import { useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useIdeBackgroundPreference } from '../../../hooks/useIdeBackground';
@@ -11,7 +14,7 @@ import UiFontSection from './UiFontSection';
 import CodeFontSection from './CodeFontSection';
 import DiffThemeSection from './DiffThemeSection';
 import ColorSettingSection from './ColorSettingSection';
-import { ToggleSettingSection } from './ToggleSettingSection';
+import { ToggleSetting } from '../preview/SettingRow';
 
 // Preset colors (module-level constants to avoid recreating on each render)
 const DARK_PRESETS = [
@@ -181,20 +184,12 @@ const AppearanceTab = ({
       {/* Diff theme */}
       <DiffThemeSection diffTheme={diffTheme} onDiffThemeChange={onDiffThemeChange} />
 
-      <ToggleSettingSection
-        icon="codicon-file-media"
-        label={t('settings.basic.ideBackground.label')}
-        ariaLabel={t('settings.basic.ideBackground.label')}
-        checked={followIdeBackground}
-        onChange={setFollowIdeBackground}
-        enabledLabel={t('settings.basic.ideBackground.enabled')}
-        disabledLabel={t('settings.basic.ideBackground.disabled')}
-        hint={t('settings.basic.ideBackground.hint')}
-      />
+      <ToggleSetting id="wall" ariaLabel={t('settings.basic.ideBackground.label')}
+        checked={followIdeBackground} onChange={setFollowIdeBackground} />
 
       {/* Chat background color */}
       <ColorSettingSection
-        iconClassName="codicon codicon-paintcan"
+        icon={PaintBucketIcon}
         i18nPrefix="settings.basic.chatBgColor"
         resolvedTheme={resolvedTheme}
         darkPresets={DARK_PRESETS}
@@ -207,7 +202,7 @@ const AppearanceTab = ({
 
       {/* Shared chat header and status bar color */}
       <ColorSettingSection
-        iconClassName="codicon codicon-layout"
+        icon={PanelsTopLeftIcon}
         i18nPrefix="settings.basic.chatBarColor"
         resolvedTheme={resolvedTheme}
         darkPresets={CHAT_BAR_DARK_PRESETS}
@@ -220,7 +215,7 @@ const AppearanceTab = ({
 
       {/* User message bubble color */}
       <ColorSettingSection
-        iconClassName="codicon codicon-comment"
+        icon={MessageSquareIcon}
         i18nPrefix="settings.basic.userMsgColor"
         resolvedTheme={resolvedTheme}
         darkPresets={USER_MSG_DARK_PRESETS}

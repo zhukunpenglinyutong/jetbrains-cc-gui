@@ -2,6 +2,7 @@ package com.github.claudecodegui.provider.codex;
 
 import com.github.claudecodegui.cache.SessionIndexCache;
 import com.github.claudecodegui.cache.SessionIndexManager;
+import com.github.claudecodegui.provider.codex.CodexHistoryPage.SessionCandidate;
 import com.intellij.openapi.diagnostic.Logger;
 
 import java.io.IOException;
@@ -88,8 +89,8 @@ class CodexHistoryIndexService {
 
         if (updateType == SessionIndexManager.UpdateType.NONE) {
             LOG.info("[CodexHistoryIndexService] Using file index for " + cacheKey + ", sessions: " + projectIndex.sessions.size());
-            List<CodexHistoryReader.SessionInfo> restored = restoreSessionsFromIndex(projectIndex);
-            List<CodexHistoryReader.SessionInfo> sessions = applySortAndLimit(restored, limit, offset);
+            List<CodexHistoryReader.SessionInfo> restored = CodexHistoryMetadata.restoreSessionsFromIndex(projectIndex);
+            List<CodexHistoryReader.SessionInfo> sessions = CodexHistoryPage.fromIndex(restored, limit, offset);
             // Update memory cache (full list, reuse already-restored list)
             if (limit == 0 && offset == 0) {
                 cache.updateCodexCache(cacheKey, sessionsDir, restored);
@@ -205,7 +206,7 @@ class CodexHistoryIndexService {
 
         List<CodexHistoryReader.SessionInfo> sessions = new ArrayList<>();
         for (SessionIndexManager.SessionIndexEntry entry : restoredEntriesByPath.values()) {
-            sessions.add(restoreEntry(entry));
+            sessions.add(CodexHistoryMetadata.restoreEntry(entry));
         }
 
         List<ReadResult> refreshed = batchReadLite(changedFiles);
@@ -223,18 +224,6 @@ class CodexHistoryIndexService {
                 + skipped.get() + " skipped");
 
         return new ScanResult(deduplicateSessions(sessions), sessionFiles);
-    }
-
-    private CodexHistoryReader.SessionInfo restoreEntry(SessionIndexManager.SessionIndexEntry entry) {
-        CodexHistoryReader.SessionInfo session = new CodexHistoryReader.SessionInfo();
-        session.sessionId = entry.sessionId;
-        session.title = entry.title;
-        session.messageCount = entry.messageCount;
-        session.lastTimestamp = entry.lastTimestamp;
-        session.firstTimestamp = entry.firstTimestamp;
-        session.cwd = entry.cwd;
-        session.fileSize = entry.fileSize;
-        return session;
     }
 
     /**
@@ -299,42 +288,23 @@ class CodexHistoryIndexService {
             int offset,
             Map<String, FileMeta> sessionFiles
     ) {
-        // Sort by mtime descending
-        candidates.sort((a, b) -> {
-            if (b.mtime != a.mtime) {
-                return Long.compare(b.mtime, a.mtime);
-            }
-            return b.sessionId.compareTo(a.sessionId);
-        });
-
-        List<CodexHistoryReader.SessionInfo> sessions = new ArrayList<>();
-        int want = limit > 0 ? limit : Integer.MAX_VALUE;
-        int skipped = 0;
-        Set<String> seen = new HashSet<>();
+        CodexHistoryPage.sortCandidates(candidates);
+        CodexHistoryPage page = new CodexHistoryPage(limit, offset);
 
         // Batch read in sorted order
-        for (int i = 0; i < candidates.size() && sessions.size() < want; ) {
+        for (int i = 0; i < candidates.size() && !page.isFull(); ) {
             int batchEnd = Math.min(i + READ_BATCH_SIZE, candidates.size());
             List<SessionCandidate> batch = candidates.subList(i, batchEnd);
             List<ReadResult> batchResults = batchReadLite(
-                    batch.stream().map(c -> c.filePath).collect(Collectors.toList())
+                    batch.stream().map(SessionCandidate::filePath).collect(Collectors.toList())
             );
 
             for (ReadResult rr : batchResults) {
-                if (rr.info == null) {
+                if (!page.accept(rr.info)) {
                     continue;
                 }
-                if (seen.contains(rr.info.sessionId)) {
-                    continue;
-                }
-                seen.add(rr.info.sessionId);
-                if (skipped < offset) {
-                    skipped++;
-                    continue;
-                }
-                sessions.add(rr.info);
                 sessionFiles.put(rr.info.sessionId, new FileMeta(rr.path, rr.mtime));
-                if (sessions.size() >= want) {
+                if (page.isFull()) {
                     break;
                 }
             }
@@ -342,7 +312,7 @@ class CodexHistoryIndexService {
             i = batchEnd;
         }
 
-        return deduplicateSessions(sessions);
+        return page.results();
     }
 
     /**
@@ -359,7 +329,7 @@ class CodexHistoryIndexService {
                 try {
                     CodexSessionLiteReader.CodexLiteSessionInfo liteInfo = this.liteReader.readSessionLite(path);
                     if (liteInfo != null) {
-                        return new ReadResult(convertToSessionInfo(liteInfo), path, liteInfo.lastModified);
+                        return new ReadResult(CodexHistoryMetadata.convertToSessionInfo(liteInfo), path, liteInfo.lastModified);
                     }
                     CodexHistoryReader.SessionInfo info = fallbackFullScan(path);
                     long mtime = info != null ? safeStatMillis(path) : 0L;
@@ -411,58 +381,6 @@ class CodexHistoryIndexService {
         }
     }
 
-    /**
-     * Convert lite-read result to SessionInfo.
-     */
-    private CodexHistoryReader.SessionInfo convertToSessionInfo(CodexSessionLiteReader.CodexLiteSessionInfo liteInfo) {
-        CodexHistoryReader.SessionInfo session = new CodexHistoryReader.SessionInfo();
-        session.sessionId = liteInfo.sessionId;
-        session.title = liteInfo.summary;
-        session.messageCount = liteInfo.messageCount;
-        session.lastTimestamp = liteInfo.lastModified;
-        session.firstTimestamp = liteInfo.createdAt;
-        session.cwd = liteInfo.cwd;
-        session.fileSize = liteInfo.fileSize;
-        return session;
-    }
-
-    /**
-     * Apply sort and limit to existing session list.
-     */
-    private List<CodexHistoryReader.SessionInfo> applySortAndLimit(
-            List<CodexHistoryReader.SessionInfo> sessions,
-            int limit,
-            int offset
-    ) {
-        sessions.sort((a, b) -> Long.compare(b.lastTimestamp, a.lastTimestamp));
-
-        if (offset > 0) {
-            sessions = new ArrayList<>(sessions.subList(Math.min(offset, sessions.size()), sessions.size()));
-        }
-
-        if (limit > 0 && sessions.size() > limit) {
-            sessions = new ArrayList<>(sessions.subList(0, limit));
-        }
-
-        return deduplicateSessions(sessions);
-    }
-
-    private List<CodexHistoryReader.SessionInfo> restoreSessionsFromIndex(SessionIndexManager.ProjectIndex projectIndex) {
-        List<CodexHistoryReader.SessionInfo> sessions = new ArrayList<>();
-        for (SessionIndexManager.SessionIndexEntry entry : projectIndex.sessions) {
-            CodexHistoryReader.SessionInfo session = new CodexHistoryReader.SessionInfo();
-            session.sessionId = entry.sessionId;
-            session.title = entry.title;
-            session.messageCount = entry.messageCount;
-            session.lastTimestamp = entry.lastTimestamp;
-            session.firstTimestamp = entry.firstTimestamp;
-            session.cwd = entry.cwd;
-            session.fileSize = entry.fileSize;
-            sessions.add(session);
-        }
-        return deduplicateSessions(sessions);
-    }
-
     private void updateCodexIndex(
             SessionIndexManager.SessionIndex index,
             String cacheKey,
@@ -501,60 +419,7 @@ class CodexHistoryIndexService {
     }
 
     static List<CodexHistoryReader.SessionInfo> deduplicateSessions(List<CodexHistoryReader.SessionInfo> sessions) {
-        Map<String, CodexHistoryReader.SessionInfo> deduplicated = new LinkedHashMap<>();
-
-        for (CodexHistoryReader.SessionInfo session : sessions) {
-            if (session == null || session.sessionId == null || session.sessionId.isEmpty()) {
-                continue;
-            }
-
-            CodexHistoryReader.SessionInfo existing = deduplicated.get(session.sessionId);
-            deduplicated.put(session.sessionId, mergeSessionInfo(existing, session));
-        }
-
-        List<CodexHistoryReader.SessionInfo> result = new ArrayList<>(deduplicated.values());
-        result.sort((a, b) -> Long.compare(b.lastTimestamp, a.lastTimestamp));
-        return result;
-    }
-
-    private static CodexHistoryReader.SessionInfo mergeSessionInfo(
-            CodexHistoryReader.SessionInfo existing,
-            CodexHistoryReader.SessionInfo incoming
-    ) {
-        if (existing == null) {
-            return copySession(incoming);
-        }
-
-        CodexHistoryReader.SessionInfo preferred = incoming.lastTimestamp >= existing.lastTimestamp ? incoming : existing;
-        CodexHistoryReader.SessionInfo fallback = preferred == incoming ? existing : incoming;
-        CodexHistoryReader.SessionInfo merged = copySession(preferred);
-
-        merged.lastTimestamp = Math.max(existing.lastTimestamp, incoming.lastTimestamp);
-        if (merged.firstTimestamp == 0 || (fallback.firstTimestamp > 0 && fallback.firstTimestamp < merged.firstTimestamp)) {
-            merged.firstTimestamp = fallback.firstTimestamp;
-        }
-        merged.messageCount = Math.max(existing.messageCount, incoming.messageCount);
-        if ((merged.title == null || merged.title.isEmpty()) && fallback.title != null && !fallback.title.isEmpty()) {
-            merged.title = fallback.title;
-        }
-        if ((merged.cwd == null || merged.cwd.isEmpty()) && fallback.cwd != null && !fallback.cwd.isEmpty()) {
-            merged.cwd = fallback.cwd;
-        }
-        merged.fileSize = Math.max(existing.fileSize, incoming.fileSize);
-
-        return merged;
-    }
-
-    private static CodexHistoryReader.SessionInfo copySession(CodexHistoryReader.SessionInfo session) {
-        CodexHistoryReader.SessionInfo copy = new CodexHistoryReader.SessionInfo();
-        copy.sessionId = session.sessionId;
-        copy.title = session.title;
-        copy.messageCount = session.messageCount;
-        copy.lastTimestamp = session.lastTimestamp;
-        copy.firstTimestamp = session.firstTimestamp;
-        copy.cwd = session.cwd;
-        copy.fileSize = session.fileSize;
-        return copy;
+        return CodexHistoryMetadata.deduplicateSessions(sessions);
     }
 
     private int countSessionFiles() throws IOException {
@@ -564,11 +429,5 @@ class CodexHistoryIndexService {
                     .filter(path -> path.toString().endsWith(".jsonl"))
                     .count();
         }
-    }
-
-    /**
-     * Candidate session file for stat-first sorting.
-     */
-    private record SessionCandidate(String sessionId, Path filePath, long mtime) {
     }
 }

@@ -11,7 +11,7 @@ const translations: Record<string, string> = {
   'settings.dependency.installPolicyTip': '安装遇到问题？可将报错复制给终端 CLI AI 解决',
   'settings.dependency.loading': '加载中',
   'settings.dependency.claudeSdkName': 'Claude Code SDK',
-  'settings.dependency.codexMigratedTitle': 'Codex 已迁移到「供应商管理 → CLI」',
+  'settings.dependency.codexMigratedTitle': '已移至「供应商管理 → CLI」',
   'settings.dependency.codexMigratedDesc': 'Codex 不再从这里安装 SDK。',
   'settings.dependency.claudeSdkDescription': 'Claude AI 功能所需。包含 Claude Code SDK 及相关依赖。',
   'settings.dependency.targetVersion': '目标版本',
@@ -20,6 +20,15 @@ const translations: Record<string, string> = {
   'settings.dependency.latestStableVersion': '最新稳定版 {{version}}',
   'settings.dependency.installVersion': '安装 {{version}}',
   'settings.dependency.install': '安装',
+  'settings.dependency.upToDate': '已是最新',
+  'settings.dependency.update': '更新',
+  'settings.dependency.rollback': '回退',
+  'settings.dependency.more': '更多操作',
+  'settings.dependency.installLogs': '安装日志',
+  'settings.dependency.installHelp': '安装帮助',
+  'settings.dependency.copyLogs': '复制日志',
+  'settings.cli.update.check': '检查更新',
+  'common.cancel': '取消',
   'settings.dependency.currentVersionAction': '当前版本',
   'settings.dependency.updateToVersion': '更新到 {{version}}',
   'settings.dependency.rollbackToVersion': '回退到 {{version}}',
@@ -66,7 +75,10 @@ describe('DependencySection', () => {
     render(<DependencySection isActive={false} />);
 
     expect(screen.getByText(translations['settings.dependency.codexMigratedTitle'])).toBeTruthy();
-    expect(screen.getByText(translations['settings.dependency.codexMigratedDesc'])).toBeTruthy();
+    expect(screen.queryByText(translations['settings.dependency.codexMigratedDesc'])).toBeNull();
+    expect(screen.queryByText(translations['settings.dependency.installPolicyTip'])).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: '安装帮助' }));
+    expect(screen.getByText(translations['settings.dependency.installPolicyTip'])).toBeTruthy();
     expect(screen.queryByText('Codex SDK')).toBeNull();
     expect(screen.queryByRole('button', { name: 'Codex SDK' })).toBeNull();
   });
@@ -119,7 +131,7 @@ describe('DependencySection', () => {
     });
     expect(screen.queryByText(`settings.dependency.${key}`)).toBeNull();
     expect(screen.queryByRole('button', { name: '重试' })).toBeNull();
-    expect(screen.getByText('最新稳定版 v0.3.307')).toBeTruthy();
+    expect(screen.getByRole('button', { name: '安装 v0.3.307' })).toBeTruthy();
     expect(screen.queryByText('版本列表加载中')).toBeNull();
   });
 
@@ -192,7 +204,7 @@ describe('DependencySection', () => {
     expect(countStatusRequests()).toBe(2);
   });
 
-  it('removes the custom version input and keeps a compact version selector with actions', () => {
+  it('shows a version picker without an inactive update button when already current', () => {
     render(<DependencySection isActive={false} />);
 
     act(() => {
@@ -229,16 +241,16 @@ describe('DependencySection', () => {
     });
 
     expect(screen.queryByText('自定义版本')).toBeNull();
-    expect(screen.getAllByText('目标版本')).toHaveLength(1);
+    expect(screen.getByText('已是最新')).toBeTruthy();
     expect(screen.queryByText('Codex SDK')).toBeNull();
     expect(screen.queryByRole('combobox')).toBeNull();
     expect(screen.getByRole('button', { name: '目标版本 v0.2.89' })).toBeTruthy();
     expect(screen.queryByRole('button', { name: '目标版本 v0.118.0' })).toBeNull();
-    expect(screen.getByRole('button', { name: '当前版本' })).toBeTruthy();
-    expect(screen.getAllByRole('button', { name: '卸载' })).toHaveLength(1);
+    expect(screen.queryByRole('button', { name: '当前版本' })).toBeNull();
+    expect(screen.queryByText('卸载')).toBeNull();
   });
 
-  it('opens an app-controlled version list with the latest version reachable first', () => {
+  it('defaults to the latest stable release and sends the selected override to the bridge', async () => {
     render(<DependencySection isActive={false} />);
 
     act(() => {
@@ -275,19 +287,51 @@ describe('DependencySection', () => {
       }));
     });
 
-    fireEvent.click(screen.getByRole('button', { name: '目标版本 v0.2.88' }));
-
-    const listbox = screen.getByRole('listbox', { name: '目标版本' });
-    expect(within(listbox).getAllByRole('option').map((option) => option.textContent)).toEqual([
-      'v0.2.90',
-      'v0.2.89',
-      'v0.2.88',
-    ]);
-
-    fireEvent.click(within(listbox).getByRole('option', { name: 'v0.2.90' }));
-
-    expect(screen.getByRole('button', { name: '目标版本 v0.2.90' })).toBeTruthy();
     expect(screen.getByRole('button', { name: '更新到 v0.2.90' })).toBeTruthy();
+    fireEvent.mouseDown(screen.getByRole('button', { name: '目标版本 v0.2.90' }));
+    const menu = await screen.findByRole('menu');
+    expect(within(menu).getAllByRole('menuitemradio').map(option => option.getAttribute('aria-label'))).toEqual([
+      '最新稳定版 v0.2.90', 'v0.2.89', '当前版本 v0.2.88',
+    ]);
+    fireEvent.click(within(menu).getByText('v0.2.89'));
+    fireEvent.click(screen.getByRole('button', { name: '更新到 v0.2.89' }));
+    expect(window.sendToJava).toHaveBeenCalledWith('update_dependency:{"id":"claude-sdk","version":"0.2.89"}');
+    expect((screen.getByRole('button', { name: '检查更新' }) as HTMLButtonElement).disabled).toBe(true);
+    act(() => {
+      window.dependencyInstallProgress?.(JSON.stringify({ sdkId: 'claude-sdk', log: 'npm install' }));
+      window.dependencyInstallResult?.(JSON.stringify({ sdkId: 'claude-sdk', success: false, error: 'network error' }));
+    });
+    fireEvent.click(screen.getByRole('button', { name: '安装日志' }));
+    expect(screen.getByText(/npm install/)).toBeTruthy();
+    expect(screen.getByRole('button', { name: '复制日志' })).toBeTruthy();
+  });
+
+  it('does not propose a downgrade if bundled versions arrive before the installed status', () => {
+    render(<DependencySection isActive={false} />);
+    act(() => {
+      window.dependencyVersionsLoaded?.(JSON.stringify({
+        'claude-sdk': { sdkId: 'claude-sdk', versions: ['0.3.220'], source: 'fallback', latestVersion: '0.3.220' },
+      }));
+      window.updateDependencyStatus?.(JSON.stringify({
+        'claude-sdk': { status: 'installed', installedVersion: '0.3.311' },
+      }));
+    });
+    expect(screen.getByRole('button', { name: '目标版本 v0.3.311' })).toBeTruthy();
+    expect(screen.queryByText('已是最新')).toBeNull();
+    expect(screen.queryByText('回退')).toBeNull();
+  });
+
+  it('handles an unsuccessful version response and lets the user check again', () => {
+    render(<DependencySection isActive />);
+    act(() => {
+      window.updateDependencyStatus?.(JSON.stringify({ 'claude-sdk': { status: 'not_installed' } }));
+      window.dependencyVersionsLoaded?.(JSON.stringify({ success: false, error: 'no response' }));
+    });
+    expect(screen.queryByText('版本列表加载中')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: '检查更新' }));
+    expect(window.sendToJava).toHaveBeenCalledWith('check_dependency_updates:');
+    expect(window.sendToJava).toHaveBeenCalledWith('get_dependency_versions:');
+    expect(screen.getByText('版本列表加载中')).toBeTruthy();
   });
 
   it('shows a loading hint while version options are still being fetched', () => {

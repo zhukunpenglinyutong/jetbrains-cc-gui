@@ -1,5 +1,5 @@
 .providerTabSection {
-  min-width: 400px;
+  min-width: 0;
   padding-bottom: 24px;
 }
 
@@ -11,43 +11,30 @@
 }
 
 .sectionDesc {
-  color: var(--text-tertiary);
+  color: var(--sp-sub);
   margin: 0 0 16px 0;
   font-size: 13px;
 }
 
 .tabSelector {
   display: flex;
-  background: var(--bg-secondary);
-  padding: 4px;
-  border-radius: 6px;
-  border: 1px solid var(--border-secondary);
-  margin-bottom: 20px;
+  gap: 12px;
+  margin-bottom: 15px;
+  border-bottom: 1px solid var(--sp-line);
 }
 
 .tabBtn {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  padding: 6px 16px;
-  border: none;
-  border-radius: 4px;
   background: transparent;
-  color: var(--text-primary);
+  border: 0;
+  border-bottom: 2px solid transparent;
+  min-height: 39px;
+  min-width: 0;
+  padding: 4px;
   font-size: 13px;
+  color: var(--sp-sub);
   cursor: pointer;
-  transition: all 0.2s;
-  flex: 1;
-  justify-content: center;
-
-  &:hover {
-    background: var(--bg-hover);
-  }
-
-  &.active {
-    background: var(--button-primary-background, #0078d4);
-    color: #ffffff;
-  }
+  &:hover { color: var(--sp-text); }
+  &.active { border-bottom-color: var(--accent-secondary); color: var(--sp-text); font-weight: 600; }
 }
 
 .pluginModelsRow {
@@ -121,7 +108,7 @@
   }
 
   .tabBtn {
-    padding: 6px 12px;
+    padding: 4px;
     font-size: 12px;
   }
 }

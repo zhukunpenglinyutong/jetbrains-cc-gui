@@ -1,3 +1,7 @@
+import MoreHorizontalIcon from 'kubai-icons-react/line/icons/more-horizontal';
+import GlobeIcon from 'kubai-icons-react/line/icons/globe';
+import SquareIcon from 'kubai-icons-react/line/icons/square';
+import { ToggleSetting } from '../preview/SettingRow';
 import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { openBrowser } from '../../../utils/bridge';
@@ -48,6 +52,7 @@ const DshMoreMenu = ({
       menuButtonRef.current?.focus();
     };
     const onFocusOut = (event: FocusEvent) => {
+      if (document.querySelector('dialog[data-sample="dsh"][open]')) return;
       if (menu && !menu.contains(event.relatedTarget as Node)) {
         setMenuOpen(false);
       }
@@ -77,7 +82,7 @@ const DshMoreMenu = ({
         aria-expanded={menuOpen}
         aria-controls="dsh-more-menu"
       >
-        <span className="codicon codicon-ellipsis" aria-hidden="true" />
+        <MoreHorizontalIcon size={15} trigger="none" aria-hidden />
       </button>
       {menuOpen && (
         <div
@@ -96,7 +101,7 @@ const DshMoreMenu = ({
                 setMenuOpen(false);
               }}
             >
-              <span className="codicon codicon-globe" aria-hidden="true" />
+              <GlobeIcon size={15} trigger="none" aria-hidden />
               {t('settings.cli.dsh.openWebUi')}
             </button>
           )}
@@ -110,23 +115,15 @@ const DshMoreMenu = ({
                 setMenuOpen(false);
               }}
             >
-              <span className="codicon codicon-debug-stop" aria-hidden="true" />
+              <SquareIcon size={15} trigger="none" aria-hidden />
               {t('settings.cli.dsh.stopHost')}
             </button>
           )}
           {(canOpenWebUi || canStop) && <div className={styles.menuDivider} aria-hidden="true" />}
-          <label
-            className={styles.menuCheckItem}
-            title={status ? undefined : t('settings.cli.dsh.state.checking')}
-          >
-            <input
-              type="checkbox"
-              checked={status?.settings?.autoStart !== false}
-              disabled={!status}
-              onChange={(e) => onToggleAutoStart(e.target.checked)}
-            />
-            <span>{t('settings.cli.dsh.autoStart')}</span>
-          </label>
+          <div className={styles.menuCheckItem} title={status ? undefined : t('settings.cli.dsh.state.checking')}>
+            <ToggleSetting id="dsh" ariaLabel={t('settings.cli.dsh.autoStart')}
+              checked={status?.settings?.autoStart !== false} disabled={!status} onChange={onToggleAutoStart} />
+          </div>
         </div>
       )}
     </div>

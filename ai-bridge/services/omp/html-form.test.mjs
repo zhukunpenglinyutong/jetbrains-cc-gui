@@ -126,3 +126,37 @@ test('a group that offers its own "Other" option takes no typed answer', () => {
   assert.equal(formQuestion(entry).choiceOnly, true);
   assert.equal(formAnswer(entry, ['MySQL']).value, undefined);
 });
+
+test('matrix rows keep header labels, independent defaults and control values', () => {
+  const entries = formEntries(`<form><table>
+    <tr><th>Layer</th><th>On</th><th>Off</th></tr>
+    <tr><td>DB</td><td><input type=radio name=db value=yes checked></td><td><input type=radio name=db value=no></td></tr>
+    <tr><td>UI</td><td><input type=radio name=ui value=show></td><td><input type=radio name=ui value=hide checked></td></tr>
+  </table></form>`);
+
+  assert.deepEqual(entries.map(({ field }) => field.name), ['db', 'ui']);
+  const [db, ui] = entries.map((entry) => formQuestion(entry));
+  const on = { label: 'On', description: '' };
+  const off = { label: 'Off', description: '' };
+  assert.deepEqual([db.question, ui.question], ['DB', 'UI']);
+  assert.deepEqual(db.options, [{ ...on, selected: true }, off]);
+  assert.deepEqual(ui.options, [on, { ...off, selected: true }]);
+  assert.equal(formAnswer(entries[0], ['Off']).value, 'no');
+  assert.equal(formAnswer(entries[1], ['On']).value, 'show');
+});
+
+test('interleaved fields retain the first group position and answers follow option order', () => {
+  const entries = formEntries(`<form>
+    <label for=first>Docs</label><input id=first type=checkbox name=tools value=d>
+    <input name=mode type=radio checked value=fast>
+    <label>CI<input type=checkbox name=tools value=c required></label>
+    <input type=radio name=mode value=slow>
+  </form>`);
+
+  assert.deepEqual(entries.map(({ field }) => field.name), ['tools', 'mode']);
+  assert.equal(formQuestion(entries[0]).required, true);
+  assert.deepEqual(formAnswer(entries[0], ['CI', 'Docs']).value, ['d', 'c']);
+  assert.equal(formQuestion(entries[1]).options[0].selected, true);
+  const [next] = formEntries('<input id=first name=tools type=checkbox value=other>');
+  assert.deepEqual(formQuestion(next).options, [{ label: 'other', description: '' }]);
+});

@@ -16,6 +16,7 @@ import {
   SkillsPanel,
   HooksPanel,
   OtherPanel,
+  PetsPanel,
   CommunityPanel,
   type SettingsTabPanelProps,
 } from './SettingsTabPanels';
@@ -43,6 +44,7 @@ const TAB_PANELS: Record<SettingsTab, ComponentType<SettingsTabPanelProps>> = {
   skills: SkillsPanel,
   hooks: HooksPanel,
   other: OtherPanel,
+  pets: PetsPanel,
   community: CommunityPanel,
 };
 
@@ -76,7 +78,7 @@ const SettingsContent = ({
 }: SettingsContentProps) => {
   const ActivePanel = TAB_PANELS[currentTab];
   return (
-    <div className={`${styles.settingsContent} ${currentTab === 'usage' ? styles.usageContent : ''} ${currentTab === 'providers' ? styles.providerSettingsContent : ''}`}>
+    <div key={currentTab} data-panel={currentTab} className={`${styles.settingsContent} ${currentTab === 'usage' ? styles.usageContent : ''} ${currentTab === 'providers' ? styles.providerSettingsContent : ''}`}>
       <ActivePanel
         currentProvider={currentProvider}
         initialProviderSubTab={initialProviderSubTab}

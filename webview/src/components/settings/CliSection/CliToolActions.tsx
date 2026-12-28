@@ -1,3 +1,7 @@
+import DownloadIcon from 'kubai-icons-react/line/icons/download';
+import EyeIcon from 'kubai-icons-react/line/icons/eye';
+import EyeClosedIcon from 'kubai-icons-react/line/icons/eye-closed';
+import { PreviewTrigger } from '../preview/SettingRow';
 import { useTranslation } from 'react-i18next';
 import {
   type CliToolDefinition,
@@ -40,10 +44,11 @@ const CliToolActions = ({
           title={installGuideLabel}
           aria-label={installGuideLabel}
         >
-          <span className="codicon codicon-desktop-download" aria-hidden="true" />
+          <DownloadIcon size={15} trigger="none" aria-hidden />
           <span className={styles.primaryBtnLabel}>{installGuideLabel}</span>
         </button>
       )}
+      <PreviewTrigger id="visible" iconOnly />
       <button
         type="button"
         className={styles.iconBtn}
@@ -53,7 +58,7 @@ const CliToolActions = ({
         aria-label={visibilityLabel}
         aria-pressed={switcherHidden}
       >
-        <span className={`codicon ${switcherHidden ? 'codicon-eye-closed' : 'codicon-eye'}`} />
+        {switcherHidden ? <EyeClosedIcon size={15} trigger="none" /> : <EyeIcon size={15} trigger="none" />}
       </button>
     </div>
   );

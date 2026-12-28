@@ -4,26 +4,6 @@ import { ModelConfigSelect, SUBMENU_HOVER_DELAY_MS, SUBMENU_TRIGGER_DELAY_MS } f
 import { ModelConfigTogglesContext } from '../../../contexts/ModelConfigTogglesContext';
 import { STORAGE_KEYS } from '../../../types/provider';
 
-vi.mock('antd/es/switch', () => ({
-  default: ({
-    checked,
-    disabled,
-    onClick,
-  }: {
-    checked?: boolean;
-    disabled?: boolean;
-    onClick?: (checked: boolean, e: { stopPropagation: () => void }) => void;
-  }) => (
-    <button
-      type="button"
-      aria-pressed={checked}
-      disabled={disabled}
-      data-testid="context-switch"
-      onClick={() => onClick?.(!checked, { stopPropagation: vi.fn() })}
-    />
-  ),
-}));
-
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({
     t: (key: string, options?: { defaultValue?: string; model?: string }) =>
@@ -102,7 +82,7 @@ describe('ModelConfigSelect', () => {
       currentProvider="claude" claudeUltracode onClaudeUltracodeChange={onClaudeUltracodeChange} />);
     expect(screen.getByTestId('model-config-trigger').textContent).toContain('Ultracode');
     fireEvent.click(screen.getByTestId('model-config-trigger'));
-    fireEvent.keyDown(screen.getByTestId('model-config-option-ultracode'), { key: ' ' });
+    fireEvent.click(screen.getByTestId('model-config-option-ultracode'));
     expect(onClaudeUltracodeChange).toHaveBeenCalledWith(false);
   });
   it('keeps the effort row visible for an aggregated model', () => {
@@ -330,7 +310,7 @@ describe('ModelConfigSelect', () => {
     );
 
     fireEvent.click(screen.getByTestId('model-config-trigger'));
-    fireEvent.click(screen.getByTestId('context-switch'));
+    fireEvent.click(screen.getByRole('switch', { name: 'modelConfig.context' }));
 
     expect(onLongContextChange).toHaveBeenCalledWith(false);
   });
@@ -555,7 +535,7 @@ describe('ModelConfigSelect — OMP approvals and effort', () => {
 describe('ModelConfigSelect Gemini sandbox toggle', () => {
   const geminiModels = [{ id: 'auto', label: 'Default (CLI)' }];
 
-  it('renders and toggles Gemini sandbox via click and keyboard, and updates trigger summary', () => {
+  it('renders and toggles Gemini sandbox via the switch, and updates trigger summary', () => {
     const onGeminiSandboxChange = vi.fn();
     const { rerender } = render(
       <ModelConfigSelect
@@ -586,7 +566,7 @@ describe('ModelConfigSelect Gemini sandbox toggle', () => {
       />
     );
     expect(screen.getByTestId('model-config-trigger').textContent).toContain('Sandbox');
-    fireEvent.keyDown(screen.getByTestId('model-config-option-gemini-sandbox'), { key: ' ' });
+    fireEvent.click(screen.getByTestId('model-config-option-gemini-sandbox'));
     expect(onGeminiSandboxChange).toHaveBeenLastCalledWith(false);
   });
 

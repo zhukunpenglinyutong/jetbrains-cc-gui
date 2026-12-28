@@ -55,7 +55,6 @@ export function ServerToolsContent({
       {visibleToolsInfo?.tools && visibleToolsInfo.tools.length > 0 && (
         <ServerToolList
           tools={visibleToolsInfo.tools}
-          t={t}
           onToolHover={onToolHover}
         />
       )}

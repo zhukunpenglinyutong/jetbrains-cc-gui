@@ -219,8 +219,8 @@ it('a new transcript retires the selected path even before either chat receives 
 it('keeps the last confirmed deletion out of Settings and completion even if another file fails', async () => {
   render(<Panel currentProvider="codex" />);
   deliver(lastRequest().requestId, { data: [{ cwd: '/a', skills: [enabled] }] });
-  fireEvent.click(screen.getByText('example'));
-  fireEvent.click(document.querySelector('.delete-btn')!);
+  fireEvent.click(screen.getByRole('button', { name: /example/, expanded: false }));
+  fireEvent.click(screen.getByRole('button', { name: 'common.delete' }));
   fireEvent.click(document.querySelector('.btn-danger')!);
   expect(calls.at(-1)).toMatch(/^delete_skill:/);
   act(() => window.skillDeleteResult!(JSON.stringify({ success: true, skillPath: enabled.path })));
@@ -288,4 +288,26 @@ it('missing data preserves good rows, true empty data clears them', () => {
   deliver(lastRequest().requestId, { data: [] });
   expect(screen.queryByText('example')).toBeNull();
   expect(successToasts()).toHaveLength(1);
+});
+
+it('keeps scope groups independent and finds disabled skills inside a collapsed group', () => {
+  render(<Panel currentProvider="codex" />);
+  const personal = { ...enabled, scope: 'user', path: '/b/example/SKILL.md', enabled: false };
+  deliver(lastRequest().requestId, { data: [{ cwd: '/a', skills: [personal, enabled] }] });
+  const groups = screen.getAllByRole('heading', { level: 4 });
+  expect(groups.map(group => group.textContent)).toEqual(['skills.repo1', 'skills.user1']);
+  fireEvent.click(screen.getByRole('button', { name: 'skills.user 1', expanded: true }));
+  expect(screen.queryByTitle(personal.path)).toBeNull();
+  expect(screen.getByTitle(enabled.path)).toBeTruthy();
+  fireEvent.change(screen.getByRole('searchbox'), { target: { value: '/b/example' } });
+  expect(screen.getByTitle(personal.path)).toBeTruthy();
+  expect(screen.queryByTitle(enabled.path)).toBeNull();
+  fireEvent.click(screen.getByRole('combobox'));
+  fireEvent.click(screen.getByRole('option', { name: /skills.disabled/ }));
+  fireEvent.change(screen.getByRole('searchbox'), { target: { value: '' } });
+  expect(screen.getAllByRole('switch')).toHaveLength(1);
+  fireEvent.click(screen.getByTitle(personal.path));
+  expect(screen.getByText(personal.path)).toBeTruthy();
+  fireEvent.click(screen.getByRole('switch'));
+  expect(lastRequest()).toMatchObject({ skillPath: personal.path, enabled: false });
 });

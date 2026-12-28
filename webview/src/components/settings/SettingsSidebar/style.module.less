@@ -1,21 +1,22 @@
 .sidebar {
+  zoom: var(--settings-compact-scale);
   width: 200px;
-  background: var(--bg-secondary);
-  border-right: 1px solid var(--border-primary);
-  padding: 8px 0;
+  background: var(--sp-bar);
+  border-right: 1px solid var(--sp-line);
+  padding: 10px 0 7px;
   min-height: 0;
   flex-shrink: 0;
   overflow: hidden;
-  transition: width 0.2s ease;
   display: flex;
   flex-direction: column;
 
   &.collapsed {
-    width: 60px;
+    width: 50px;
 
     .sidebarItem {
       justify-content: center;
-      padding: 10px 8px;
+      padding: 0;
+      height: 34px;
     }
 
     .sidebarItemText {
@@ -28,12 +29,13 @@
   flex: 1;
   min-height: 0;
   overflow-y: auto;
+  scrollbar-width: none;
 }
 
 .sidebarGroup + .sidebarGroup {
   margin-top: 6px;
   padding-top: 6px;
-  border-top: 1px solid var(--border-primary);
+  border-top: 1px solid var(--sp-line);
 }
 
 
@@ -44,14 +46,11 @@
   padding: 10px 16px;
   cursor: pointer;
   font-size: 13px;
-  color: var(--text-primary);
+  color: var(--sp-body);
   position: relative;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
 
-  .codicon:first-child {
-    font-size: 16px;
-    flex-shrink: 0;
-  }
+  svg { flex: none; }
 
   &:hover {
     background: var(--bg-hover);
@@ -63,27 +62,13 @@
   }
 
   &.active {
-    background: var(--accent-primary);
-    color: #ffffff;
-    font-weight: 600;
-    position: relative;
-
-    &::before {
-      content: '';
-      position: absolute;
-      left: 0;
-      top: 0;
-      bottom: 0;
-      width: 3px;
-      background: #ffffff;
-    }
+    color: var(--sp-blue);
+    box-shadow: inset 2px 0 var(--accent-primary);
+    background: var(--sp-active);
   }
-
 }
 
-.sidebarItemText {
-  // 默认显示
-}
+.sidebarItemText { min-width: 0; }
 
 .disabled {
   color: var(--text-secondary);
@@ -109,9 +94,6 @@
   margin-top: auto;
   flex-shrink: 0;
 
-  .codicon {
-    font-size: 16px;
-  }
 
   &:hover {
     background: rgba(255, 255, 255, 0.1);
@@ -119,39 +101,6 @@
   }
 }
 
-/* 响应式适配 - 480px 小屏幕 */
-@media (max-width: 480px) {
-  .sidebar {
-    width: 60px;
-    padding: 8px 0;
-  }
-
-  .sidebarItem {
-    flex-direction: column;
-    padding: 12px 8px;
-    gap: 4px;
-    font-size: 10px;
-    text-align: center;
-
-    .codicon:first-child {
-      font-size: 16px;
-    }
-
-  }
-}
-
-/* 超小屏幕 360px */
-@media (max-width: 360px) {
-  .sidebar {
-    width: 50px;
-  }
-
-  .sidebarItem {
-    padding: 10px 4px;
-    font-size: 9px;
-
-    .codicon:first-child {
-      font-size: 16px;
-    }
-  }
-}
+@container settings (max-width: 365px) { .sidebar.collapsed { width: 45px; } }
+@container settings (max-width: 335px) { .sidebar.collapsed { width: 42px; } }
+@container settings (max-width: 300px) { .sidebar.collapsed { width: 35px; } }

@@ -10,7 +10,11 @@ import com.google.gson.Gson;
 import com.google.gson.JsonObject;
 import com.intellij.openapi.diagnostic.Logger;
 
-import java.util.Set;
+import static com.github.claudecodegui.handler.CodexInteractionPayload.SettingsRequest;
+import static com.github.claudecodegui.handler.CodexInteractionPayload.errorResult;
+import static com.github.claudecodegui.handler.CodexInteractionPayload.nonEmpty;
+import static com.github.claudecodegui.handler.CodexInteractionPayload.parseObject;
+import static com.github.claudecodegui.handler.CodexInteractionPayload.stringValue;
 
 /**
  * Routes typed native Codex interaction decisions and control actions.
@@ -226,93 +230,39 @@ public class CodexInteractionHandler extends BaseMessageHandler {
         ClaudeSession session = this.context.getSession();
         String channelId = nonEmpty(stringValue(payload, "channelId"), session == null ? null : session.getChannelId());
         String cwd = nonEmpty(stringValue(payload, "cwd"), session == null ? null : session.getCwd());
-        JsonObject settings = payload.has("settings") && payload.get("settings").isJsonObject()
-                ? payload.getAsJsonObject("settings") : new JsonObject();
-        String permissionMode = nonEmpty(stringValue(settings, "permissionMode"),
-                nonEmpty(stringValue(payload, "permissionMode"),
-                        session == null ? null : session.getPermissionMode()));
-        JsonObject effectiveSettings = withPermissionMode(settings, permissionMode);
-        CodexSDKBridge bridge = this.context.getCodexSDKBridge();
-        if (bridge != null) {
-            java.util.concurrent.CompletableFuture
-                    .supplyAsync(() -> bridge.updateCodexSettings(channelId, cwd, effectiveSettings), CodexSDKBridge.codexControlExecutor())
-                    .whenComplete((result, failure) -> notifySettingsResult(result, failure, settings, requestId));
-        } else {
-            notifySettingsResult(errorResult("Codex bridge is unavailable"), null, settings, requestId);
-        }
+        sendSettings(channelId, cwd, session, SettingsRequest.fromPayload(payload, requestId));
     }
 
     private void handleNativeSetting(String type, String content) {
         ClaudeSession session = this.context.getSession();
         String channelId = session == null ? null : session.getChannelId();
         String cwd = session == null ? null : session.getCwd();
-        JsonObject settings = new JsonObject();
-        if ("set_codex_collaboration_mode".equals(type)) {
-            String mode = content == null ? "default" : content.trim();
-            if (!"plan".equals(mode) && !"default".equals(mode)) {
-                notifyResult(errorResult("Unsupported collaboration mode"), null);
-                return;
-            }
-            settings.addProperty("collaborationMode", mode);
-        } else if ("set_codex_approval_preset".equals(type)) {
-            String preset = content == null ? "request" : content.trim();
-            if (!Set.of("request", "auto", "sandboxed-auto", "full-access").contains(preset)) {
-                notifyResult(errorResult("Unsupported approval preset"), null);
-                return;
-            }
-            settings.addProperty("approvalPreset", preset);
-        } else {
-            JsonObject selection = parseObject(content);
-            String value = selection == null ? "" : stringValue(selection, "selection");
-            if (!Set.of("read-only", "workspace-write", "danger-full-access").contains(value)) {
-                notifyResult(errorResult("Unsupported sandbox selection"), null);
-                return;
-            }
-            settings.addProperty("sandboxSelection", value);
-            if (selection.has("source")) {
-                settings.add("sandboxSource", selection.get("source"));
-            }
+        var preference = CodexInteractionPayload.nativePreference(type, content);
+        if (preference.error() != null) {
+            notifyResult(errorResult(preference.error()), null);
+            return;
         }
-        JsonObject effectiveSettings = withPermissionMode(settings,
-                session == null ? null : session.getPermissionMode());
+        sendSettings(channelId, cwd, session, preference.request());
+    }
+
+    private void sendSettings(String channelId, String cwd, ClaudeSession session, SettingsRequest request) {
+        JsonObject settings = request.effective(session == null ? null : session.getPermissionMode());
         CodexSDKBridge bridge = this.context.getCodexSDKBridge();
         if (bridge == null) {
-            notifySettingsResult(errorResult("Codex bridge is unavailable"), null, settings, null);
+            notifySettingsResult(errorResult("Codex bridge is unavailable"), null, request);
             return;
         }
         java.util.concurrent.CompletableFuture
-                .supplyAsync(() -> bridge.updateCodexSettings(channelId, cwd, effectiveSettings), CodexSDKBridge.codexControlExecutor())
-                .whenComplete((result, failure) -> notifySettingsResult(result, failure, settings, null));
+                .supplyAsync(() -> bridge.updateCodexSettings(channelId, cwd, settings), CodexSDKBridge.codexControlExecutor())
+                .whenComplete((result, failure) -> notifySettingsResult(result, failure, request));
     }
 
-    private static JsonObject withPermissionMode(JsonObject settings, String permissionMode) {
-        JsonObject copy = settings == null ? new JsonObject() : settings.deepCopy();
-        if (permissionMode != null && !permissionMode.trim().isEmpty()) {
-            copy.addProperty("permissionMode", permissionMode.trim());
-        }
-        return copy;
-    }
-
-    private void notifySettingsResult(JsonObject result, Throwable failure, JsonObject settings, String requestId) {
+    private void notifySettingsResult(JsonObject result, Throwable failure, SettingsRequest request) {
         if (failure != null) {
             LOG.warn("[Codex] Settings update failed", failure);
             result = errorResult("Codex settings update failed");
-        } else if (result == null) {
-            result = errorResult("Codex settings update returned no acknowledgement");
         }
-        result = result.deepCopy();
-        result.addProperty("requestType", "codex_update_settings");
-        result.add("requestedSettings", settings.deepCopy());
-        if (requestId != null) {
-            result.addProperty("requestId", requestId);
-        }
-        notifyResult(result, null);
-    }
-
-    private static JsonObject errorResult(String message) {
-        JsonObject result = new JsonObject();
-        result.addProperty("error", message);
-        return result;
+        notifyResult(request.acknowledgement(result), null);
     }
 
     /** Reattach the stop control without executing the plan again, even before the first delta. */
@@ -555,24 +505,6 @@ public class CodexInteractionHandler extends BaseMessageHandler {
         if (interactionKey != null) {
             result.addProperty("interactionKey", interactionKey);
         }
-        callJavaScript("onCodexInteractionResponse", escapeJs(GSON.toJson(result)));
-    }
-
-    private static JsonObject parseObject(String content) {
-        try {
-            return content == null || content.trim().isEmpty()
-                    ? new JsonObject() : GSON.fromJson(content, JsonObject.class);
-        } catch (Exception e) {
-            return null;
-        }
-    }
-
-    private static String stringValue(JsonObject object, String name) {
-        return object != null && object.has(name) && !object.get(name).isJsonNull()
-                ? object.get(name).getAsString() : null;
-    }
-
-    private static String nonEmpty(String preferred, String fallback) {
-        return preferred == null || preferred.trim().isEmpty() ? fallback : preferred;
+        callJavaScript("onCodexInteractionResponse", escapeJs(CodexInteractionPayload.serialize(result)));
     }
 }

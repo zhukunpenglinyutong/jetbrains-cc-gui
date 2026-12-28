@@ -1,3 +1,4 @@
+import { ToggleSetting } from '../preview/SettingRow';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { copyToClipboard } from '../../../utils/copyUtils';
@@ -195,13 +196,10 @@ const CliSection = ({ addToast }: CliSectionProps) => {
           </button>
         </div>
         <p className={styles.headerHint}>{t('settings.cli.hint')}</p>
-        <label className={styles.autoChecks}>
-          <span>{t('settings.cli.update.auto')}</span>
-          <input type="checkbox" checked={autoChecks} onChange={event => {
-            if (!event.target.checked && controller?.job?.status === 'queued') controller.clearJob();
-            setAutoChecks(event.target.checked);
-          }} />
-        </label>
+        <ToggleSetting id="updates" ariaLabel={t('settings.cli.update.auto')} checked={autoChecks} onChange={enabled => {
+          if (!enabled && controller?.job?.status === 'queued') controller.clearJob();
+          setAutoChecks(enabled);
+        }} />
       </div>
 
       <CliUpdateNotice />

@@ -25,7 +25,9 @@ export function ServerToolsHeader({
 }: ServerToolsHeaderProps) {
   return (
     <div className="sidebar-header">
-      <span className="sidebar-title">{t('mcp.tools')}</span>
+      <span className="sidebar-title">
+        {t('mcp.tools')}{visibleToolsInfo?.tools.length ? ` (${visibleToolsInfo.tools.length})` : ''}
+      </span>
       <div className="sidebar-actions">
         {isConnected && !toolsInfo && (
           <button

@@ -1,3 +1,4 @@
+import { PreviewTrigger } from '../preview/SettingRow';
 import { useCallback, useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import styles from './style.module.less';
@@ -107,7 +108,7 @@ const GeminiIdleReapCard = () => {
   return (
     <div className={styles.idleReapField} data-testid="gemini-idle-reap-card">
       <div className={styles.idleReapRow}>
-        <span className={styles.idleReapLabel}>{label}</span>
+        <PreviewTrigger id="idle" label={label} />
         {minutes === 0 ? (
           <span className={`${styles.statusBadge} ${styles.missing}`}>
             {t('settings.gemini.idleReapDisabled')}

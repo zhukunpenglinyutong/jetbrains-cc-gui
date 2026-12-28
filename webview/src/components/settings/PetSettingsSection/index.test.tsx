@@ -411,8 +411,8 @@ describe('PetSettingsSection catalog pagination', () => {
     openBubbleTab();
 
     const actions = screen.getByTestId('pet-bubble-actions');
-    expect(actions.contains(screen.getByText('settings.pet.enabled'))).toBe(true);
-    expect(actions.contains(screen.getByText('settings.pet.bubbleShowForBackgroundTabs'))).toBe(true);
+    expect(actions.contains(screen.getByRole('checkbox', { name: 'preview.bubble.name' }))).toBe(true);
+    expect(actions.contains(screen.getByRole('checkbox', { name: 'preview.background.name' }))).toBe(true);
   });
 
   it('keeps the custom pet tab focused on the hatch-pet workflow', () => {

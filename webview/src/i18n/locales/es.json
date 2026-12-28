@@ -1,4 +1,214 @@
 {
+  "preview": {
+    "skill": {
+      "name": "Activar habilidad"
+    },
+    "hook": {
+      "name": "Activar hook"
+    },
+    "stream": {
+      "name": "Mostrar la respuesta al generarse"
+    },
+    "files": {
+      "name": "Adjuntar datos del editor",
+      "hint": "Puede enviar rutas y código seleccionado."
+    },
+    "usage": {
+      "name": "Mostrar coste y aciertos de caché"
+    },
+    "title": {
+      "name": "Nombrar sesiones con IA",
+      "hint": "La consulta tras la primera respuesta puede tener coste."
+    },
+    "confirm": {
+      "name": "Confirmar nueva sesión"
+    },
+    "restore": {
+      "name": "Restaurar chats al iniciar"
+    },
+    "repo": {
+      "name": "Buscar sesiones en otras carpetas",
+      "hint": "Solo con el mismo remoto Git."
+    },
+    "suggest": {
+      "name": "Completar desde el historial"
+    },
+    "status": {
+      "name": "Modelo en la barra de estado"
+    },
+    "wall": {
+      "name": "Usar fondo del IDE"
+    },
+    "ask": {
+      "name": "Aviso al preguntar",
+      "event": "Pregunta de Claude"
+    },
+    "askSound": {
+      "name": "Sonido al preguntar"
+    },
+    "done": {
+      "name": "Aviso al finalizar",
+      "event": "Fin de tarea"
+    },
+    "doneSound": {
+      "name": "Sonido al finalizar"
+    },
+    "focus": {
+      "name": "Avisar solo fuera del IDE",
+      "event": "Solo fuera del IDE"
+    },
+    "quiet": {
+      "name": "Sonar solo fuera del IDE"
+    },
+    "diff": {
+      "name": "Expandir diferencias"
+    },
+    "expand": {
+      "name": "Expandir grupos de herramientas",
+      "hint": "Prevalece el plegado de abajo."
+    },
+    "tools": {
+      "name": "Plegar resúmenes"
+    },
+    "batch": {
+      "name": "Plegar ediciones en lote"
+    },
+    "commit": {
+      "name": "Generar mensaje de commit con IA",
+      "hint": "Añade un botón en la ventana de commit."
+    },
+    "review": {
+      "name": "Comentar en la vista previa",
+      "hint": "Vuelve a abrir la vista previa al activarlo."
+    },
+    "draft": {
+      "name": "Añadir comentarios al borrador"
+    },
+    "orphan": {
+      "name": "Borrar comentarios sin referencia",
+      "hint": "Solo si se pierde toda la referencia."
+    },
+    "keep": {
+      "name": "Conservar comentarios al reiniciar",
+      "hint": "Incluye borradores pendientes."
+    },
+    "context": {
+      "name": "Contexto de 1M",
+      "hint": "Solo modelos compatibles."
+    },
+    "thinking": {
+      "name": "Razonamiento"
+    },
+    "ultra": {
+      "name": "Delegar subtareas",
+      "hint": "Claude decide cómo dividir el trabajo."
+    },
+    "sandbox": {
+      "name": "Entorno aislado de Gemini",
+      "hint": "A partir del próximo turno."
+    },
+    "updates": {
+      "name": "Avisar de actualizaciones de CLI",
+      "hint": "Cada 6 h, sin instalación automática."
+    },
+    "visible": {
+      "name": "Mostrar CLI en el menú"
+    },
+    "dsh": {
+      "name": "Iniciar DSH cuando se necesite"
+    },
+    "mcp": {
+      "name": "Activar servidor MCP",
+      "hint": "Permite usar las herramientas del servidor."
+    },
+    "pet": {
+      "name": "Mostrar mascota"
+    },
+    "dot": {
+      "name": "Indicador de estado"
+    },
+    "bubble": {
+      "name": "Mostrar bocadillos"
+    },
+    "background": {
+      "name": "Avisos en segundo plano"
+    },
+    "remove": {
+      "name": "Confirmar al borrar mascota",
+      "hint": "No se puede deshacer."
+    },
+    "idle": {
+      "name": "Inactividad de Gemini"
+    },
+    "fast": {
+      "name": "Modo rápido de Codex"
+    },
+    "enhance": {
+      "name": "Mejorar instrucciones"
+    },
+    "plaintext": {
+      "name": "Permitir exportar sin cifrar"
+    },
+    "scope": {
+      "name": "Acceso de Codex"
+    },
+    "permission": {
+      "name": "Preguntas y permisos",
+      "hint": "Al vencer, cancela la pregunta u omite el permiso."
+    },
+    "history": {
+      "name": "Carga del historial",
+      "hint": "Puedes volver a intentarlo."
+    },
+    "shortcut": {
+      "name": "Tecla de envío"
+    },
+    "reviewKey": {
+      "name": "Guardar comentario"
+    },
+    "groups": {
+      "skills": "Skills",
+      "hooks": "Hooks",
+      "replies": "Envío y respuestas",
+      "sessions": "Sesiones e historial",
+      "alerts": "Avisos y sonidos",
+      "time": "Tiempos de espera",
+      "tools": "Código y herramientas",
+      "markdown": "Comentarios de Markdown",
+      "appearance": "Apariencia",
+      "model": "Opciones del modelo",
+      "cli": "Opciones de CLI",
+      "mcp": "Servidores MCP",
+      "other": "Otros ajustes",
+      "pets": "Mascota",
+      "permissions": "Permisos",
+      "promptEnhancer": "Mejora de instrucciones",
+      "providers": "Proveedores"
+    },
+    "show": "Vista previa de {{name}}",
+    "tip": "Pulsa el nombre para probar",
+    "search": "Buscar ajustes",
+    "clear": "Borrar búsqueda",
+    "results": "Resultados · {{count}}",
+    "empty": "Sin resultados",
+    "when": "Cuándo",
+    "notification": "Aviso",
+    "audio": "Sonido",
+    "close": "Cerrar vista previa",
+    "ok": "Entendido",
+    "safe": "La vista previa no cambia los ajustes.",
+    "off": "No",
+    "on": "Sí",
+    "state": "Estado de la vista previa",
+    "replay": "Repetir",
+    "reset": "Reiniciar",
+    "listen": "Escuchar",
+    "soundError": "No se pudo reproducir el sonido",
+    "shiftBreak": "Mayús + Enter para saltar de línea",
+    "enterBreak": "Enter para saltar de línea",
+    "timeout": "Simular espera agotada",
+    "retry": "Reintentar"
+  },
   "startupHistory": {
     "unloaded": "El historial de esta sesión restaurada aún no se ha cargado.",
     "loading": "Cargando historial…",
@@ -359,6 +569,16 @@
     }
   },
   "settings": {
+    "lists": {
+      "tip": "Despliega para ver la vista previa",
+      "total": "Total {{count}}",
+      "import": "Importar",
+      "preview": "Vista previa",
+      "allStates": "Todos los estados",
+      "serverSearch": "Buscar servidores o herramientas",
+      "empty": "No hay coincidencias",
+      "clear": "Borrar filtros"
+    },
     "title": "Configuración",
     "basic": {
       "bashGroupCollapsed": {
@@ -663,12 +883,37 @@
     "dependencies": "Dependencias SDK",
     "dependenciesDesc": "Gestionar instalaciones y actualizaciones de dependencias AI SDK",
     "dependency": {
-      "title": "Gestión de dependencias SDK",
+      "title": "Dependencias SDK",
       "description": "Gestionar dependencias de AI SDK. Instala el SDK requerido antes del primer uso.",
       "installPolicyTip": "¿Problemas de instalación? Copia el error a un CLI AI de terminal para resolverlo",
       "claudeSdkName": "Claude Code SDK",
       "claudeSdkDescription": "Requerido para funciones de Claude AI. Incluye Claude Code SDK y dependencias relacionadas.",
-      "codexMigratedTitle": "Codex se ha movido a Gestión de proveedores → CLI",
+      "codexMigratedTitle": "Ahora en Gestión de proveedores → CLI",
+      "manage": "Gestionar",
+      "version": "Versión",
+      "upToDate": "Al día",
+      "latestStable": "Última estable",
+      "rollback": "Revertir",
+      "more": "Más acciones",
+      "copyPackage": "Copiar nombre del paquete",
+      "installHelp": "Ayuda de instalación",
+      "copyLogs": "Copiar registros",
+      "noLogs": "Aún no hay registros de instalación.",
+      "configure": "Configurar",
+      "uninstallTitle": "¿Desinstalar {{name}}?",
+      "uninstallWarning": "Las funciones de Claude que requieren este SDK no estarán disponibles hasta que lo reinstales. Esto no afecta a Codex CLI.",
+      "operationFailed": "La operación falló. Revisa los registros de instalación y vuelve a intentarlo.",
+      "installVersion": "Instalar {{version}}",
+      "updateToVersion": "Actualizar a {{version}}",
+      "rollbackToVersion": "Volver a {{version}}",
+      "currentVersionAction": "Versión actual",
+      "targetVersion": "Versión de destino",
+      "loadingVersions": "Cargando versiones",
+      "installedVersion": "Versión instalada {{version}}",
+      "latestStableVersion": "Última estable {{version}}",
+      "targetVersionValue": "Versión de destino {{version}}",
+      "versionSourceFallback": "No se pudieron consultar las versiones en línea. Se muestran las versiones recomendadas incluidas.",
+      "rollbackWarning": "Vas a volver a una versión anterior. Comprueba después que Claude funciona correctamente.",
       "codexMigratedDesc": "Codex ya no instala un SDK aquí: usa la CLI de Codex que ya tienes instalada en el equipo (@openai/codex) y el chat se ejecuta mediante el app-server oficial. Consulta su estado en Gestión de proveedores → CLI; si aún no está instalada, ejecuta npm install -g @openai/codex en una terminal y vuelve a pulsar Re-check en esa página.",
       "loading": "Cargando estado de dependencias...",
       "install": "Instalar",
