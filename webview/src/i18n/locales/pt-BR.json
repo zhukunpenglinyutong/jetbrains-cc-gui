@@ -2956,6 +2956,8 @@
     "tooltipFull": "Reescrever o prompt para fornecer mais contexto e melhorar as respostas do agente",
     "shortcut": "⌘/",
     "enhancing": "Melhorando prompt...",
+    "failed": "Não foi possível melhorar o prompt",
+    "partialResult": "O prompt melhorado está incompleto.",
     "originalPrompt": "Prompt Original",
     "enhancedPrompt": "Prompt Melhorado",
     "useEnhanced": "Usar Melhorado",

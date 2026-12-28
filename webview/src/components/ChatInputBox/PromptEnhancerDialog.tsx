@@ -1,6 +1,6 @@
 import { useEffect, useCallback } from 'react';
 import { useTranslation } from 'react-i18next';
-import type { EnhanceUsageInfo } from './hooks/usePromptEnhancer';
+import type { EnhanceFeedback, EnhanceUsageInfo } from './hooks/usePromptEnhancer';
 import { PromptEnhancerMeta } from './PromptEnhancerMeta';
 import { PromptEnhancerContent } from './PromptEnhancerContent';
 import { PromptEnhancerFooter } from './PromptEnhancerFooter';
@@ -10,6 +10,7 @@ interface PromptEnhancerDialogProps {
   isLoading: boolean;
   originalPrompt: string;
   enhancedPrompt: string;
+  feedback?: EnhanceFeedback | null;
   usageInfo?: EnhanceUsageInfo | null;
   onUseEnhanced: () => void;
   onKeepOriginal: () => void;
@@ -27,6 +28,7 @@ export const PromptEnhancerDialog = ({
   isLoading,
   originalPrompt,
   enhancedPrompt,
+  feedback,
   usageInfo = null,
   onUseEnhanced,
   onKeepOriginal,
@@ -34,21 +36,25 @@ export const PromptEnhancerDialog = ({
   onOpenSettings,
 }: PromptEnhancerDialogProps) => {
   const { t } = useTranslation();
+  const canUseEnhanced = !isLoading && feedback?.kind !== 'error' && Boolean(enhancedPrompt.trim());
 
   // Handle keyboard events
   const handleKeyDown = useCallback((e: KeyboardEvent) => {
     if (e.key === 'Escape') {
       onClose();
-    } else if (e.key === 'Enter' && enhancedPrompt) {
+    } else if (e.key === 'Enter' && !e.isComposing && !e.defaultPrevented) {
+      // Let a focused dialog button handle its native keyboard activation.
+      if (e.target instanceof Element && e.target.closest('.prompt-enhancer-dialog button')) return;
       e.preventDefault();
-      onUseEnhanced();
+      e.stopPropagation();
+      if (canUseEnhanced) onUseEnhanced();
     }
-  }, [onClose, onUseEnhanced, enhancedPrompt]);
+  }, [onClose, onUseEnhanced, canUseEnhanced]);
 
   useEffect(() => {
     if (isOpen) {
-      window.addEventListener('keydown', handleKeyDown);
-      return () => window.removeEventListener('keydown', handleKeyDown);
+      window.addEventListener('keydown', handleKeyDown, true);
+      return () => window.removeEventListener('keydown', handleKeyDown, true);
     }
   }, [isOpen, handleKeyDown]);
 
@@ -85,12 +91,13 @@ export const PromptEnhancerDialog = ({
           isLoading={isLoading}
           originalPrompt={originalPrompt}
           enhancedPrompt={enhancedPrompt}
+          feedback={feedback}
         />
 
         {/* Footer buttons */}
         <PromptEnhancerFooter
           isLoading={isLoading}
-          enhancedPrompt={enhancedPrompt}
+          canUseEnhanced={canUseEnhanced}
           onKeepOriginal={onKeepOriginal}
           onUseEnhanced={onUseEnhanced}
         />

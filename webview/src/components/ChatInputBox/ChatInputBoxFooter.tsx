@@ -1,6 +1,7 @@
 import type { TFunction } from 'i18next';
 import type { CodexFastMode, DropdownItemData, DropdownPosition, OmpApprovalMode, PermissionMode, ReasoningEffort, SelectedAgent } from './types.js';
 import type { TooltipState } from './hooks/useTooltip.js';
+import type { EnhanceFeedback } from './hooks/usePromptEnhancer.js';
 import { ButtonArea } from './ButtonArea.js';
 import { CompletionDropdown } from './Dropdown/index.js';
 import { PromptEnhancerDialog } from './PromptEnhancerDialog.js';
@@ -113,6 +114,7 @@ export function ChatInputBoxFooter({
     isLoading: boolean;
     originalPrompt: string;
     enhancedPrompt: string;
+    feedback?: EnhanceFeedback | null;
     usageInfo?: {
       provider: string | null;
       model: string | null;
@@ -266,6 +268,7 @@ export function ChatInputBoxFooter({
         isLoading={promptEnhancer.isLoading}
         originalPrompt={promptEnhancer.originalPrompt}
         enhancedPrompt={promptEnhancer.enhancedPrompt}
+        feedback={promptEnhancer.feedback}
         usageInfo={promptEnhancer.usageInfo}
         onUseEnhanced={promptEnhancer.onUseEnhanced}
         onKeepOriginal={promptEnhancer.onKeepOriginal}

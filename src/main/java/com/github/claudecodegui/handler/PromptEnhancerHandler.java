@@ -645,28 +645,13 @@ public class PromptEnhancerHandler extends BaseMessageHandler {
                 finished.set(true);
                 // Reads must hold streamLock: on drain timeout the reader thread
                 // may still be alive and appending to these builders.
-                final String finalText;
-                final String errorText;
-                final String outputSnapshot;
-                final boolean wasCancelled;
                 synchronized (streamLock) {
-                    finalText = response.length() > 0
-                            ? response.toString()
-                            : streamed.toString();
-                    errorText = errorMessage.toString();
-                    outputSnapshot = allOutput.toString();
-                    wasCancelled = cancelled.get();
-                }
-                if (wasCancelled || !errorText.isEmpty()) {
-                    return failureOutcome(finalText, errorText, wasCancelled);
-                }
-                if (finalText == null || finalText.isEmpty()) {
-                    if (!outputSnapshot.isEmpty()) {
-                        LOG.warn("[PromptEnhancer] [ENHANCED] marker not found, full output:\n" + outputSnapshot);
+                    if (response.length() == 0 && streamed.length() == 0 && errorMessage.length() == 0) {
+                        LOG.warn("[PromptEnhancer] [ENHANCED] marker not found, full output:\n" + allOutput);
                     }
-                    return new EnhanceOutcome(false, false, null, "Enhancement failed: empty result returned");
+                    return processOutcome(exitCode, response.toString(), streamed.toString(),
+                            errorMessage.toString(), cancelled.get());
                 }
-                return new EnhanceOutcome(true, false, finalText, null);
             } catch (TimeoutException te) {
                 LOG.warn("[PromptEnhancer] " + te.getMessage());
                 finished.set(true);
@@ -689,9 +674,24 @@ public class PromptEnhancerHandler extends BaseMessageHandler {
         }
     }
 
-    static EnhanceOutcome failureOutcome(String finalText, String errorText, boolean cancelled) {
-        boolean partial = !cancelled && !finalText.isEmpty();
-        return new EnhanceOutcome(false, partial, partial ? finalText : null, errorText);
+    static EnhanceOutcome processOutcome(int exitCode, String response, String preview,
+                                         String error, boolean cancelled) {
+        if (cancelled) {
+            return new EnhanceOutcome(false, false, null, error);
+        }
+        String text = response.isEmpty() ? preview : response;
+        if (!error.isEmpty()) {
+            boolean partial = !text.isEmpty();
+            return new EnhanceOutcome(false, partial, partial ? text : null, error);
+        }
+        // A failed bridge may have emitted only preview deltas before it exited.
+        if (exitCode != 0 && response.isEmpty()) {
+            return new EnhanceOutcome(false, false, null, "Prompt enhancement exited with code " + exitCode);
+        }
+        if (text.isEmpty()) {
+            return new EnhanceOutcome(false, false, null, "Enhancement failed: empty result returned");
+        }
+        return new EnhanceOutcome(true, false, text, null);
     }
 
     /**

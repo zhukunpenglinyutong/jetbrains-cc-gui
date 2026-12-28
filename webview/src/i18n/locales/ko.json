@@ -2908,6 +2908,8 @@
     "tooltipFull": "더 많은 컨텍스트를 제공하고 에이전트 응답을 개선하기 위해 프롬프트를 다시 작성합니다",
     "shortcut": "⌘/",
     "enhancing": "프롬프트 강화 중...",
+    "failed": "프롬프트 강화에 실패했습니다",
+    "partialResult": "강화된 프롬프트가 완성되지 않았습니다.",
     "originalPrompt": "원본 프롬프트",
     "enhancedPrompt": "강화된 프롬프트",
     "useEnhanced": "강화된 버전 사용",

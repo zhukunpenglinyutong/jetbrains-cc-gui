@@ -37,15 +37,33 @@ public class PromptEnhancerHandlerTimeoutTest {
     }
 
     @Test
+    public void failedProcessWithoutFinalMarkerCannotPromotePreview() {
+        var outcome = PromptEnhancerHandler.processOutcome(1, "", "First half", "", false);
+        assertFalse(outcome.success);
+        assertFalse(outcome.partial);
+        assertNull(outcome.text);
+        assertTrue(outcome.error.contains("code 1"));
+    }
+
+    @Test
+    public void successfulProcessPrefersFinalResultOverPreview() {
+        var outcome = PromptEnhancerHandler.processOutcome(0, "Final", "First half", "", false);
+        assertTrue(outcome.success);
+        assertFalse(outcome.partial);
+        assertEquals("Final", outcome.text);
+        assertNull(outcome.error);
+    }
+
+    @Test
     public void cancellationDiscardsDraftWhileFailureKeepsIt() {
         String error = "Provider reported an error\nDetails";
-        var cancelled = PromptEnhancerHandler.failureOutcome("draft", error, true);
+        var cancelled = PromptEnhancerHandler.processOutcome(1, "", "draft", error, true);
         assertFalse(cancelled.success);
         assertFalse(cancelled.partial);
         assertNull(cancelled.text);
         assertEquals(error, cancelled.error);
 
-        var failed = PromptEnhancerHandler.failureOutcome("draft", error, false);
+        var failed = PromptEnhancerHandler.processOutcome(1, "", "draft", error, false);
         assertFalse(failed.success);
         assertTrue(failed.partial);
         assertEquals("draft", failed.text);

@@ -2,7 +2,7 @@ import { useTranslation } from 'react-i18next';
 
 interface PromptEnhancerFooterProps {
   isLoading: boolean;
-  enhancedPrompt: string;
+  canUseEnhanced: boolean;
   onKeepOriginal: () => void;
   onUseEnhanced: () => void;
 }
@@ -13,7 +13,7 @@ interface PromptEnhancerFooterProps {
  */
 export const PromptEnhancerFooter = ({
   isLoading,
-  enhancedPrompt,
+  canUseEnhanced,
   onKeepOriginal,
   onUseEnhanced,
 }: PromptEnhancerFooterProps) => {
@@ -33,7 +33,7 @@ export const PromptEnhancerFooter = ({
       <button
         className="prompt-enhancer-btn primary"
         onClick={onUseEnhanced}
-        disabled={!enhancedPrompt}
+        disabled={!canUseEnhanced}
         type="button"
       >
         <span className="codicon codicon-check" />

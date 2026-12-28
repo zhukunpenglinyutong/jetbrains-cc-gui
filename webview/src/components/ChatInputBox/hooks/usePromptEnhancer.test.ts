@@ -9,7 +9,7 @@ describe('applyEnhancedPromptPayload', () => {
 
     applyEnhancedPromptPayload(
       { success: true, enhancedPrompt: 'partial text', done: false },
-      { setEnhancedPrompt, setIsEnhancing }
+      { setEnhancedPrompt, setFeedback: vi.fn(), setIsEnhancing }
     );
 
     expect(setEnhancedPrompt).toHaveBeenCalledWith('partial text');
@@ -22,7 +22,7 @@ describe('applyEnhancedPromptPayload', () => {
 
     applyEnhancedPromptPayload(
       { success: true, enhancedPrompt: 'final text', done: true },
-      { setEnhancedPrompt, setIsEnhancing }
+      { setEnhancedPrompt, setFeedback: vi.fn(), setIsEnhancing }
     );
 
     expect(setEnhancedPrompt).toHaveBeenCalledWith('final text');
@@ -35,7 +35,7 @@ describe('applyEnhancedPromptPayload', () => {
 
     applyEnhancedPromptPayload(
       { success: true, enhancedPrompt: 'legacy final' },
-      { setEnhancedPrompt, setIsEnhancing }
+      { setEnhancedPrompt, setFeedback: vi.fn(), setIsEnhancing }
     );
 
     expect(setEnhancedPrompt).toHaveBeenCalledWith('legacy final');
@@ -46,12 +46,14 @@ describe('applyEnhancedPromptPayload', () => {
     const setEnhancedPrompt = vi.fn();
     const setIsEnhancing = vi.fn();
 
+    const setFeedback = vi.fn();
     applyEnhancedPromptPayload(
       { success: false, error: 'SDK missing', done: true },
-      { setEnhancedPrompt, setIsEnhancing }
+      { setEnhancedPrompt, setFeedback, setIsEnhancing }
     );
 
-    expect(setEnhancedPrompt).toHaveBeenCalledWith('SDK missing');
+    expect(setEnhancedPrompt).toHaveBeenCalledWith('');
+    expect(setFeedback).toHaveBeenCalledWith({ kind: 'error', message: 'SDK missing' });
     expect(setIsEnhancing).toHaveBeenCalledWith(false);
   });
 
@@ -69,7 +71,7 @@ describe('applyEnhancedPromptPayload', () => {
         model: 'claude-sonnet-4-6',
         resolutionSource: 'auto',
       },
-      { setEnhancedPrompt, setIsEnhancing, setUsageInfo }
+      { setEnhancedPrompt, setFeedback: vi.fn(), setIsEnhancing, setUsageInfo }
     );
 
     expect(setEnhancedPrompt).not.toHaveBeenCalled();
@@ -92,7 +94,7 @@ describe('applyEnhancedPromptPayload', () => {
         model: 'gpt-5.5',
         resolutionSource: 'weird',
       },
-      { setEnhancedPrompt: vi.fn(), setIsEnhancing: vi.fn(), setUsageInfo }
+      { setEnhancedPrompt: vi.fn(), setFeedback: vi.fn(), setIsEnhancing: vi.fn(), setUsageInfo }
     );
     expect(setUsageInfo).toHaveBeenCalledWith({
       provider: 'codex',

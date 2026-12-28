@@ -233,6 +233,15 @@
   font-size: 14px;
 }
 
+.prompt-enhancer-feedback {
+  padding: 8px 12px;
+  border: 1px solid var(--dropdown-border);
+  border-radius: 6px;
+  color: var(--text-primary);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
 .prompt-text {
   padding: 12px;
   border-radius: 6px;

@@ -1,6 +1,8 @@
-import { fireEvent, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen } from '@testing-library/react';
+import { useRef } from 'react';
 import { describe, expect, it, vi } from 'vitest';
 import { PromptEnhancerDialog } from './PromptEnhancerDialog';
+import { usePromptEnhancer, type EnhancedPromptPayload } from './hooks/usePromptEnhancer';
 
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({
@@ -10,6 +12,7 @@ vi.mock('react-i18next', () => ({
         'promptEnhancer.originalPrompt': 'Original Prompt',
         'promptEnhancer.enhancedPrompt': 'Enhanced Prompt',
         'promptEnhancer.enhancing': 'Enhancing...',
+        'promptEnhancer.partialResult': 'The enhanced prompt is incomplete.',
         'promptEnhancer.useEnhanced': 'Use Enhanced',
         'promptEnhancer.keepOriginal': 'Keep Original',
         'promptEnhancer.modeLabel': 'Mode',
@@ -37,7 +40,83 @@ vi.mock('../shared/ProviderModelIcon', () => ({
   ),
 }));
 
+function EnhancerWithEditor({ onInput }: { onInput: (text: string) => void }) {
+  const editableRef = useRef<HTMLDivElement>(null);
+  const enhancer = usePromptEnhancer({
+    editableRef,
+    getTextContent: () => editableRef.current?.innerText ?? '',
+    setHasContent: () => {},
+    onInput,
+  });
+  return (
+    <>
+      <div ref={editableRef} role="textbox" />
+      <button type="button" onClick={enhancer.handleEnhancePrompt}>Start enhancement</button>
+      <PromptEnhancerDialog
+        isOpen={enhancer.showEnhancerDialog}
+        isLoading={enhancer.isEnhancing}
+        originalPrompt={enhancer.originalPrompt}
+        enhancedPrompt={enhancer.enhancedPrompt}
+        feedback={enhancer.feedback}
+        onUseEnhanced={enhancer.handleUseEnhancedPrompt}
+        onKeepOriginal={enhancer.handleKeepOriginalPrompt}
+        onClose={enhancer.handleCloseEnhancerDialog}
+      />
+    </>
+  );
+}
+
+function notifyEnhancer(payload: EnhancedPromptPayload) {
+  act(() => window.updateEnhancedPrompt?.(JSON.stringify(payload)));
+}
+
 describe('PromptEnhancerDialog', () => {
+  it('keeps the original editor text while streaming and after cancellation', () => {
+    const onInput = vi.fn();
+    render(<EnhancerWithEditor onInput={onInput} />);
+    const editor = screen.getByRole('textbox');
+    editor.innerText = 'Original prompt';
+    fireEvent.click(screen.getByRole('button', { name: 'Start enhancement' }));
+    const useEnhanced = screen.getByRole<HTMLButtonElement>('button', { name: 'Use Enhanced' });
+
+    notifyEnhancer({ success: true, done: false, enhancedPrompt: 'Streamed preview' });
+    expect(screen.getByText('Streamed preview')).toBeTruthy();
+    expect(useEnhanced.disabled).toBe(true);
+    fireEvent.click(useEnhanced);
+    fireEvent.keyDown(editor, { key: 'Enter' });
+    expect(onInput).not.toHaveBeenCalled();
+
+    notifyEnhancer({ success: false, done: true, enhancedPrompt: '', error: 'PI request cancelled' });
+    notifyEnhancer({ success: true, done: false, enhancedPrompt: 'Late preview' });
+    expect(screen.getByRole('alert').textContent).toBe('PI request cancelled');
+    expect(screen.queryByText('Late preview')).toBeNull();
+    expect(useEnhanced.disabled).toBe(true);
+    fireEvent.click(useEnhanced);
+    fireEvent.keyDown(editor, { key: 'Enter' });
+    expect(editor.innerText).toBe('Original prompt');
+    expect(onInput).not.toHaveBeenCalled();
+  });
+
+  it.each(['button', 'Enter'])('shows the partial result warning and inserts only the draft with %s', (action) => {
+    const onInput = vi.fn();
+    render(<EnhancerWithEditor onInput={onInput} />);
+    const editor = screen.getByRole('textbox');
+    editor.innerText = 'Original prompt';
+    fireEvent.click(screen.getByRole('button', { name: 'Start enhancement' }));
+
+    notifyEnhancer({
+      success: true, done: true, enhancedPrompt: 'Partial draft', error: 'Maximum output length reached',
+    });
+    expect(screen.getByRole('alert').textContent).toContain('The enhanced prompt is incomplete.');
+    expect(screen.getByRole('alert').textContent).toContain('Maximum output length reached');
+    const useEnhanced = screen.getByRole<HTMLButtonElement>('button', { name: 'Use Enhanced' });
+    expect(useEnhanced.disabled).toBe(false);
+    if (action === 'button') fireEvent.click(useEnhanced);
+    else fireEvent.keyDown(editor, { key: 'Enter' });
+    expect(editor.innerText).toBe('Partial draft');
+    expect(onInput).toHaveBeenCalledExactlyOnceWith('Partial draft');
+  });
+
   it('renders nothing when closed', () => {
     const { container } = render(
       <PromptEnhancerDialog

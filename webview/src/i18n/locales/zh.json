@@ -3644,6 +3644,8 @@
     "tooltipFull": "重写提示词以提供更多上下文并改善 AI 响应",
     "shortcut": "⌘/",
     "enhancing": "正在增强提示词...",
+    "failed": "提示词增强失败",
+    "partialResult": "增强后的提示词不完整。",
     "originalPrompt": "原始提示词",
     "enhancedPrompt": "增强后的提示词",
     "useEnhanced": "使用增强版本",

@@ -25,6 +25,11 @@ export interface EnhanceUsageInfo {
   resolutionSource: 'manual' | 'auto' | 'unavailable' | null;
 }
 
+export interface EnhanceFeedback {
+  kind: 'error' | 'warning';
+  message?: string;
+}
+
 interface UsePromptEnhancerReturn {
   /** Whether prompt enhancement is in progress */
   isEnhancing: boolean;
@@ -34,6 +39,7 @@ interface UsePromptEnhancerReturn {
   originalPrompt: string;
   /** Enhanced prompt text (may stream in while isEnhancing) */
   enhancedPrompt: string;
+  feedback: EnhanceFeedback | null;
   /** Provider/model/mode used for the active enhance request */
   usageInfo: EnhanceUsageInfo | null;
   /** Trigger prompt enhancement */
@@ -77,18 +83,22 @@ export function applyEnhancedPromptPayload(
   data: EnhancedPromptPayload,
   setters: {
     setEnhancedPrompt: (text: string) => void;
+    setFeedback: (feedback: EnhanceFeedback | null) => void;
     setIsEnhancing: (value: boolean) => void;
     setUsageInfo?: (info: EnhanceUsageInfo | null) => void;
   }
 ): void {
   const done = data.done !== false;
-  if (data.success && data.enhancedPrompt) {
-    setters.setEnhancedPrompt(data.enhancedPrompt);
-  } else if (done) {
-    setters.setEnhancedPrompt(data.error || data.enhancedPrompt || 'Enhancement failed');
-  } else if (data.enhancedPrompt) {
-    // Streaming progress without success flag — still show text
-    setters.setEnhancedPrompt(data.enhancedPrompt);
+  const text = typeof data.enhancedPrompt === 'string' ? data.enhancedPrompt : '';
+  if (done) {
+    const message = typeof data.error === 'string' ? data.error.trim() : '';
+    const usable = Boolean(text.trim()) && (data.success === true || (data.success === undefined && !message));
+    const kind = usable ? 'warning' : 'error';
+    setters.setEnhancedPrompt(usable ? text : '');
+    setters.setFeedback(usable && !message ? null : { kind, message });
+    setters.setIsEnhancing(false);
+  } else if (data.success !== false && text) {
+    setters.setEnhancedPrompt(text);
   }
 
   if (
@@ -106,10 +116,6 @@ export function applyEnhancedPromptPayload(
         : null,
       resolutionSource: parseResolutionSource(data.resolutionSource),
     });
-  }
-
-  if (done) {
-    setters.setIsEnhancing(false);
   }
 }
 
@@ -132,11 +138,12 @@ export function usePromptEnhancer({
   const [showEnhancerDialog, setShowEnhancerDialog] = useState(false);
   const [originalPrompt, setOriginalPrompt] = useState('');
   const [enhancedPrompt, setEnhancedPrompt] = useState('');
+  const [feedback, setFeedback] = useState<EnhanceFeedback | null>(null);
   const [usageInfo, setUsageInfo] = useState<EnhanceUsageInfo | null>(null);
   /** Bumped on close / new request to ignore late backend updates. */
   const requestIdRef = useRef(0);
   /** Generation id for the currently open enhance request. */
-  const activeRequestIdRef = useRef(0);
+  const activeRequestIdRef = useRef(-1);
 
   /**
    * Handle enhance prompt action
@@ -152,6 +159,7 @@ export function usePromptEnhancer({
     // Set original prompt and open dialog
     setOriginalPrompt(content);
     setEnhancedPrompt('');
+    setFeedback(null);
     setUsageInfo(null);
     setShowEnhancerDialog(true);
     setIsEnhancing(true);
@@ -176,16 +184,14 @@ export function usePromptEnhancer({
    * Handle use enhanced prompt
    */
   const handleUseEnhancedPrompt = useCallback(() => {
-    if (enhancedPrompt && editableRef.current) {
-      // Replace input box content with enhanced prompt
-      editableRef.current.innerText = enhancedPrompt;
-      setHasContent(true);
-      onInput?.(enhancedPrompt);
-    }
+    if (isEnhancing || !enhancedPrompt.trim() || !editableRef.current) return;
+    editableRef.current.innerText = enhancedPrompt;
+    setHasContent(true);
+    onInput?.(enhancedPrompt);
     requestIdRef.current += 1;
     setShowEnhancerDialog(false);
     setIsEnhancing(false);
-  }, [enhancedPrompt, editableRef, setHasContent, onInput]);
+  }, [isEnhancing, enhancedPrompt, editableRef, setHasContent, onInput]);
 
   /**
    * Handle keep original prompt
@@ -212,17 +218,17 @@ export function usePromptEnhancer({
       if (requestIdRef.current !== activeRequestIdRef.current) {
         return;
       }
+      let data: unknown = result;
       try {
-        const data = JSON.parse(result) as EnhancedPromptPayload;
-        applyEnhancedPromptPayload(data, {
-          setEnhancedPrompt,
-          setIsEnhancing,
-          setUsageInfo,
-        });
+        data = JSON.parse(result);
       } catch {
-        setEnhancedPrompt(result);
-        setIsEnhancing(false);
+        // Older bridges send plain text.
       }
+      const payload: EnhancedPromptPayload = data && typeof data === 'object' && !Array.isArray(data)
+        ? data as EnhancedPromptPayload
+        : { enhancedPrompt: typeof data === 'string' ? data : result };
+      if (payload.done !== false) requestIdRef.current += 1;
+      applyEnhancedPromptPayload(payload, { setEnhancedPrompt, setFeedback, setIsEnhancing, setUsageInfo });
     };
 
     return () => {
@@ -235,6 +241,7 @@ export function usePromptEnhancer({
     showEnhancerDialog,
     originalPrompt,
     enhancedPrompt,
+    feedback,
     usageInfo,
     handleEnhancePrompt,
     handleUseEnhancedPrompt,
