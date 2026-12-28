@@ -19,6 +19,14 @@ describe('buildSubagentProcessModel', () => {
     expect(buildSubagentProcessModel(history).toolCalls.map(tool => tool.name)).toEqual(['run_command']);
   });
 
+  it.each(['codex', 'gemini'])('retains MCP task calls in %s subagent history', provider => {
+    const history = { success: true, provider, messages: [assistantMessage([
+      { type: 'tool_use', name: 'manage_task', input: { server: 'tracker', arguments: {} } },
+      { type: 'tool_use', name: 'mcp__tracker__manage_task' },
+    ])] };
+    expect(buildSubagentProcessModel(history).toolCalls.map(tool => tool.name)).toEqual(['manage_task', 'mcp__tracker__manage_task']);
+  });
+
   it('selects the latest native turn report even when only the earlier turn has final_answer phase', () => {
     const model = buildSubagentProcessModel({ success: true, completed: true, latestTurnId: 'new-turn', messages: [
       { type: 'assistant', raw: { codexTurnId: 'old-turn', codexPhase: 'final_answer', message: { content: [

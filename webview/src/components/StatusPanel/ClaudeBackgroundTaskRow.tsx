@@ -93,7 +93,7 @@ export function ClaudeBackgroundTaskRow({ task, depth, parent, expanded, now, on
         <span className={`codicon ${TYPE_ICONS[type] ?? 'codicon-symbol-event'} claude-bg-type-icon`} aria-hidden="true" />
         <span className="claude-bg-desc" title={task.description}>{task.description}</span>
         <span className="claude-bg-tag">{typeLabel}</span>
-        <span className="claude-bg-elapsed">{elapsed}</span>
+        <span className="claude-bg-elapsed">{task.status === 'waiting' ? t('chat.backgroundTaskDetails.waiting') : elapsed}</span>
       </button>
       {expanded && (
         <div className="claude-bg-detail">
@@ -111,7 +111,7 @@ export function ClaudeBackgroundTaskRow({ task, depth, parent, expanded, now, on
               <dt>{t('chat.backgroundTaskDetails.parent')}</dt>
               <dd><button type="button" className="claude-bg-link" onClick={onJumpToParent}>{parent.description}</button></dd>
             </>}
-            <dt>{t('chat.backgroundTaskDetails.elapsed')}</dt>
+            <dt>{t(task.status ? 'chat.backgroundTaskDetails.background' : 'chat.backgroundTaskDetails.elapsed')}</dt>
             <dd>{elapsed}</dd>
           </dl>
         </div>

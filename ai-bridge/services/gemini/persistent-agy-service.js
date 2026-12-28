@@ -134,6 +134,8 @@ export async function cleanupStaleRuntimes() {
       return now - (rt.lastUsedAt || rt.createdAt || now) > GEMINI_RUNTIME_MAX_IDLE_MS;
     });
     for (const rt of stale) {
+      // The database may have recovered after the bounded post-turn retries.
+      if (rt.activeTurnCount || rt.live.backgroundTasks?.refresh()) continue;
       console.error(
         `[GEMINI-DAEMON] disposing stale runtime (idle ${Math.round((now - (rt.lastUsedAt || rt.createdAt || now)) / 1000)}s)`,
       );
@@ -336,18 +338,18 @@ export function createAgyAcpTurnHandler({
         status === 'error' ||
         status === 'cancelled' ||
         status === 'canceled';
-      backgroundTasks?.observe(toolCallId, name, isTerminal);
+      backgroundTasks?.observe(toolCallId, name);
       if (isTerminal) {
         settledTools.add(toolCallId);
         onToolSettled?.(toolCallId);
         openTools.delete(toolCallId);
         const isError = status === 'failed' || status === 'error' || status === 'cancelled' || status === 'canceled';
         let output = extractAcpToolOutput(update);
-        if (!output && !isError && typeof resolveToolOutput === 'function') {
-          const normalizedTool = name.toLowerCase();
-          if (normalizedTool === 'invoke_subagent'
-              || normalizedTool === 'manage_subagent'
-              || normalizedTool === 'manage_subagents') {
+        if (!output && typeof resolveToolOutput === 'function') {
+          const normalizedTool = name.toLowerCase().replace(/[ -]/g, '_');
+          const subagent = normalizedTool === 'invoke_subagent' || normalizedTool === 'manage_subagent'
+            || normalizedTool === 'manage_subagents';
+          if (normalizedTool === 'manage_task' || (!isError && subagent)) {
             try {
               output = resolveToolOutput(toolCallId) || '';
             } catch {
@@ -390,76 +392,82 @@ export function createAgyAcpTurnHandler({
 // Runtime Lifecycle
 // =============================================================================
 
-const BACKGROUND_TASK_TOOLS = new Set(['run_command', 'schedule', 'manage_task']);
+const TASK_RETRY_DELAYS = [1000, 2000, 4000, 8000];
 
-// ACP can finish a tool call before its job exits, including between prompts.
-// Keep the cursor on the owning process, never on the daemon's active request.
+// Each working directory owns an ACP process. The page replaces the entire
+// session list on every event, so include jobs from the other directories.
 function createBackgroundTaskMonitor(runtime, cliHome, afterIdx, publish) {
-  const { sessionId } = runtime;
+  const { sessionId, epoch } = runtime;
+  const callIds = new Set();
+  let tasks = [];
   let timer;
   let signature;
-  let previous = '[]';
   let observedThisTurn = false;
+  let retryIndex = TASK_RETRY_DELAYS.length;
   let closed = false;
-  const pending = new Set();
-  const start = () => {
+  const replace = next => {
+    if (JSON.stringify(tasks) === JSON.stringify(next)) return;
+    tasks = next;
+    const all = [];
+    for (const rt of runtimes.values()) {
+      const monitor = rt.live.backgroundTasks;
+      if (rt.epoch === epoch && monitor?.sessionId === sessionId) all.push(...monitor.tasks);
+    }
+    publish(sessionId, all);
+  };
+  const schedule = () => {
+    clearTimeout(timer);
     if (closed) return;
-    // Coalesce parallel calls and give the WAL time to catch up with ACP.
-    timer ??= setInterval(refresh, 1000).unref();
+    const watching = tasks.length || observedThisTurn;
+    const delay = watching ? 1000 : TASK_RETRY_DELAYS[retryIndex];
+    if (!delay) return;
+    timer = setTimeout(() => {
+      if (!watching) retryIndex++;
+      refresh();
+    }, delay).unref();
   };
-  const stop = () => {
-    clearInterval(timer);
-    timer = null;
-  };
-  const update = (tasks, stamp) => {
+  const update = (next, stamp) => {
     if (closed) return;
     signature = stamp;
-    const next = JSON.stringify(tasks);
-    if (previous !== next) publish(sessionId, tasks);
-    previous = next;
-    if (tasks.length) start();
+    replace(next);
   };
   const refresh = () => {
-    if (closed) return;
+    if (closed || !callIds.size) return false;
     const stamp = getConversationDbSignature(sessionId, cliHome);
     if (stamp && stamp !== signature) {
-      const tasks = withConversationSnapshot(sessionId, cliHome, 'failed to read background tasks',
-        db => readBackgroundTasks(db, afterIdx));
-      if (tasks) update(tasks, stamp);
+      const next = withConversationSnapshot(sessionId, cliHome, 'failed to read background tasks',
+        db => readBackgroundTasks(db, afterIdx, callIds));
+      if (next) update(next, stamp);
     }
+    schedule();
     // A quiet job still owns the ACP process. Failed reads must not pin it forever.
-    if (previous !== '[]' && stamp && stamp === signature) runtime.lastUsedAt = Date.now();
-    if (!pending.size && previous === '[]') stop();
+    if (!tasks.length || !stamp || stamp !== signature) return false;
+    runtime.lastUsedAt = Date.now();
+    return true;
   };
   return {
     sessionId,
     afterIdx,
-    observe(id, name, terminal) {
-      if (closed || !BACKGROUND_TASK_TOOLS.has(name)) return;
+    callIds,
+    get tasks() { return tasks; },
+    observe(id, name) {
+      if (closed || callIds.has(id) || !/^(run[ _-]command|schedule)$/i.test(name)) return;
+      callIds.add(id);
+      signature = undefined;
       observedThisTurn = true;
-      if (terminal) pending.delete(id);
-      else pending.add(id);
-      start();
+      schedule();
     },
     update,
+    refresh,
     endTurn() {
-      if (closed) return;
-      // A poll between the tool result and prompt completion may have stopped the timer.
-      if (observedThisTurn && previous === '[]') {
-        stop();
-        start();
-      }
+      if (observedThisTurn) retryIndex = 0;
       observedThisTurn = false;
-      pending.clear();
+      schedule();
     },
     close() {
-      if (closed) return;
       closed = true;
-      observedThisTurn = false;
-      pending.clear();
-      stop();
-      if (previous !== '[]') publish(sessionId, []);
-      previous = '[]';
+      clearTimeout(timer);
+      replace([]);
     },
   };
 }
@@ -750,7 +758,7 @@ export async function sendMessagePersistent(
     const startIndex = before?.maxStepIdx ?? -1;
     if (onBackgroundTasks && runtime.live.backgroundTasks?.sessionId !== sessionId) {
       runtime.live.backgroundTasks?.close();
-      runtime.live.backgroundTasks = createBackgroundTaskMonitor(runtime, cliHome, startIndex, onBackgroundTasks);
+      runtime.live.backgroundTasks = createBackgroundTaskMonitor(runtime, cliHome, before?.maxStepIdx, onBackgroundTasks);
     }
     // agy acp replays tool_call_update (in_progress -> completed) at the start of
     // the follow-up turn for a prior turn's ask_question using the same toolCallId.
@@ -853,7 +861,7 @@ export async function sendMessagePersistent(
 
     const monitor = runtime.live.backgroundTasks;
     const stamp = monitor && getConversationDbSignature(sessionId, cliHome);
-    const snapshot = readTurnStoredSnapshot(sessionId, cliHome, { tasksAfter: monitor?.afterIdx });
+    const snapshot = readTurnStoredSnapshot(sessionId, cliHome, { tasksAfter: monitor?.afterIdx, taskCallIds: monitor?.callIds });
     if (snapshot?.backgroundTasks) monitor.update(snapshot.backgroundTasks, stamp);
     // SQLite can still contain the preceding turn at prompt completion.
     // Only a newly committed user step makes the stored counters attributable.

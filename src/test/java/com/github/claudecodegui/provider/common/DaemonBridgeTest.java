@@ -532,6 +532,48 @@ public class DaemonBridgeTest {
         }
     }
 
+    /** A page can miss the final task event and reconnect after idle retirement. */
+    @Test
+    public void geminiReplayClearsRetiredTasksAndUsesReplacementGeneration() throws Exception {
+        ControlledProcess first = new ControlledProcess(201);
+        ControlledProcess second = new ControlledProcess(202);
+        first.emitReady();
+        second.emitReady();
+        AtomicInteger launches = new AtomicInteger();
+        DaemonBridge bridge = new DaemonBridge(null, null, null, new MutableTimeSource(0, nanos(0)),
+                () -> launches.getAndIncrement() == 0 ? first : second, null);
+        var events = new LinkedBlockingQueue<JsonObject>();
+        bridge.addEventListener((event, data) -> {
+            if ("task_event".equals(event)) {
+                events.add(data);
+            }
+        });
+        try {
+            assertTrue(bridge.start());
+            first.emitIdleShutdownRequest(7);
+            awaitStdinContains(first, "\"method\":\"idle_shutdown_ack\"");
+            first.exit();
+            bridge.replayGeminiBackgroundTasks("s", "e");
+            JsonObject empty = events.remove();
+            assertEquals("s", empty.get("sessionId").getAsString());
+            assertEquals("e", empty.get("runtimeSessionEpoch").getAsString());
+            assertTrue(empty.getAsJsonObject("taskEvent").getAsJsonArray("tasks").isEmpty());
+            assertEquals(1, launches.get());
+
+            assertTrue(bridge.ensureRunning());
+            second.emitLine("""
+                    {"type":"daemon","event":"task_event","sessionId":"s","runtimeSessionEpoch":"e","taskEvent":\
+                    {"subtype":"gemini_background_tasks_changed","session_id":"s","tasks":[{"task_id":"remaining"}]}}
+                    """.strip());
+            JsonObject live = events.poll(2, TimeUnit.SECONDS);
+            assertNotNull(live);
+            bridge.replayGeminiBackgroundTasks("s", "e");
+            assertEquals(live, events.remove());
+        } finally {
+            bridge.stop();
+        }
+    }
+
     /** An idle exit is owned by Java and the next command starts a new daemon. */
     @Test
     public void idleShutdownDoesNotAutoRestartAndNextCommandStartsOnDemand() throws Exception {

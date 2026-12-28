@@ -126,10 +126,7 @@ public class GeminiCliBridge extends MarkerCliBridge {
 
     /** Restore task state without starting a process for a history-only session. */
     public void replayBackgroundTasks(String sessionId, String epoch) {
-        DaemonBridge daemon = this.daemonCoordinator.getCurrentDaemonBridge();
-        if (daemon != null) {
-            daemon.replayGeminiBackgroundTasks(sessionId, epoch);
-        }
+        this.daemonCoordinator.replayBackgroundTasks(sessionId, epoch);
     }
 
     public void shutdownDaemon() {

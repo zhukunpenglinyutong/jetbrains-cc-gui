@@ -1181,22 +1181,26 @@ public class DaemonBridge {
 
     /** Replay the current list, including a completion missed while the page was disconnected. */
     public void replayGeminiBackgroundTasks(String sessionId, String runtimeSessionEpoch) {
-        DaemonGenerationContext context = this.daemonContext;
-        if (context == null) {
-            return;
-        }
-        synchronized (context) {
-            JsonObject event = context.geminiTasks.get(runtimeSessionEpoch);
-            if (this.isCurrentDaemon(context)) {
+        while (true) {
+            DaemonGenerationContext context = this.daemonContext;
+            // An idle shutdown leaves no generation to lock. Order the empty
+            // replay before publication of a replacement generation.
+            synchronized (context == null ? this.startLock : context) {
+                if (this.daemonContext != context) {
+                    continue;
+                }
+                JsonObject event = context == null ? null : context.geminiTasks.get(runtimeSessionEpoch);
                 boolean matches = event != null && context.isActive()
                         && sessionId != null && sessionId.equals(primitiveString(event, "sessionId"));
                 this.dispatchDaemonEvent("task_event", matches
                         ? event : emptyGeminiTasks(sessionId, runtimeSessionEpoch));
+                return;
             }
         }
     }
 
-    private static JsonObject emptyGeminiTasks(String sessionId, String epoch) {
+    /** Clear a disconnected page's list only for the requested session and runtime. */
+    public static JsonObject emptyGeminiTasks(String sessionId, String epoch) {
         JsonObject snapshot = new JsonObject();
         snapshot.addProperty("subtype", "gemini_background_tasks_changed");
         snapshot.addProperty("session_id", sessionId);

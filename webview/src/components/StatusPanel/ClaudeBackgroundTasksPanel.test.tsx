@@ -21,6 +21,24 @@ describe('Native background work', () => {
 
   const openPill = (label: string) => fireEvent.click(screen.getByRole('button', { name: new RegExp(label) }));
 
+  it('updates a waiting schedule in place without counting wait time as execution', () => {
+    const update = (status: string) => receiveBackgroundTasks({
+      subtype: 'gemini_background_tasks_changed', session_id: 's',
+      tasks: [{ task_id: 'job', description: 'Build', task_type: 'schedule', status }],
+    }, 's');
+    update('waiting');
+    render(<ClaudeBackgroundTasksPanel provider="gemini" sessionId="s" foregroundActive={false} onStop={vi.fn()} />);
+    openPill('1 background task');
+    expect(screen.getByText('0 running')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: /Build/ }));
+    expect(screen.getByText('Waiting')).toBeTruthy();
+    expect(screen.getByText('Time in background')).toBeTruthy();
+    act(() => { update('running'); });
+    expect(screen.getByText('1 running')).toBeTruthy();
+    expect(screen.queryByText('Waiting')).toBeNull();
+    expect(screen.getByText('job')).toBeTruthy();
+  });
+
   it('isolates agy jobs, exposes their native IDs and never offers a Claude interrupt', () => {
     const job = { task_id: 's/task-10', task_type: 'run_command', description: 'Build app', started_at: 1720000000123 };
     const agy = (tasks: unknown[]) => ({ subtype: 'gemini_background_tasks_changed', session_id: 's', tasks });

@@ -3638,6 +3638,33 @@ test('agy background tasks stay visible between prompts without offering a foreg
   })));
   await expect(pill).toHaveCount(0);
   await expect(panel).toHaveCount(0);
+  const receipt = page.locator('.message.assistant .inline-tool');
+  await expect(receipt).toHaveCount(1);
+  await receipt.locator('.task-header').click();
+  await expect(receipt).toContainText('Status: RUNNING');
+});
+
+test('agy background task failures remain inspectable when the receipt arrives later', async ({ page }) => {
+  await page.locator('.button-area-left .selector-button').nth(1).click();
+  await page.locator('[data-provider-id="gemini"]').click();
+  await expect(page.locator('.button-area').first()).toHaveAttribute('data-provider', 'gemini');
+  const calls = [
+    { type: 'user', content: 'Stop the build' },
+    { type: 'assistant', raw: { uuid: 'stop', message: { content: [
+      { type: 'tool_use', id: 'kill', name: 'manage_task', input: { Action: 'kill', TaskId: 'job' } },
+    ] } } },
+  ];
+  await page.evaluate(messages => window.updateMessages?.(JSON.stringify(messages)), calls);
+  const receipt = page.locator('.message.assistant .inline-tool');
+  await expect(receipt).toContainText('Stop task');
+  await page.evaluate(messages => window.updateMessages?.(JSON.stringify([...messages,
+    { type: 'user', raw: { uuid: 'denied', message: { content: [
+      { type: 'tool_result', tool_use_id: 'kill', is_error: true, content: 'Permission denied' },
+    ] } } },
+  ])), calls);
+  await expect(receipt.locator('.tool-status-indicator.error')).toHaveCount(1);
+  await receipt.locator('.task-header').click();
+  await expect(receipt).toContainText('Permission denied');
 });
 
 for (const [provider, name] of [

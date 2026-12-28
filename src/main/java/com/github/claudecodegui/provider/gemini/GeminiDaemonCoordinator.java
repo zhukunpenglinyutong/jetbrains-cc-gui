@@ -106,6 +106,16 @@ class GeminiDaemonCoordinator {
         return daemonBridge;
     }
 
+    void replayBackgroundTasks(String sessionId, String epoch) {
+        synchronized (this.daemonLock) {
+            if (this.daemonBridge != null) {
+                this.daemonBridge.replayGeminiBackgroundTasks(sessionId, epoch);
+            } else if (this.listener != null) {
+                this.listener.onDaemonEvent("task_event", DaemonBridge.emptyGeminiTasks(sessionId, epoch));
+            }
+        }
+    }
+
     void shutdownDaemon() {
         DaemonBridge current;
         synchronized (daemonLock) {

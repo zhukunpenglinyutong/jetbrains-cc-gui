@@ -8,12 +8,16 @@ import { RequestJournalProvider, useRequestJournal, useSheetControl } from '../R
 import type { ClaudeContentBlock, ClaudeMessage, ToolResultBlock } from '../../types';
 import { openFile, sendBridgeEvent } from '../../utils/bridge';
 import { toolActivityExpandPreference } from '../../utils/toolActivityExpandPreference';
+import { receiveBackgroundTasks, resetBackgroundTasks } from '../../utils/backgroundTasks';
 import { groupBlocks } from './groupBlocks';
 
 vi.mock('../../utils/bridge', () => ({ openFile: vi.fn(), sendBridgeEvent: vi.fn() }));
 vi.mock('../MarkdownBlock', () => ({ default: ({ content }: {content: string}) => <p>{content}</p> }));
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key, i18n: { language: 'en' } }) }));
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  resetBackgroundTasks();
+});
 
 const tool = (id: string, name: string, input = {}): ClaudeContentBlock => ({ type: 'tool_use', id, name, input });
 const assistant = (...content: ClaudeContentBlock[]): ClaudeMessage => ({ type: 'assistant', raw: { content }, __turnId: 1 });
@@ -39,7 +43,7 @@ function Approval({ onClose }: { onClose: () => void }) {
 }
 
 describe('shared inline transcript', () => {
-  it.each([true, false])('keeps agy controls out of command groups and result lookups with streaming=%s', live => {
+  it.each([true, false])('keeps pending agy checks out of command groups with streaming=%s', live => {
     const lookup = vi.fn(() => null);
     const messages = [assistant(tool('run', 'run_command', { CommandLine: 'pwd' }),
       tool('partial', 'manage_task'), tool('list', 'manage_task', { Action: 'list' }),
@@ -48,7 +52,42 @@ describe('shared inline transcript', () => {
     expect(container.querySelectorAll('.activity-summary')).toHaveLength(1);
     expect(container.querySelectorAll('.activity-row')).toHaveLength(2);
     expect(container.querySelector('.inline-tool')).toBeNull();
-    expect(lookup.mock.calls.flat()).not.toContain('check');
+  });
+
+  it.each(['codex', 'gemini'])('retains failed bare and prefixed MCP calls on %s', provider => {
+    const messages = [assistant(tool('mcp', 'manage_task', { server: 'tracker', arguments: {} }),
+      tool('prefixed', 'mcp__tracker__manage_task'))];
+    const { container } = render(view(messages, provider, false, () => ({
+      type: 'tool_result', is_error: true, content: 'Tracker denied',
+    })));
+    expect(container.querySelectorAll('.tool-status-indicator.error')).toHaveLength(2);
+  });
+
+  it('shows failed checks arriving after the call and preserves task actions with a live list', () => {
+    receiveBackgroundTasks({ subtype: 'gemini_background_tasks_changed', session_id: 'one',
+      tasks: [{ task_id: 'job', task_type: 'run_command', description: 'Build' }] }, 'one');
+    const messages = [assistant(tool('check', 'manage_task', { Action: 'status' }),
+      tool('stop', 'manage_task', { Action: 'kill' }), tool('send', 'manage_task', { Action: 'send_input' }))];
+    const { container, rerender } = render(view(messages, 'gemini'));
+    expect(container.querySelectorAll('.inline-tool')).toHaveLength(2);
+    rerender(view(messages, 'gemini', true, id => ({
+      type: 'tool_result', is_error: id !== 'send', content: id === 'send' ? 'Sent' : 'Permission denied',
+    })));
+    expect(container.querySelectorAll('.tool-status-indicator.error')).toHaveLength(2);
+    expect(container.querySelectorAll('.tool-status-indicator.completed')).toHaveLength(1);
+    fireEvent.click(container.querySelectorAll('.task-header')[1]);
+    expect(container.textContent).toContain('Permission denied');
+    expect(container.textContent).not.toContain('Manage Task');
+  });
+
+  it('keeps the query receipt available without a live list', () => {
+    const messages = [assistant(tool('check', 'manage_task', { Action: 'status' }))];
+    const { container } = render(view(messages, 'gemini', false, () => ({ type: 'tool_result', content: 'Build finished' })));
+    fireEvent.click(container.querySelector('.task-header')!);
+    expect(container.textContent).toContain('Build finished');
+    act(() => { receiveBackgroundTasks({ subtype: 'gemini_background_tasks_changed', session_id: 'one',
+      tasks: [{ task_id: 'job', task_type: 'run_command', description: 'Build' }] }, 'one'); });
+    expect(container.querySelector('.inline-tool')).toBeNull();
   });
 
   it.each([

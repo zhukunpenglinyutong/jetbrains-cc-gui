@@ -1,6 +1,7 @@
 import { createContext } from 'react';
-import type { ClaudeContentBlock, ClaudeMessage } from '../../types';
-import { groupBlocks, visibleBlocks, type ActivityGroup, type EditGroup, type GroupedBlock } from './groupBlocks';
+import type { ClaudeContentBlock, ClaudeMessage, ToolResultBlock } from '../../types';
+import { agyTaskAction } from '../../utils/toolConstants';
+import { groupBlocks, type ToolBlock, visibleBlocks, type ActivityGroup, type EditGroup, type GroupedBlock } from './groupBlocks';
 
 // Session-local choices survive a streaming fragment moving into a merged
 // message. Only explicit user clicks write to this cache.
@@ -12,9 +13,23 @@ export interface AssistantLayout {
   groups: GroupedBlock[];
 }
 
-export function assistantLayout(blocks: ClaudeContentBlock[], streaming: boolean): AssistantLayout {
-  const visible = visibleBlocks(blocks, streaming);
-  return { blocks, visible, groups: groupBlocks(visible) };
+export function assistantLayout(
+  blocks: ClaudeContentBlock[], streaming: boolean, provider?: string,
+  resultFor?: (block: ToolBlock) => ToolResultBlock | null | undefined, hasLiveTasks = false,
+): AssistantLayout {
+  let visible = visibleBlocks(blocks, streaming);
+  if (provider === 'gemini') {
+    visible = visible.filter(block => {
+      if (block.type !== 'tool_use') return true;
+      const action = agyTaskAction(provider, block.name, block.input);
+      if (action === undefined || (action && action !== 'list' && action !== 'status')) return true;
+      const result = resultFor?.(block);
+      // A late failure always wins. Without a live list the receipt may be
+      // the only record of a task in history or standalone print mode.
+      return !!result?.is_error || (!hasLiveTasks && !!result?.content?.length);
+    });
+  }
+  return { blocks, visible, groups: groupBlocks(visible, provider) };
 }
 
 function sameTurn(a: ClaudeMessage, b: ClaudeMessage): boolean {

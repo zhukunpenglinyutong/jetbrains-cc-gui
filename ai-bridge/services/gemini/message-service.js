@@ -1129,17 +1129,31 @@ export function readStoredToolResultText(convId, toolCallId, cliHome, minStepIdx
 }
 
 // agy retains task_details after completion. Only RUNNING and WAITING are live.
-export function readBackgroundTasks(db, afterIdx, columns) {
-  const cols = columns ?? new Set(db.prepare('PRAGMA table_info(steps)').all().map(c => c.name));
-  if (!cols.has('task_details')) return [];
-  return db.prepare(`
-    SELECT task_details, step_payload FROM steps
-    WHERE step_type = 132 AND idx > ? AND status IN (2, 9) AND task_details IS NOT NULL
-    ORDER BY idx
-  `).all(afterIdx).map(row => decodeBackgroundTask(row.task_details, row.step_payload)).filter(Boolean);
+export function readBackgroundTasks(db, afterIdx, callIds, columns) {
+  // A failed resume read leaves the boundary unknown. Only observed ACP
+  // call IDs can establish ownership in that case.
+  if (callIds?.size === 0 || (afterIdx == null && !callIds)) return [];
+  try {
+    const cols = columns ?? new Set(db.prepare('PRAGMA table_info(steps)').all().map(c => c.name));
+    if (!cols.has('task_details') || !cols.has('status') || !cols.has('step_payload')) return null;
+    const rows = db.prepare(`
+      SELECT task_details, step_payload, status FROM steps
+      WHERE step_type = 132 AND idx > ? AND status IN (2, 9) AND task_details IS NOT NULL
+      ORDER BY idx
+    `).all(afterIdx ?? -1);
+    const tasks = [];
+    for (const row of rows) {
+      const task = decodeBackgroundTask(row.task_details, row.step_payload, callIds);
+      if (task) tasks.push({ ...task, status: row.status === 9 ? 'waiting' : 'running' });
+    }
+    return tasks;
+  } catch {
+    // Optional task data must not discard the turn's reply, usage or tool inputs.
+    return null;
+  }
 }
 
-export function readTurnStoredSnapshot(convId, cliHome, { historyAfter, tasksAfter } = {}) {
+export function readTurnStoredSnapshot(convId, cliHome, { historyAfter, tasksAfter, taskCallIds } = {}) {
   const normalizedId = normalizeConversationId(convId);
   if (!normalizedId) return null;
   const baseHome = cliHome || homedir();
@@ -1229,7 +1243,7 @@ export function readTurnStoredSnapshot(convId, cliHome, { historyAfter, tasksAft
 
       return {
         conversationId: normalizedId,
-        ...(Number.isInteger(tasksAfter) && { backgroundTasks: readBackgroundTasks(db, tasksAfter, cols) }),
+        ...((taskCallIds || Number.isInteger(tasksAfter)) && { backgroundTasks: readBackgroundTasks(db, tasksAfter, taskCallIds, cols) }),
         maxUserIdx,
         maxStepIdx,
         latestReply,
@@ -1910,8 +1924,9 @@ export async function sendMessage({
       capturePreSendBoundary(requestedSessionId);
     }
 
-    // Without thinking, only open calls and jobs need periodic snapshots.
-    const needsIdleDbReads = () => showThinking || backgroundSession || emittedToolUseIds.size > emittedToolResultIds.size;
+    // DONE may precede the commit that moves a command to the background.
+    let watchTasks = false;
+    const needsIdleDbReads = () => showThinking || watchTasks || backgroundSession || emittedToolUseIds.size > emittedToolResultIds.size;
 
     // Print mode stays quiet while the model is only thinking or waiting on a tool,
     // so a poll updates stored thinking, enriched tool inputs, and step usage
@@ -1974,6 +1989,7 @@ export async function sendMessage({
         clearBackgroundTasks();
         conversationGeneration += 1;
         toolStates.clear();
+        watchTasks = false;
         borrowedCallKeyByStep.clear();
         toolStderrStart.clear();
         pendingUnnamedToolIds.length = 0;
@@ -2285,6 +2301,9 @@ export async function sendMessage({
             });
             const toolName = streamToolName || storedCall?.name || 'tool';
             const normalizedToolName = toolName.toLowerCase().trim();
+            if (onBackgroundTasks && (normalizedToolName === 'run_command' || normalizedToolName === 'schedule')) {
+              watchTasks = true;
+            }
             if ((normalizedToolName === 'manage_subagent' || normalizedToolName === 'manage_subagents')
                 && terminal) {
               applyManageSubagentLiveness(

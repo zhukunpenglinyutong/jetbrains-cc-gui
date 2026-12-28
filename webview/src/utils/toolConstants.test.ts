@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import {
+  agyTaskAction,
   normalizeToolName,
   isToolName,
   FILE_MODIFY_TOOL_NAMES,
@@ -15,11 +16,12 @@ describe('local Promise computations', () => {
 });
 
 describe('manage_task visibility', () => {
-  it.each([false, true])('hides native controls before and after arguments arrive with streaming=%s', isStreaming => {
-    for (const input of [undefined, {}, { Action: 'status' }, { Action: 'list' }, { Action: 'kill' }, { Action: 'send_input' }]) {
-      expect(isNonRenderedToolUse({ type: 'tool_use', name: 'manage_task', input }, isStreaming)).toBe(true);
-    }
-    expect(isNonRenderedToolUse({ type: 'tool_use', name: 'mcp__tracker__manage_task', input: { Action: 'status' } }, isStreaming)).toBe(false);
+  it('requires Gemini and a native tool even for bare names', () => {
+    expect(agyTaskAction('gemini', 'Manage Task', { Action: 'status' })).toBe('status');
+    expect(agyTaskAction('gemini', 'manage_task')).toBe('');
+    expect(agyTaskAction('gemini', 'manage_task', { server: 'tracker' })).toBeUndefined();
+    expect(agyTaskAction('gemini', 'mcp__tracker__manage_task')).toBeUndefined();
+    expect(agyTaskAction('codex', 'manage_task')).toBeUndefined();
   });
 });
 

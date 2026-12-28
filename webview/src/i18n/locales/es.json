@@ -528,7 +528,15 @@
     "backgroundTasksActive_one": "{{count}} en ejecución",
     "backgroundTasksActive_other": "{{count}} en ejecución",
     "backgroundTasksStopAfterAnswer": "Se puede detener al terminar la respuesta",
+    "backgroundTaskActions": {
+      "kill": "Detener tarea",
+      "send_input": "Enviar entrada",
+      "status": "Estado de la tarea",
+      "list": "Lista de tareas"
+    },
     "backgroundTaskDetails": {
+      "waiting": "En espera",
+      "background": "Tiempo en segundo plano",
       "type": "Tipo",
       "taskId": "ID de tarea",
       "runId": "ID de ejecución",

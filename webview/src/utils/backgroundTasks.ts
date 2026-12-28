@@ -6,6 +6,7 @@ export interface BackgroundTask {
   runId?: string;
   description: string;
   taskType: string;
+  status?: 'waiting' | 'running';
   parentTaskId?: string;
   /** agy reports the background transition time. Claude uses first observation. */
   startedAt: number;
@@ -75,6 +76,7 @@ export function receiveBackgroundTasks(raw: unknown, currentSessionId: string | 
     if (seen.has(key)) continue;
     seen.add(key);
     tasks.push({ taskId: task.task_id, runId, description: task.description, taskType: task.task_type,
+      status: provider === 'gemini' ? (task.status === 'waiting' ? 'waiting' : 'running') : undefined,
       parentTaskId: typeof task.parent_task_id === 'string' ? task.parent_task_id : undefined,
       startedAt: provider === 'gemini' && typeof task.started_at === 'number' ? task.started_at : startedAt.get(key) ?? now });
   }

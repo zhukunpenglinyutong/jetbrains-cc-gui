@@ -15,6 +15,7 @@ import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:f
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { resetSqliteCache } from './conversation-snapshot.js';
 import {
   AgyAcpClient,
   buildAgyPromptBlocks,
@@ -26,6 +27,7 @@ import {
 import {
   extractStepToolResultText,
   readStoredToolResultText,
+  readTurnStoredSnapshot,
   sendMessage as sendPrintMessage,
 } from './message-service.js';
 import {
@@ -245,13 +247,14 @@ const TMP_DIR = mkdtempSync(join(tmpdir(), 'agy-acp-test-'));
 function writeFakeAgy(name, source) {
   const scriptPath = join(TMP_DIR, name + '.mjs');
   writeFileSync(scriptPath, source, 'utf8');
+  // Node 22.12 needs the SQLite flag in the print fixture's own process.
   if (process.platform === 'win32') {
     const cmd = join(TMP_DIR, name + '.cmd');
-    writeFileSync(cmd, `@echo off\r\nnode "${scriptPath}" %*\r\n`, 'utf8');
+    writeFileSync(cmd, `@echo off\r\nnode --experimental-sqlite "${scriptPath}" %*\r\n`, 'utf8');
     return cmd;
   }
   const sh = join(TMP_DIR, name);
-  writeFileSync(sh, `#!/bin/sh\nexec "${process.execPath}" "${scriptPath}" "$@"\n`, 'utf8');
+  writeFileSync(sh, `#!/bin/sh\nexec "${process.execPath}" --experimental-sqlite "${scriptPath}" "$@"\n`, 'utf8');
   chmodSync(sh, 0o755);
   return sh;
 }
@@ -999,7 +1002,7 @@ function taskDatabase(sessionId) {
 }
 
 test('agy keeps late background jobs across prompts and reaps only idle processes', async (t) => {
-  t.mock.timers.enable({ apis: ['setInterval', 'Date'], now: Date.now() });
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: Date.now() });
   const { cliHome, db, add } = taskDatabase(FIRST_SESSION);
   t.after(async () => { await shutdownPersistentRuntimes(); db.close(); });
   add(1, 2); // An abandoned row from the previous process.
@@ -1009,11 +1012,16 @@ test('agy keeps late background jobs across prompts and reaps only idle processe
     async prompt() {
       turn++;
       this.onNotification('session/update', { sessionId: FIRST_SESSION, update: {
-        sessionUpdate: 'tool_call', toolCallId: 'turn-' + turn, name: turn === 1 ? 'run_command' : 'manage_task',
+        sessionUpdate: 'tool_call', toolCallId: turn === 1 ? 'call-2' : 'check', name: turn === 1 ? 'run_command' : 'manage_task',
         status: 'completed', rawOutput: 'ok',
       } });
       // An empty poll can run after the tool completes but before the prompt settles.
-      if (turn === 1) t.mock.timers.tick(1000);
+      if (turn === 1) {
+        this.onNotification('session/update', { sessionId: FIRST_SESSION, update: {
+          sessionUpdate: 'tool_call', toolCallId: 'call-3', name: 'schedule', status: 'completed',
+        } });
+        t.mock.timers.tick(1000);
+      }
       return { stopReason: 'end_turn' };
     },
   });
@@ -1022,16 +1030,21 @@ test('agy keeps late background jobs across prompts and reaps only idle processe
   }, { clientFactory: () => client, onBackgroundTasks: (id, tasks) => events.push([id, tasks]) });
   assert.equal((await send()).outcome, 'completed');
   assert.deepEqual(events, []);
-  // The first background step commits after the final turn snapshot.
+  // The first post-turn poll is empty too.
+  t.mock.timers.tick(1010);
   add(2, 2);
   add(3, 9, 'schedule');
   add(4, 3);
   add(5, 6);
-  t.mock.timers.tick(1000);
-  const job = (idx, task_type) => ({
+  t.mock.timers.tick(2000);
+  const job = (idx, task_type, status = 'running') => ({
+    status,
     task_id: FIRST_SESSION + '/task-' + idx, description: 'Job ' + idx, task_type, started_at: 1720000000000,
   });
-  assert.deepEqual(events, [[FIRST_SESSION, [job(2, 'run_command'), job(3, 'schedule')]]]);
+  assert.deepEqual(events, [[FIRST_SESSION, [job(2, 'run_command'), job(3, 'schedule', 'waiting')]]]);
+  db.exec('UPDATE steps SET status=2 WHERE idx=3');
+  t.mock.timers.tick(1000);
+  assert.deepEqual(events.at(-1), [FIRST_SESSION, [job(2, 'run_command'), job(3, 'schedule')]]);
   t.mock.timers.tick(310_000);
   await cleanupStaleRuntimes();
   assert.equal(getRuntimeSnapshot().runtimeCount, 1);
@@ -1039,7 +1052,7 @@ test('agy keeps late background jobs across prompts and reaps only idle processe
   t.mock.timers.tick(1000);
   assert.deepEqual(events.at(-1), [FIRST_SESSION, [job(3, 'schedule')]]);
   assert.equal((await send()).outcome, 'completed');
-  assert.equal(events.length, 2);
+  assert.equal(events.length, 3);
   db.exec('UPDATE steps SET status=3 WHERE idx=3');
   t.mock.timers.tick(1000);
   assert.deepEqual(events.at(-1), [FIRST_SESSION, []]);
@@ -1048,8 +1061,135 @@ test('agy keeps late background jobs across prompts and reaps only idle processe
   assert.equal(getRuntimeSnapshot().runtimeCount, 0);
 });
 
+for (const first of [1, 2]) {
+  test('same-session directories retain the other job when task ' + first + ' finishes', async t => {
+    t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: Date.now() });
+    const { cliHome, db, add } = taskDatabase(FIRST_SESSION);
+    t.after(async () => { await shutdownPersistentRuntimes(); db.close(); });
+    const events = [];
+    const send = async (cwd, idx, epoch = 'shared') => sendMessagePersistent({
+      cliHome, sessionId: FIRST_SESSION, cwd, runtimeSessionEpoch: epoch, message: 'test',
+    }, {
+      clientFactory: () => stubClient({
+        async prompt() {
+          this.onNotification('session/update', { sessionId: FIRST_SESSION, update: {
+            sessionUpdate: 'tool_call', toolCallId: 'call-' + idx, title: 'Run Command', status: 'completed',
+          } });
+          add(idx, 2);
+          return { stopReason: 'end_turn' };
+        },
+      }),
+      onBackgroundTasks: (_, tasks) => events.push([epoch, ...tasks.map(task => task.description)]),
+    });
+    await send(TMP_DIR, 1);
+    await send(cliHome, 2);
+    await send(TMP_DIR, 3, 'separate');
+    t.mock.timers.tick(1000);
+    assert.deepEqual(events, [['shared', 'Job 1'], ['shared', 'Job 1', 'Job 2'], ['separate', 'Job 3']]);
+    db.prepare('UPDATE steps SET status=3 WHERE idx=?').run(first);
+    t.mock.timers.tick(1000);
+    assert.deepEqual(events.at(-1), ['shared', 'Job ' + (3 - first)]);
+    db.exec('UPDATE steps SET status=3 WHERE idx<=2');
+    t.mock.timers.tick(1000);
+    assert.deepEqual(events.at(-1), ['shared']);
+  });
+}
+
+test('failed resume read does not adopt an abandoned job, even before idle cleanup', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: Date.now() });
+  const { cliHome, db, add } = taskDatabase(FIRST_SESSION);
+  t.after(async () => { resetSqliteCache(); await shutdownPersistentRuntimes(); db.close(); });
+  add(1, 2);
+  const events = [];
+  resetSqliteCache({ unavailable: true });
+  await sendMessagePersistent({
+    cliHome, sessionId: FIRST_SESSION, cwd: TMP_DIR, runtimeSessionEpoch: 'resume', message: 'test',
+  }, {
+    clientFactory: () => stubClient({ async prompt() {
+      resetSqliteCache();
+      return { stopReason: 'end_turn' };
+    } }),
+    onBackgroundTasks: (_, tasks) => events.push(tasks),
+  });
+  t.mock.timers.tick(310_000);
+  await cleanupStaleRuntimes();
+  assert.deepEqual(events, []);
+  assert.equal(getRuntimeSnapshot().runtimeCount, 0);
+});
+
+test('idle cleanup checks for a delayed job after post-turn retries expire', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: Date.now() });
+  const { cliHome, db, add } = taskDatabase(FIRST_SESSION);
+  t.after(async () => { await shutdownPersistentRuntimes(); db.close(); });
+  const events = [];
+  await sendMessagePersistent({
+    cliHome, sessionId: FIRST_SESSION, cwd: TMP_DIR, runtimeSessionEpoch: 'late', message: 'test',
+  }, {
+    clientFactory: () => stubClient({ async prompt() {
+      this.onNotification('session/update', { sessionId: FIRST_SESSION, update: {
+        sessionUpdate: 'tool_call', toolCallId: 'call-1', title: 'Run Command', status: 'completed',
+      } });
+      return { stopReason: 'end_turn' };
+    } }),
+    onBackgroundTasks: (_, tasks) => events.push(tasks),
+  });
+  for (const ms of [1000, 2000, 4000, 8000]) t.mock.timers.tick(ms);
+  add(1, 2);
+  t.mock.timers.tick(310_000);
+  assert.deepEqual(events, []);
+  await cleanupStaleRuntimes();
+  assert.equal(events[0][0].description, 'Job 1');
+  assert.equal(getRuntimeSnapshot().runtimeCount, 1);
+});
+
+test('optional task columns and non-string summaries do not invalidate the turn', t => {
+  const { cliHome, db } = taskDatabase(FIRST_SESSION);
+  t.after(() => db.close());
+  db.prepare('INSERT INTO steps VALUES (1,132,2,?,?)').run(
+    buildStoredToolStepPayload({ callId: 'c', name: 'run_command', args: { toolSummary: {} }, resultText: '' }),
+    Buffer.concat([encodeProtobufBytes(1, 'id'), encodeProtobufBytes(4, 'description')]));
+  const snapshot = () => readTurnStoredSnapshot(FIRST_SESSION, cliHome, { tasksAfter: -1 });
+  assert.equal(snapshot().backgroundTasks[0].description, 'description');
+  db.exec('ALTER TABLE steps DROP COLUMN status');
+  assert.equal(snapshot().toolCallsByIdx.get(1).callId, 'c');
+});
+
+test('print discovers a job after DONE during quiet output with thinking disabled', async t => {
+  const { cliHome, db, add } = taskDatabase(FIRST_SESSION);
+  add(1, 3);
+  db.close();
+  const original = process.env.GEMINI_BIN;
+  t.after(() => {
+    if (original === undefined) delete process.env.GEMINI_BIN;
+    else process.env.GEMINI_BIN = original;
+  });
+  process.env.GEMINI_BIN = writeFakeAgy('late-print', `
+    import { DatabaseSync } from 'node:sqlite';
+    for await (const chunk of process.stdin) {}
+    const conversation_id = ${JSON.stringify(FIRST_SESSION)};
+    console.log(JSON.stringify({ event: 'init', conversation_id }));
+    console.log(JSON.stringify({ event: 'step_update', step_update: {
+      conversation_id, step_index: 1, state: 'DONE', step_type: 'tool', tool_name: 'run_command',
+    } }));
+    await new Promise(resolve => setTimeout(resolve, 200));
+    const db = new DatabaseSync(${JSON.stringify(join(cliHome, '.gemini', 'antigravity-cli', 'conversations', FIRST_SESSION + '.db'))});
+    db.exec('UPDATE steps SET status=2');
+    await new Promise(resolve => setTimeout(resolve, 1200));
+    // The forced read at result time is too late to discover this job.
+    db.exec('UPDATE steps SET status=3');
+    db.close();
+    console.log(JSON.stringify({ event: 'result', result: { status: 'SUCCESS', conversation_id, response: 'Done' } }));
+  `);
+  const events = [];
+  const result = await sendPrintMessage({ cliHome, cwd: TMP_DIR, message: 'test', thinking: false }, {
+    onBackgroundTasks: (_, tasks) => events.push(tasks.length),
+  });
+  assert.equal(result.outcome, 'completed');
+  assert.deepEqual(events, [1, 0]);
+});
+
 test('background task monitor stays closed if ACP exits as the prompt resolves', async (t) => {
-  t.mock.timers.enable({ apis: ['setInterval', 'Date'], now: Date.now() });
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: Date.now() });
   const { cliHome, db, add } = taskDatabase(FIRST_SESSION);
   t.after(async () => { await shutdownPersistentRuntimes(); db.close(); });
   const events = [];
@@ -1057,7 +1197,7 @@ test('background task monitor stays closed if ACP exits as the prompt resolves',
   const client = stubClient({
     async prompt() {
       this.onNotification('session/update', { sessionId: FIRST_SESSION, update: {
-        sessionUpdate: 'tool_call', toolCallId: 'cmd', name: 'run_command', status: 'completed', rawOutput: 'ok',
+        sessionUpdate: 'tool_call', toolCallId: 'call-2', name: 'run_command', status: 'completed', rawOutput: 'ok',
       } });
       add(2, 2);
       this.alive = false;
@@ -1076,9 +1216,9 @@ test('background task monitor stays closed if ACP exits as the prompt resolves',
   assert.deepEqual(events, []);
 });
 
-test('manage_task settles once without reading hidden output from SQLite', (t) => {
+test('manage_task backfills missing receipts once from SQLite', (t) => {
   const results = [];
-  const resolveToolOutput = t.mock.fn();
+  const resolveToolOutput = t.mock.fn(() => 'Job stopped');
   const handler = createAgyAcpTurnHandler({
     emitToolUse: () => {},
     resolveToolOutput,
@@ -1087,8 +1227,8 @@ test('manage_task settles once without reading hidden output from SQLite', (t) =
   const update = { sessionUpdate: 'tool_call_update', toolCallId: 'check', name: 'manage_task', status: 'completed', content: [] };
   handler.handleNotification('session/update', { update });
   handler.handleNotification('session/update', { update });
-  assert.equal(resolveToolOutput.mock.callCount(), 0);
-  assert.deepEqual(results, [{ toolUseId: 'check', content: '', isError: false }]);
+  assert.equal(resolveToolOutput.mock.callCount(), 1);
+  assert.deepEqual(results, [{ toolUseId: 'check', content: 'Job stopped', isError: false }]);
 });
 
 test('createAgyAcpTurnHandler backfills empty invoke_subagent output via resolveToolOutput only', () => {

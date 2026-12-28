@@ -94,6 +94,7 @@ function TaskPanel({ tasks, foregroundActive, onStop }: {
   }, [isOpen]);
 
   const count = tasks.length;
+  const running = useMemo(() => tasks.filter(task => task.status !== 'waiting').length, [tasks]);
   const toggle = (key: string) => setExpanded(previous => {
     const next = new Set(previous);
     if (!next.delete(key)) next.add(key);
@@ -108,7 +109,8 @@ function TaskPanel({ tasks, foregroundActive, onStop }: {
   return (
     <div className="claude-background-tasks" ref={rootRef}>
       <button type="button" className={`claude-bg-pill${isOpen ? ' open' : ''}`} aria-expanded={isOpen}
-        title={t('chat.backgroundTasksRunning', { count })} onClick={() => setOpen(value => !value)}>
+        title={t(running === count ? 'chat.backgroundTasksRunning' : 'chat.backgroundTasksPill', { count })}
+        onClick={() => setOpen(value => !value)}>
         <span className="claude-bg-dot" aria-hidden="true" />
         {t('chat.backgroundTasksPill', { count })}
         <span className="codicon codicon-chevron-up" aria-hidden="true" />
@@ -118,7 +120,7 @@ function TaskPanel({ tasks, foregroundActive, onStop }: {
           <div className="claude-bg-head">
             <span className="claude-bg-title">
               {t('chat.backgroundTasksTitle')}
-              <span className="claude-bg-sub">{t('chat.backgroundTasksActive', { count })}</span>
+              <span className="claude-bg-sub">{t('chat.backgroundTasksActive', { count: running })}</span>
             </span>
             {onStop && (foregroundActive
               ? <span className="claude-bg-hint">{t('chat.backgroundTasksStopAfterAnswer')}</span>

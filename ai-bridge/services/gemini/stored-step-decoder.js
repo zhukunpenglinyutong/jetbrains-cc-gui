@@ -495,8 +495,10 @@ export function extractStepToolCalls(stepType, payload) {
 }
 
 /** Only TaskDetails identifies a background job. A wait threshold alone does not. */
-export function decodeBackgroundTask(details, payload) {
+export function decodeBackgroundTask(details, payload, callIds) {
   if (!(details instanceof Uint8Array)) return null;
+  const call = extractStepToolCalls(132, payload)[0];
+  if (callIds && !callIds.has(call?.callId)) return null;
   let taskId = '';
   let description = '';
   let title = '';
@@ -508,11 +510,11 @@ export function decodeBackgroundTask(details, payload) {
     if (field === 8) startedAt = timestampMs(bytes) ?? undefined;
   });
   if (!taskId) return null;
-  const call = extractStepToolCalls(132, payload)[0];
+  const summary = call?.input.toolSummary;
   return {
     task_id: taskId,
     task_type: call?.name || 'task',
-    description: title || call?.input.toolSummary || description || taskId,
+    description: title || (typeof summary === 'string' && summary.trim()) || description || taskId,
     started_at: startedAt,
   };
 }
