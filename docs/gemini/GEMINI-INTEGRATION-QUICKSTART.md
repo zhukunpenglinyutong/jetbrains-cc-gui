@@ -149,26 +149,38 @@ The [CLI task manager](https://antigravity.google/docs/cli/reference/) tracks
 background work such as long commands, timers and recurring jobs.
 `manage_task` operates on these jobs. Keep native calls and results paired in
 the transcript data. Hide pending checks and successful `list` and `status`
-checks while the live list is visible. Without a live list, users can expand
-query receipts in chat. Always show failed calls, `kill` and `send_input` with
-action labels. Leave other providers and MCP tools with the same names alone.
+receipts that only repeat the same task IDs and states shown in the live list.
+Keep exit codes, extra output and unmatched receipts available in chat. Always
+show failed calls, `kill` and `send_input` with action labels. Subagent history
+pairs calls with results in the child's own transcript. Leave other providers
+and MCP tools with the same names alone.
+
+When ACP reports a terminal `manage_task` without output, check SQLite again
+after a short delay and at turn end. Keep the call ID and failure flag so a
+delayed explanation appears once under the right action.
 
 The Gemini daemon builds the live list from the conversation database. In agy
 1.6.1, a tool step (132) keeps its `task_details` after completion. Include only
-running (2) and waiting (9) steps. The panel counts only running jobs as running
-and shows elapsed time since the job moved to the background.
+running (2) and waiting (9) steps. A waiting schedule is not an error in
+history. The panel counts only running jobs as running and shows elapsed time
+since the job moved to the background.
 TaskDetails fields 1, 4, 7 and 8 supply the ID, description, title and time
 moved to the background. Do not forward the log tail or infer execution from
 `WaitMsBeforeAsync`. ACP accepts only calls observed by the owning process,
-even when the initial database read fails. The daemon combines jobs across
-working directories for the same session and runtime epoch before publishing.
+even when the initial database read fails. The daemon combines ACP and print
+jobs across working directories for the same session and runtime epoch before
+publishing. Reconnects use both identifiers to restore the list.
 
 ACP checks the database and WAL signature while relevant tools or jobs are
-active, including between prompts. For late writes after a command or schedule,
+active, including between prompts. New commands never postpone a scheduled
+check. For late writes after a command or schedule,
 it retries empty or failed reads at intervals of 1, 2, 4 and 8 seconds. It
 rechecks before the five-minute idle cleanup. A running or waiting job keeps
 its ACP process alive. Daemon print mode watches for jobs after a command
-finishes even with thinking disabled, and clears its list at stream end.
+finishes even with thinking disabled. On resume it uses the latest user step
+and the pre-send snapshot to exclude older work. Until it can identify the
+turn boundary it accepts only tool steps observed on the stream. Stream end
+removes only that print turn's jobs.
 
 Each changed list travels as a `task_event` with subtype
 `gemini_background_tasks_changed`. The window checks the provider, session ID

@@ -84,6 +84,35 @@ public class ClaudeMessageHandlerDedupTest {
         assertEquals(1, this.callbackHandler.uuidPatches.size());
     }
 
+    @Test
+    public void currentHandlerCannotClaimAnOlderEchoWithTheSamePromptText() {
+        SessionState state = new SessionState();
+        ClaudeSession.Message first = this.userPrompt("continue", "cm-1");
+        first.timestamp = 1764524100100L;
+        state.addMessage(first);
+        ClaudeSession.Message second = this.userPrompt("continue", "cm-2");
+        second.timestamp = 1764524100456L;
+        state.addMessage(second);
+        ClaudeMessageHandler userHandler = new ClaudeMessageHandler(null, state, this.callbackHandler,
+                new MessageParser(), new MessageMerger(), new Gson(), null, state.getTurnOwner(), "cm-2");
+
+        userHandler.onMessage("user", """
+                {"type":"user","uuid":"old","timestamp":1764524100455,"message":{"content":"continue"}}
+                """);
+        userHandler.onMessage("user", """
+                {"type":"user","uuid":"old","clientMessageId":"cm-1","message":{"content":"continue"}}
+                """);
+        assertFalse(second.raw.has("uuid"));
+        assertTrue(this.callbackHandler.uuidPatches.isEmpty());
+
+        // A matching identity on the echo itself is stronger evidence than its timestamp.
+        userHandler.onMessage("user", """
+                {"type":"user","uuid":"new","clientMessageId":"cm-2","timestamp":1764524100455,"message":{"content":"continue"}}
+                """);
+        assertEquals(List.of("continue|new|cm-2"), this.callbackHandler.uuidPatches);
+        assertFalse(first.raw.has("uuid"));
+    }
+
     private ClaudeSession.Message userPrompt(String text, String clientMessageId) {
         JsonObject raw = new JsonObject();
         raw.addProperty("clientMessageId", clientMessageId);

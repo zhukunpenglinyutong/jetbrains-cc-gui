@@ -16,6 +16,8 @@ import com.google.gson.JsonObject;
 import com.intellij.openapi.diagnostic.Logger;
 import com.intellij.openapi.project.Project;
 
+import java.time.Instant;
+import java.time.format.DateTimeParseException;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -1178,22 +1180,59 @@ public class ClaudeSession {
     record UserUuidPatch(String content, String uuid, String clientMessageId) { }
 
     /** Both sources can repeat a previous UUID before the new prompt reaches history. */
-    static UserUuidPatch patchUserPromptUuid(List<Message> messages, String text, String uuid, String clientMessageId) {
+    static UserUuidPatch patchUserPromptUuid(List<Message> messages, String text, JsonObject row, String handlerClientId) {
         Message prompt = pendingUserPrompt(messages);
-        if (prompt == null || !prompt.content.equals(text)
-                || (clientMessageId != null && !clientMessageId.equals(readClientMessageId(prompt.raw)))) {
+        String uuid = primitiveField(row, "uuid");
+        if (prompt == null || !prompt.content.equals(text) || uuid == null || uuid.isBlank()) {
             return null;
         }
+        String promptId = readClientMessageId(prompt.raw);
+        String rowId = readClientMessageId(row);
+        if ((handlerClientId != null && !handlerClientId.equals(promptId))
+                || (rowId != null && !rowId.equals(promptId))) {
+            return null;
+        }
+        boolean repeatedSend = false;
         for (Message message : messages) {
-            if (message.type == Message.Type.USER && uuid.equals(primitiveField(message.raw, "uuid"))) {
+            if (message.type != Message.Type.USER) {
+                continue;
+            }
+            String existingUuid = primitiveField(message.raw, "uuid");
+            if (uuid.equals(existingUuid)) {
                 return null;
             }
+            if (message != prompt && existingUuid == null && text.equals(message.content)) {
+                String earlierId = readClientMessageId(message.raw);
+                repeatedSend |= earlierId != null && !earlierId.equals(promptId);
+            }
+        }
+        // A handler identifies the current turn, but it can receive an earlier SDK echo.
+        // Only use local send times. Restored rows can be stamped at load time.
+        if (repeatedSend && rowId == null && promptId != null && !prompt.raw.has("timestamp")
+                && predatesPrompt(primitiveField(row, "timestamp"), prompt.timestamp)) {
+            return null;
         }
         if (prompt.raw == null) {
             prompt.raw = SessionMessageOrchestrator.createDefaultUserRaw(prompt.content);
         }
         prompt.raw.addProperty("uuid", uuid);
-        return new UserUuidPatch(prompt.content, uuid, readClientMessageId(prompt.raw));
+        return new UserUuidPatch(prompt.content, uuid, promptId);
+    }
+
+    private static boolean predatesPrompt(String timestamp, long sentAt) {
+        if (timestamp == null) {
+            return false;
+        }
+        if (timestamp.matches("[0-9]{13}")) {
+            return Long.parseLong(timestamp) < sentAt;
+        }
+        try {
+            long millis = Instant.parse(timestamp).toEpochMilli();
+            // A seconds-only timestamp cannot order two sends within the same second.
+            return timestamp.matches(".*\\.[0-9]{3}.*") ? millis < sentAt : millis / 1000 < sentAt / 1000;
+        } catch (DateTimeParseException | ArithmeticException ignored) {
+            return false;
+        }
     }
 
     private void initializeSupplierDefaults() {

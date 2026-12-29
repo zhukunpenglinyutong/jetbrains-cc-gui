@@ -1045,10 +1045,11 @@ public class DaemonBridge {
                 if (taskSessionId != null && epoch != null
                         && task instanceof JsonObject snapshot && snapshot.get("tasks") instanceof JsonArray tasks
                         && "gemini_background_tasks_changed".equals(primitiveString(snapshot, "subtype"))) {
+                    GeminiTaskKey key = new GeminiTaskKey(taskSessionId, epoch);
                     if (tasks.isEmpty()) {
-                        context.geminiTasks.remove(epoch);
+                        context.geminiTasks.remove(key);
                     } else {
-                        context.geminiTasks.put(epoch, obj);
+                        context.geminiTasks.put(key, obj);
                     }
                 }
                 this.dispatchDaemonEvent(event, obj);
@@ -1189,10 +1190,9 @@ public class DaemonBridge {
                 if (this.daemonContext != context) {
                     continue;
                 }
-                JsonObject event = context == null ? null : context.geminiTasks.get(runtimeSessionEpoch);
-                boolean matches = event != null && context.isActive()
-                        && sessionId != null && sessionId.equals(primitiveString(event, "sessionId"));
-                this.dispatchDaemonEvent("task_event", matches
+                JsonObject event = context == null || !context.isActive() ? null
+                        : context.geminiTasks.get(new GeminiTaskKey(sessionId, runtimeSessionEpoch));
+                this.dispatchDaemonEvent("task_event", event != null
                         ? event : emptyGeminiTasks(sessionId, runtimeSessionEpoch));
                 return;
             }
@@ -1225,8 +1225,9 @@ public class DaemonBridge {
             this.dispatchDaemonEvent(CLAUDE_FOLLOW_UP_ACTIVITY, payload);
         }
         context.claudeFollowUps.clear();
-        context.geminiTasks.forEach((epoch, event) ->
-                this.dispatchDaemonEvent("task_event", emptyGeminiTasks(primitiveString(event, "sessionId"), epoch)));
+        for (GeminiTaskKey key : context.geminiTasks.keySet()) {
+            this.dispatchDaemonEvent("task_event", emptyGeminiTasks(key.sessionId(), key.epoch()));
+        }
         context.geminiTasks.clear();
     }
 
@@ -1678,6 +1679,9 @@ public class DaemonBridge {
         STOPPED
     }
 
+    /** Multiple agy conversations can report tasks during the same runtime epoch. */
+    private record GeminiTaskKey(String sessionId, String epoch) { }
+
     /** Owns all mutable state that must never cross a daemon generation boundary. */
     static final class DaemonGenerationContext {
         private final Process process;
@@ -1690,7 +1694,7 @@ public class DaemonBridge {
         private final ConcurrentHashMap<String, PendingRequest> pendingRequests =
                 new ConcurrentHashMap<>();
         // Guarded by the generation monitor for ordered live delivery and replay.
-        private final Map<String, JsonObject> geminiTasks = new HashMap<>();
+        private final Map<GeminiTaskKey, JsonObject> geminiTasks = new HashMap<>();
         private final Map<String, String> claudeFollowUps = new HashMap<>();
         private final Deque<String> recentStderrLines = new ArrayDeque<>();
         private final HeartbeatTimestamps heartbeatTimestamps;

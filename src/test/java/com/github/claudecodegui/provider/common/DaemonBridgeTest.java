@@ -10,6 +10,8 @@ import java.io.OutputStream;
 import java.io.PipedInputStream;
 import java.io.PipedOutputStream;
 import java.nio.charset.StandardCharsets;
+import java.util.HashSet;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.LinkedBlockingQueue;
@@ -86,7 +88,7 @@ public class DaemonBridgeTest {
 
     /** A reloaded page recovers only its own jobs and loses them with the daemon. */
     @Test
-    public void geminiTasksReplayByEpochAndClearOnStop() throws Exception {
+    public void geminiTasksReplayBySessionAndEpochAndClearOnStop() throws Exception {
         ControlledProcess process = new ControlledProcess(73);
         process.emitReady();
         DaemonBridge bridge = new DaemonBridge(null, null, null, new MutableTimeSource(0, nanos(0)),
@@ -100,10 +102,10 @@ public class DaemonBridgeTest {
         try {
             assertTrue(bridge.start());
             String snapshot = """
-                    {"type":"daemon","event":"task_event","sessionId":"s","runtimeSessionEpoch":"e","taskEvent":\
-                    {"subtype":"gemini_background_tasks_changed","session_id":"s","tasks":%s}}
+                    {"type":"daemon","event":"task_event","sessionId":"%1$s","runtimeSessionEpoch":"e","taskEvent":\
+                    {"subtype":"gemini_background_tasks_changed","session_id":"%1$s","tasks":%2$s}}
                     """.strip();
-            String running = snapshot.formatted("[{\"task_id\":\"job\"}]");
+            String running = snapshot.formatted("s", "[{\"task_id\":\"job\"}]");
             process.emitLine(running);
             JsonObject live = events.poll(2, TimeUnit.SECONDS);
             assertEquals(1, live.getAsJsonObject("taskEvent").getAsJsonArray("tasks").size());
@@ -124,18 +126,35 @@ public class DaemonBridgeTest {
             bridge.replayGeminiBackgroundTasks("s", "no-session");
             assertTrue(events.remove().getAsJsonObject("taskEvent").getAsJsonArray("tasks").isEmpty());
 
-            process.emitLine(snapshot.formatted("[]"));
+            // A second working directory can start a new session in the same epoch.
+            process.emitLine(snapshot.formatted("new", "[{\"task_id\":\"another-job\"}]"));
+            JsonObject next = events.poll(2, TimeUnit.SECONDS);
+            assertNotNull(next);
+            bridge.replayGeminiBackgroundTasks("s", "e");
+            assertEquals(live, events.remove());
+
+            process.emitLine(snapshot.formatted("s", "[]"));
             JsonObject finished = events.poll(2, TimeUnit.SECONDS);
             bridge.replayGeminiBackgroundTasks("s", "e");
             assertEquals(finished.get("taskEvent"), events.remove().get("taskEvent"));
+            bridge.replayGeminiBackgroundTasks("new", "e");
+            assertEquals(next, events.remove());
             process.emitLine(running);
             assertEquals(live, events.poll(2, TimeUnit.SECONDS));
         } finally {
             bridge.stop();
         }
-        JsonObject cleared = events.remove();
-        assertEquals("e", cleared.get("runtimeSessionEpoch").getAsString());
-        assertTrue(cleared.getAsJsonObject("taskEvent").getAsJsonArray("tasks").isEmpty());
+        assertEquals(2, events.size());
+        Set<String> clearedSessions = new HashSet<>();
+        for (JsonObject cleared : events) {
+            String sessionId = cleared.get("sessionId").getAsString();
+            JsonObject taskEvent = cleared.getAsJsonObject("taskEvent");
+            assertEquals("e", cleared.get("runtimeSessionEpoch").getAsString());
+            assertEquals(sessionId, taskEvent.get("session_id").getAsString());
+            assertTrue(taskEvent.getAsJsonArray("tasks").isEmpty());
+            clearedSessions.add(sessionId);
+        }
+        assertEquals(Set.of("s", "new"), clearedSessions);
     }
 
     /** Verifies that an idle daemon beyond the base timeout is considered stale. */

@@ -366,8 +366,10 @@ export const MessageList = memo(forwardRef<MessageListRevealHandle, MessageListP
     [messages, shouldCollapse, collapsedCount]
   );
   const activityChoices = useMemo(() => new Map<string, boolean>(), [sessionIdentity]);
-  const hasLiveTasks = useSyncExternalStore(subscribeBackgroundTasks,
-    () => currentProvider === 'gemini' && getBackgroundSnapshot('gemini', currentSessionId).tasks.length > 0);
+  const liveTasks = useSyncExternalStore(subscribeBackgroundTasks,
+    () => currentProvider === 'gemini' ? getBackgroundSnapshot('gemini', currentSessionId).tasks : undefined);
+  const taskStatuses = useMemo(() => liveTasks?.length
+    ? new Map(liveTasks.map(task => [task.taskId, task.status])) : undefined, [liveTasks]);
   const taskResults = currentProvider === 'gemini' ? findToolResult : undefined;
   const layoutCache = useMemo(() => new WeakMap<ClaudeMessage, { streaming: boolean; layout: AssistantLayout }>(),
     [getContentBlocks, sessionIdentity, currentProvider]);
@@ -380,13 +382,13 @@ export const MessageList = memo(forwardRef<MessageListRevealHandle, MessageListP
     const layout = assistantLayout(cached?.layout.blocks ?? getContentBlocks(message), streaming, currentProvider, block => {
       dependsOnReceipt = true;
       return taskResults?.(block.id, index, block);
-    }, hasLiveTasks);
+    }, taskStatuses);
     if (!dependsOnReceipt) layoutCache.set(message, { streaming, layout });
     return layout;
-  }), [visibleMessages, collapsedCount, streamingActive, messages.length, layoutCache, getContentBlocks, currentProvider, taskResults, hasLiveTasks]);
+  }), [visibleMessages, collapsedCount, streamingActive, messages.length, layoutCache, getContentBlocks, currentProvider, taskResults, taskStatuses]);
   const toolSignatureCache = useMemo(
     () => new WeakMap<ClaudeMessage, { messageIndex: number; signature: string }>(),
-    [getContentBlocks, findToolResult, currentSessionId, hasLiveTasks],
+    [getContentBlocks, findToolResult, currentSessionId, taskStatuses],
   );
   const requests = useRequestRecords(
     sessionIdentity, messageKeys, userTurnStartIndexes, timeline.layouts,

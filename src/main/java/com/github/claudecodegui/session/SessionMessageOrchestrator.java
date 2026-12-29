@@ -1270,12 +1270,8 @@ public class SessionMessageOrchestrator {
         if (historyMessage == null || !historyMessage.has("type") || !"user".equals(historyMessage.get("type").getAsString())) {
             return null;
         }
-        if (!historyMessage.has("uuid") || historyMessage.get("uuid").isJsonNull()) {
-            return null;
-        }
-
-        return ClaudeSession.patchUserPromptUuid(this.state.getMessagesReference(), this.extractMessageContentForMatching(historyMessage),
-                historyMessage.get("uuid").getAsString(), ClaudeSession.readClientMessageId(historyMessage));
+        return ClaudeSession.patchUserPromptUuid(this.state.getMessagesReference(),
+                this.extractMessageContentForMatching(historyMessage), historyMessage, null);
     }
 
     static JsonObject createDefaultUserRaw(String content) {

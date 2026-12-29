@@ -150,6 +150,11 @@ export function agyTaskAction(provider: string | undefined, name?: string, input
   return typeof action === 'string' ? action.toLowerCase() : '';
 }
 
+export function agyTaskId(input?: Record<string, unknown>): string | undefined {
+  const value = input?.TaskId ?? input?.taskId ?? input?.task_id;
+  return typeof value === 'string' ? value.trim() || undefined : undefined;
+}
+
 /**
  * Whether a content block is a tool_use that renders nothing in the message
  * list (plan snapshots, TaskCreate, polling, local Promise computations,

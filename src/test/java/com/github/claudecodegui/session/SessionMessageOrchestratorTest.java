@@ -153,6 +153,36 @@ public class SessionMessageOrchestratorTest {
         assertEquals(List.of("continue|uuid-2|cm-2"), callback.messageUuidPatches);
     }
 
+    @Test
+    public void staleHistoryCannotResolveTheSecondOfTwoUnconfirmedIdenticalPrompts() {
+        SessionState state = new SessionState();
+        state.setSessionId("session-1");
+        state.beginTurn("continue");
+        JsonObject first = this.addContinuePrompt(state, "cm-1");
+        Object turn = state.beginTurn("continue");
+        JsonObject second = this.addContinuePrompt(state, "cm-2");
+        state.getMessages().get(0).timestamp = 1764524100100L;
+        state.getMessages().get(1).timestamp = 1764524100456L;
+        RecordingCallback callback = new RecordingCallback();
+        RecordingHistoryAccess history = new RecordingHistoryAccess();
+        SessionMessageOrchestrator orchestrator = this.uuidOrchestrator(state, callback, history);
+
+        history.latestClaudeUserMessage = this.createHistoryUserMessage("uuid-1", "continue");
+        history.latestClaudeUserMessage.addProperty("timestamp", "2025-11-30T17:35:00.455Z");
+        orchestrator.updateUserMessageUuids(turn);
+        assertFalse(first.has("uuid"));
+        assertFalse(second.has("uuid"));
+        assertTrue(callback.messageUuidPatches.isEmpty());
+        assertTrue(history.latestClaudeUserMessageRequests.get() > 1);
+
+        // A timestamp rounded to the same second cannot distinguish the submissions.
+        history.latestClaudeUserMessage = this.createHistoryUserMessage("uuid-2", "continue");
+        history.latestClaudeUserMessage.addProperty("timestamp", "2025-11-30T17:35:00Z");
+        orchestrator.updateUserMessageUuids(turn);
+        assertEquals(List.of("continue|uuid-2|cm-2"), callback.messageUuidPatches);
+        assertFalse(first.has("uuid"));
+    }
+
     private JsonObject addContinuePrompt(SessionState state, String clientMessageId) {
         JsonObject raw = new JsonObject();
         raw.addProperty("clientMessageId", clientMessageId);

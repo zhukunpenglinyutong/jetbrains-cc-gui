@@ -1,6 +1,8 @@
 import { createContext } from 'react';
 import type { ClaudeContentBlock, ClaudeMessage, ToolResultBlock } from '../../types';
-import { agyTaskAction } from '../../utils/toolConstants';
+import type { BackgroundTask } from '../../utils/backgroundTasks';
+import { extractResultText } from '../../utils/subagentResult';
+import { agyTaskAction, agyTaskId } from '../../utils/toolConstants';
 import { groupBlocks, type ToolBlock, visibleBlocks, type ActivityGroup, type EditGroup, type GroupedBlock } from './groupBlocks';
 
 // Session-local choices survive a streaming fragment moving into a merged
@@ -13,9 +15,28 @@ export interface AssistantLayout {
   groups: GroupedBlock[];
 }
 
+type TaskStatuses = ReadonlyMap<string, BackgroundTask['status']>;
+
+// Only suppress a receipt when the panel already shows all of it. A list
+// may include finished jobs or output that the live snapshot never carries.
+function repeatsLiveStatus(result: ToolResultBlock, statuses: TaskStatuses, taskId?: string): boolean {
+  if (Array.isArray(result.content) && result.content.some(item => item?.type !== 'text')) return false;
+  const lines = extractResultText(result)?.split('\n').map(line => line.trim()).filter(Boolean);
+  if (!lines?.length) return false;
+  for (let index = 0; index < lines.length; index++) {
+    const named = /^Task:\s*(.+)$/i.exec(lines[index]);
+    if (named && taskId && named[1] !== taskId) return false;
+    const id = named?.[1] ?? taskId;
+    if (named) index++;
+    const status = /^(?:Status:\s*|still )?(running|waiting)$/i.exec(lines[index])?.[1];
+    if (!id || !status || statuses.get(id) !== status.toLowerCase()) return false;
+  }
+  return true;
+}
+
 export function assistantLayout(
   blocks: ClaudeContentBlock[], streaming: boolean, provider?: string,
-  resultFor?: (block: ToolBlock) => ToolResultBlock | null | undefined, hasLiveTasks = false,
+  resultFor?: (block: ToolBlock) => ToolResultBlock | null | undefined, taskStatuses?: TaskStatuses,
 ): AssistantLayout {
   let visible = visibleBlocks(blocks, streaming);
   if (provider === 'gemini') {
@@ -24,9 +45,11 @@ export function assistantLayout(
       const action = agyTaskAction(provider, block.name, block.input);
       if (action === undefined || (action && action !== 'list' && action !== 'status')) return true;
       const result = resultFor?.(block);
-      // A late failure always wins. Without a live list the receipt may be
-      // the only record of a task in history or standalone print mode.
-      return !!result?.is_error || (!hasLiveTasks && !!result?.content?.length);
+      if (result?.is_error) return true;
+      if (!result?.content?.length) return false;
+      const id = agyTaskId(block.input);
+      if (!taskStatuses || !action || (action === 'status' && !id)) return true;
+      return !repeatsLiveStatus(result, taskStatuses, id);
     });
   }
   return { blocks, visible, groups: groupBlocks(visible, provider) };

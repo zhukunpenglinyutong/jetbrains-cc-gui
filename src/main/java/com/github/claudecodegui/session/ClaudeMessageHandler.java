@@ -626,13 +626,6 @@ public class ClaudeMessageHandler implements MessageCallback {
                 return;
             }
 
-            // Extract uuid (used for rewind functionality)
-            String uuid = userMsg.has("uuid") ? userMsg.get("uuid").getAsString() : null;
-            if (uuid == null) {
-                LOG.debug("User message from SDK has no uuid, skipping update");
-                return;
-            }
-
             String userText = messageParser.extractMessageContent(userMsg);
             if (userText == null || userText.isEmpty()) {
                 LOG.debug("User message from SDK has no text content, skipping uuid patch");
@@ -640,7 +633,7 @@ public class ClaudeMessageHandler implements MessageCallback {
             }
 
             ClaudeSession.UserUuidPatch patch = ClaudeSession.patchUserPromptUuid(
-                    this.state.getMessagesReference(), userText, uuid, this.clientMessageId);
+                    this.state.getMessagesReference(), userText, userMsg, this.clientMessageId);
             if (patch != null) {
                 this.callbackHandler.notifyUserMessageUuidPatched(patch.content(), patch.uuid(), patch.clientMessageId());
             }

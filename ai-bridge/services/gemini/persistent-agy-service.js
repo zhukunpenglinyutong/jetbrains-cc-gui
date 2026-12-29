@@ -4,6 +4,7 @@ import { AsyncResource } from 'node:async_hooks';
 import { execFile } from 'node:child_process';
 import { homedir } from 'node:os';
 import { resolve } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import { promisify } from 'node:util';
 import {
   AgyAcpClient,
@@ -64,6 +65,7 @@ const runtimes = new Map();
 const execFileAsync = promisify(execFile);
 const ACP_MIN_VERSION = '1.5.0';
 const CANCEL_GRACE_MS = 2000;
+const TASK_RECEIPT_GRACE_MS = 50;
 
 // Keep warm `agy acp` processes alive across idle gaps so subsequent turns avoid
 // cold-starting the Antigravity language server, then reap after 5 minutes idle.
@@ -80,8 +82,12 @@ function resolveSandboxFlag(params = {}) {
   return Boolean(params?.geminiSandbox ?? params?.sandbox);
 }
 
+function runtimeEpoch(params) {
+  return String(params.runtimeSessionEpoch || params.epoch || 'default').trim() || 'default';
+}
+
 export function makeRuntimeKey(params = {}) {
-  const epoch = String(params.runtimeSessionEpoch || params.epoch || 'default').trim() || 'default';
+  const epoch = runtimeEpoch(params);
   const workCwd = selectWorkingDirectory(params.cwd);
   const { posture } = resolveAgyAcpModeSpec(params.permissionMode, {
     sandbox: resolveSandboxFlag(params),
@@ -266,8 +272,33 @@ export function createAgyAcpTurnHandler({
 } = {}) {
   const openTools = new Map(); // toolCallId -> { name, inputJson, status }
   const settledTools = new Set(priorSettledTools || []);
+  const pendingTaskResults = new Map();
+  let taskReceiptTimer;
+  let taskReceiptDeadline = 0;
   let streamedText = '';
   let hasContextUsage = false;
+
+  const storedOutput = (...args) => {
+    try {
+      return resolveToolOutput(...args) || '';
+    } catch {
+      return '';
+    }
+  };
+
+  // Give a batch of terminal calls one short window to settle in order.
+  // A missing row must not block other results during a long prompt.
+  const flushTaskResults = (final) => {
+    clearTimeout(taskReceiptTimer);
+    taskReceiptTimer = undefined;
+    const batch = Symbol();
+    for (const [toolUseId, { output, status, isError }] of pendingTaskResults) {
+      const content = output || storedOutput(toolUseId, batch);
+      if (!content && !final) continue;
+      pendingTaskResults.delete(toolUseId);
+      emitToolResult({ toolUseId, content: content || (isError ? status : ''), isError });
+    }
+  };
 
   const handleNotification = (method, params) => {
     if (method !== 'session/update' || !params || typeof params !== 'object') return;
@@ -308,6 +339,15 @@ export function createAgyAcpTurnHandler({
 
     if (kind === 'tool_call' || kind === 'tool_call_update') {
       const toolCallId = String(update.toolCallId || update.tool_call_id || '').trim();
+      const pending = pendingTaskResults.get(toolCallId);
+      if (pending) {
+        pending.output ||= extractAcpToolOutput(update);
+        if (pending.output && !taskReceiptTimer) {
+          pendingTaskResults.delete(toolCallId);
+          emitToolResult({ toolUseId: toolCallId, content: pending.output, isError: pending.isError });
+        }
+        return;
+      }
       if (!toolCallId || settledTools.has(toolCallId)) return;
 
       const existing = openTools.get(toolCallId);
@@ -345,16 +385,24 @@ export function createAgyAcpTurnHandler({
         openTools.delete(toolCallId);
         const isError = status === 'failed' || status === 'error' || status === 'cancelled' || status === 'canceled';
         let output = extractAcpToolOutput(update);
-        if (!output && typeof resolveToolOutput === 'function') {
+        if (typeof resolveToolOutput === 'function') {
           const normalizedTool = name.toLowerCase().replace(/[ -]/g, '_');
           const subagent = normalizedTool === 'invoke_subagent' || normalizedTool === 'manage_subagent'
             || normalizedTool === 'manage_subagents';
-          if (normalizedTool === 'manage_task' || (!isError && subagent)) {
-            try {
-              output = resolveToolOutput(toolCallId) || '';
-            } catch {
-              output = '';
+          if (normalizedTool === 'manage_task') {
+            // ACP can finish before the WAL commit. Accept richer updates
+            // without replaying the tool use.
+            if (!taskReceiptTimer) output ||= storedOutput(toolCallId);
+            if (!output || taskReceiptTimer) {
+              pendingTaskResults.set(toolCallId, { output, isError, status });
+              if (!taskReceiptTimer) {
+                taskReceiptDeadline = performance.now() + TASK_RECEIPT_GRACE_MS;
+                taskReceiptTimer = setTimeout(() => flushTaskResults(false), TASK_RECEIPT_GRACE_MS).unref();
+              }
+              return;
             }
+          } else if (!isError && subagent) {
+            output ||= storedOutput(toolCallId);
           }
         }
         emitToolResult({ toolUseId: toolCallId, content: output || (isError ? status : ''), isError });
@@ -363,6 +411,7 @@ export function createAgyAcpTurnHandler({
   };
 
   const flushUnresolvedTools = (reason = 'interrupted', { turnCompleted = false } = {}) => {
+    flushTaskResults(true);
     for (const [toolCallId, info] of openTools) {
       if (settledTools.has(toolCallId)) continue;
       settledTools.add(toolCallId);
@@ -383,6 +432,7 @@ export function createAgyAcpTurnHandler({
   return {
     handleNotification,
     flushUnresolvedTools,
+    taskReceiptDelay: () => taskReceiptTimer ? Math.max(0, taskReceiptDeadline - performance.now()) : 0,
     getStreamedText: () => streamedText,
     hasContextUsage: () => hasContextUsage,
   };
@@ -394,42 +444,61 @@ export function createAgyAcpTurnHandler({
 
 const TASK_RETRY_DELAYS = [1000, 2000, 4000, 8000];
 
-// Each working directory owns an ACP process. The page replaces the entire
-// session list on every event, so include jobs from the other directories.
+// Each event replaces the whole list. Keep one contribution per ACP monitor
+// or temporary print turn, including while the other transport is active.
+const activeTaskSources = new Set();
+
+function createTaskSource(epoch, publish) {
+  const source = { epoch, sessionId: '', tasks: [] };
+  const replace = (sessionId, tasks) => {
+    if (source.sessionId !== sessionId && source.tasks.length) replace(source.sessionId, []);
+    if (JSON.stringify(source.tasks) === JSON.stringify(tasks)) return;
+    source.sessionId = sessionId;
+    source.tasks = tasks;
+    if (tasks.length) activeTaskSources.add(source);
+    else activeTaskSources.delete(source);
+    const all = [];
+    for (const entry of activeTaskSources) {
+      if (entry.epoch === epoch && entry.sessionId === sessionId) all.push(...entry.tasks);
+    }
+    publish(sessionId, all);
+  };
+  return {
+    replace,
+    get active() { return source.tasks.length > 0; },
+    clear() { if (source.tasks.length) replace(source.sessionId, []); },
+  };
+}
+
 function createBackgroundTaskMonitor(runtime, cliHome, afterIdx, publish) {
   const { sessionId, epoch } = runtime;
   const callIds = new Set();
-  let tasks = [];
+  const source = createTaskSource(epoch, publish);
   let timer;
+  let nextPollAt;
   let signature;
   let observedThisTurn = false;
   let retryIndex = TASK_RETRY_DELAYS.length;
   let closed = false;
-  const replace = next => {
-    if (JSON.stringify(tasks) === JSON.stringify(next)) return;
-    tasks = next;
-    const all = [];
-    for (const rt of runtimes.values()) {
-      const monitor = rt.live.backgroundTasks;
-      if (rt.epoch === epoch && monitor?.sessionId === sessionId) all.push(...monitor.tasks);
-    }
-    publish(sessionId, all);
-  };
   const schedule = () => {
-    clearTimeout(timer);
     if (closed) return;
-    const watching = tasks.length || observedThisTurn;
-    const delay = watching ? 1000 : TASK_RETRY_DELAYS[retryIndex];
+    const delay = source.active || observedThisTurn ? 1000 : TASK_RETRY_DELAYS[retryIndex];
     if (!delay) return;
+    // New calls can accelerate a slow retry, but cannot postpone an earlier poll.
+    const due = Date.now() + delay;
+    if (timer && nextPollAt <= due) return;
+    clearTimeout(timer);
+    nextPollAt = due;
     timer = setTimeout(() => {
-      if (!watching) retryIndex++;
+      timer = undefined;
+      if (!source.active && !observedThisTurn) retryIndex++;
       refresh();
     }, delay).unref();
   };
   const update = (next, stamp) => {
     if (closed) return;
     signature = stamp;
-    replace(next);
+    source.replace(sessionId, next);
   };
   const refresh = () => {
     if (closed || !callIds.size) return false;
@@ -441,7 +510,7 @@ function createBackgroundTaskMonitor(runtime, cliHome, afterIdx, publish) {
     }
     schedule();
     // A quiet job still owns the ACP process. Failed reads must not pin it forever.
-    if (!tasks.length || !stamp || stamp !== signature) return false;
+    if (!source.active || !stamp || stamp !== signature) return false;
     runtime.lastUsedAt = Date.now();
     return true;
   };
@@ -449,7 +518,6 @@ function createBackgroundTaskMonitor(runtime, cliHome, afterIdx, publish) {
     sessionId,
     afterIdx,
     callIds,
-    get tasks() { return tasks; },
     observe(id, name) {
       if (closed || callIds.has(id) || !/^(run[ _-]command|schedule)$/i.test(name)) return;
       callIds.add(id);
@@ -467,7 +535,7 @@ function createBackgroundTaskMonitor(runtime, cliHome, afterIdx, publish) {
     close() {
       closed = true;
       clearTimeout(timer);
-      replace([]);
+      source.clear();
     },
   };
 }
@@ -505,7 +573,7 @@ async function acquireRuntime(params, { clientFactory = null, signal } = {}) {
   }
 
   const workCwd = selectWorkingDirectory(params.cwd);
-  const epoch = String(params.runtimeSessionEpoch || params.epoch || 'default').trim() || 'default';
+  const epoch = runtimeEpoch(params);
   const modeSpec = resolveAgyAcpModeSpec(params.permissionMode, {
     sandbox: resolveSandboxFlag(params),
   });
@@ -675,7 +743,12 @@ export async function sendMessagePersistent(
     }
     signal?.throwIfAborted();
     if (!runtime) {
-      return await sendPrint({ ...params, message, sandbox }, { signal, onBackgroundTasks });
+      const source = onBackgroundTasks && createTaskSource(runtimeEpoch(params), onBackgroundTasks);
+      try {
+        return await sendPrint({ ...params, message, sandbox }, { signal, onBackgroundTasks: source?.replace });
+      } finally {
+        source?.clear();
+      }
     }
     runtime.sessionId = wantedSessionId;
     runtime.sessionReady = false;
@@ -777,17 +850,18 @@ export async function sendMessagePersistent(
     // Batch-cache SQLite tool results within the turn so parallel subagents flushed in
     // the same WAL commit share a single snapshot copy instead of copying the DB N times.
     const turnToolResultCache = new Map();
+    let lastReceiptBatch;
     turnHandler = createAgyAcpTurnHandler({
       showThinking,
       priorSettledTools,
       backgroundTasks: runtime.live.backgroundTasks,
       onToolSettled: (toolCallId) => runtime.settledToolCallIds.add(toolCallId),
-      resolveToolOutput: (toolCallId) => {
-        if (turnToolResultCache.has(toolCallId)) {
-          return turnToolResultCache.get(toolCallId);
-        }
-        for (const [id, text] of readStoredToolResultsSince(sessionId, cliHome, startIndex)) {
-          turnToolResultCache.set(id, text);
+      resolveToolOutput: (toolCallId, batch) => {
+        if (!turnToolResultCache.has(toolCallId) && (!batch || batch !== lastReceiptBatch)) {
+          lastReceiptBatch = batch;
+          for (const [id, text] of readStoredToolResultsSince(sessionId, cliHome, startIndex)) {
+            turnToolResultCache.set(id, text);
+          }
         }
         return turnToolResultCache.get(toolCallId) || '';
       },
@@ -858,6 +932,9 @@ export async function sendMessagePersistent(
       turnHandler.flushUnresolvedTools('cancelled');
       return { outcome: 'cancelled', sessionId };
     }
+
+    const receiptDelay = turnHandler.taskReceiptDelay();
+    if (receiptDelay > 0) await delay(receiptDelay, undefined, { signal: signal ?? undefined });
 
     const monitor = runtime.live.backgroundTasks;
     const stamp = monitor && getConversationDbSignature(sessionId, cliHome);

@@ -80,14 +80,54 @@ describe('shared inline transcript', () => {
     expect(container.textContent).not.toContain('Manage Task');
   });
 
-  it('keeps the query receipt available without a live list', () => {
-    const messages = [assistant(tool('check', 'manage_task', { Action: 'status' }))];
-    const { container } = render(view(messages, 'gemini', false, () => ({ type: 'tool_result', content: 'Build finished' })));
-    fireEvent.click(container.querySelector('.task-header')!);
-    expect(container.textContent).toContain('Build finished');
-    act(() => { receiveBackgroundTasks({ subtype: 'gemini_background_tasks_changed', session_id: 'one',
-      tasks: [{ task_id: 'job', task_type: 'run_command', description: 'Build' }] }, 'one'); });
+  it('hides only the current task status and restores its receipt when another job replaces it', () => {
+    const messages = [assistant(tool('check', 'manage_task', { Action: 'status', TaskId: 'job' }))];
+    const { container } = render(view(messages, 'gemini', false, () => ({
+      type: 'tool_result', content: 'Task: job\nStatus: RUNNING',
+    })));
+    const showJob = (task_id: string) => act(() => {
+      receiveBackgroundTasks({ subtype: 'gemini_background_tasks_changed', session_id: 'one',
+        tasks: [{ task_id, task_type: 'run_command', description: 'Build' }] }, 'one');
+    });
+    expect(container.querySelectorAll('.inline-tool')).toHaveLength(1);
+    showJob('job');
     expect(container.querySelector('.inline-tool')).toBeNull();
+    showJob('job-2');
+    fireEvent.click(container.querySelector('.task-header')!);
+    expect(container.textContent).toContain('Status: RUNNING');
+    showJob('job');
+    expect(container.querySelector('.inline-tool')).toBeNull();
+  });
+
+  it.each([
+    [{ Action: 'status', TaskId: 'old' }, 'Build finished, exit code 17'],
+    [{ Action: 'status', TaskId: 'job' }, 'Status: RUNNING\nBuild output'],
+    [{ Action: 'status' }, 'Build finished'],
+    [{ Action: 'list' }, 'Task: job\nStatus: RUNNING\nTask: old\nStatus: DONE'],
+  ] as const)('keeps the %j query receipt when the panel omits information', (input, content) => {
+    receiveBackgroundTasks({ subtype: 'gemini_background_tasks_changed', session_id: 'one',
+      tasks: [{ task_id: 'job', task_type: 'run_command', description: 'Build' }] }, 'one');
+    const messages = [assistant(tool('check', 'manage_task', input))];
+    const { container } = render(view(messages, 'gemini', false, () => ({ type: 'tool_result', content })));
+    fireEvent.click(container.querySelector('.task-header')!);
+    expect(container.textContent).toContain(content);
+  });
+
+  it('collapses a list only while every task and status matches the panel', () => {
+    const messages = [assistant(tool('check', 'manage_task', { Action: 'list' }))];
+    const { container } = render(view(messages, 'gemini', false, () => ({
+      type: 'tool_result', content: [{ type: 'text', text: 'Task: build\nStatus: RUNNING\nTask: timer\nStatus: WAITING' }],
+    })));
+    const update = (status: string) => act(() => {
+      receiveBackgroundTasks({ subtype: 'gemini_background_tasks_changed', session_id: 'one', tasks: [
+        { task_id: 'build', task_type: 'run_command', description: 'Build' },
+        { task_id: 'timer', task_type: 'schedule', description: 'Timer', status },
+      ] }, 'one');
+    });
+    update('waiting');
+    expect(container.querySelector('.inline-tool')).toBeNull();
+    update('running');
+    expect(container.querySelectorAll('.inline-tool')).toHaveLength(1);
   });
 
   it.each([
