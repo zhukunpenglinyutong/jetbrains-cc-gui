@@ -1,6 +1,7 @@
 package com.github.claudecodegui.cache;
 
 import com.github.claudecodegui.bridge.NodeDetector;
+import com.github.claudecodegui.provider.codex.CodexRollout;
 import com.github.claudecodegui.util.TextSanitizer;
 import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
@@ -482,9 +483,7 @@ public class SessionIndexManager {
             // Count files first (recursive walk for nested year/month/day structure)
             long currentFileCount;
             try (Stream<Path> paths = Files.walk(sessionsDir)) {
-                currentFileCount = paths
-                        .filter(Files::isRegularFile)
-                        .filter(p -> p.toString().endsWith(".jsonl"))
+                currentFileCount = paths.filter(CodexRollout::isPreferredFile)
                         .count();
             }
 

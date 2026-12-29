@@ -4,7 +4,10 @@ import com.github.claudecodegui.provider.common.SessionLiteReader;
 import com.google.gson.Gson;
 import com.google.gson.JsonObject;
 
+import java.io.IOException;
+import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.attribute.BasicFileAttributes;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -76,18 +79,36 @@ public class CodexSessionLiteReader {
      * @return CodexLiteSessionInfo or null if should be filtered
      */
     public CodexLiteSessionInfo readSessionLite(Path sessionPath) {
-        SessionLiteReader.LiteSessionFile lite = this.liteReader.readSessionLite(sessionPath);
+        SessionLiteReader.LiteSessionFile lite = CodexRollout.compressed(sessionPath)
+                ? readCompressedHead(sessionPath) : this.liteReader.readSessionLite(sessionPath);
         if (lite == null) {
             return null;
         }
 
-        String fileName = sessionPath.getFileName().toString();
+        String fileName = CodexRollout.plainName(sessionPath);
         String sessionId = this.extractSessionId(fileName);
         if (sessionId == null) {
             return null;
         }
 
         return this.parseSessionInfoFromLite(sessionId, lite);
+    }
+
+    // Codex metadata only needs the head. Never seek in Zstd data or unpack a file to disk.
+    private SessionLiteReader.LiteSessionFile readCompressedHead(Path path) {
+        try (var reader = CodexRollout.open(path)) {
+            BasicFileAttributes attrs = Files.readAttributes(path, BasicFileAttributes.class);
+            char[] head = new char[SessionLiteReader.LITE_READ_BUF_SIZE];
+            int length = 0;
+            int n;
+            while (length < head.length && (n = reader.read(head, length, head.length - length)) != -1) {
+                length += n;
+            }
+            return new SessionLiteReader.LiteSessionFile(attrs.lastModifiedTime().toMillis(), attrs.size(),
+                    new String(head, 0, length), "");
+        } catch (IOException ignored) {
+            return null; // The index service retries with the full parser.
+        }
     }
 
     /**

@@ -12,6 +12,7 @@ import com.google.gson.JsonParser;
 import com.intellij.openapi.application.ApplicationManager;
 import com.intellij.openapi.diagnostic.Logger;
 
+import java.io.IOException;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
 
@@ -101,7 +102,14 @@ class HistoryExportService {
             return parseMessages(reader.getSessionMessagesAsJson(cwd, sessionId));
         }
         return switch (cli) {
-            case CODEX -> parseMessages(readers.codex().getSessionMessagesAsJson(sessionId));
+            case CODEX -> {
+                JsonArray messages = new JsonArray();
+                readers.codex().forEachSessionMessage(sessionId, messages::add);
+                if (messages.isEmpty()) {
+                    throw new IOException("Empty Codex transcript");
+                }
+                yield messages;
+            }
             case DSH -> toJsonArray(readers.dsh().getSessionMessages(sessionId, projectPath, () -> false));
             case GEMINI -> toJsonArray(readers.gemini().getSessionMessages(sessionId, projectPath));
             case GROK -> toJsonArray(readers.grok().getSessionMessages(sessionId, projectPath));

@@ -378,6 +378,27 @@ public class HistoryDeleteServiceTest {
     }
 
     @Test
+    public void mixedCodexBatchReportsOnlyRolloutsActuallyRemoved() throws Exception {
+        Path home = temporaryFolder.newFolder().toPath();
+        Path sessions = Files.createDirectories(home.resolve(".codex/sessions"));
+        Path plain = Files.writeString(sessions.resolve("rollout-plain.jsonl"), "{}");
+        Path compressed = Files.write(sessions.resolve("rollout-saved.jsonl.zst"),
+                com.github.luben.zstd.Zstd.compress("{}".getBytes(StandardCharsets.UTF_8)));
+        HandlerContext context = new HandlerContext(null, null, null, null, null);
+        RecordingDeleteService service = new RecordingDeleteService(context, new RecordingHistoryLoadService(context));
+        var batch = request("codex", "plain", "missing", "saved");
+        service.runGuardedDeletion(batch, "batch deletion", release ->
+                HistoryDeleteService.deleteCodexSessions(batch.sessionIds(), home).failedSessionIds());
+
+        assertEquals("DELETE_FAILED", service.awaitResult());
+        assertEquals(List.of("plain", "saved"), service.deletedIds);
+        assertFalse(Files.exists(plain));
+        assertFalse(Files.exists(compressed));
+        assertEquals(batch.sessionIds(), List.copyOf(
+                HistoryDeleteService.deleteCodexSessions(batch.sessionIds(), home).failedSessionIds()));
+    }
+
+    @Test
     public void partlyDeletedCodexFilesAreReportedAsAFailureForThoseSessionsOnly() throws Exception {
         HandlerContext context = new HandlerContext(null, null, null, null, null);
         RecordingDeleteService service = new RecordingDeleteService(context, new RecordingHistoryLoadService(context));

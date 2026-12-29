@@ -46,7 +46,7 @@ class CodexHistorySessionService {
         List<CodexHistoryReader.CodexMessage> messages = new ArrayList<>();
         Path sessionFile;
         try {
-            sessionFile = findSessionFile(sessionId);
+            sessionFile = findSessionFile(sessionId, () -> false, true);
         } catch (IOException e) {
             LOG.error("[CodexHistoryReader] Failed to locate session file: " + e.getMessage(), e);
             return gson.toJson(messages);
@@ -74,7 +74,7 @@ class CodexHistorySessionService {
     int forEachSessionMessage(String sessionId, BooleanSupplier cancellation,
                               Consumer<CodexHistoryReader.CodexMessage> consumer) throws IOException {
         checkCancellation(cancellation);
-        Path sessionFile = findSessionFile(sessionId, cancellation);
+        Path sessionFile = findSessionFile(sessionId, cancellation, true);
         if (sessionFile == null) {
             throw new java.nio.file.NoSuchFileException(sessionId);
         }
@@ -84,7 +84,8 @@ class CodexHistorySessionService {
     private int readSessionFile(Path sessionFile, BooleanSupplier cancellation,
                                 Consumer<CodexHistoryReader.CodexMessage> consumer) throws IOException {
         int messageCount = 0;
-        try (BufferedReader reader = Files.newBufferedReader(sessionFile, StandardCharsets.UTF_8)) {
+        boolean compressed = CodexRollout.compressed(sessionFile);
+        try (BufferedReader reader = CodexRollout.open(sessionFile)) {
             String line;
             while ((line = reader.readLine()) != null) {
                 checkCancellation(cancellation);
@@ -107,6 +108,9 @@ class CodexHistorySessionService {
                 } catch (CancellationException e) {
                     throw e;
                 } catch (Exception e) {
+                    if (compressed) {
+                        throw new IOException("Invalid compressed Codex transcript", e);
+                    }
                     LOG.debug("[CodexHistoryReader] Failed to parse message: " + e.getMessage());
                 }
             }
@@ -186,23 +190,24 @@ class CodexHistorySessionService {
     }
 
     Path findSessionFile(String sessionId) throws IOException {
-        return findSessionFile(sessionId, () -> false);
+        // Byte-range readers need a seekable, uncompressed file.
+        return findSessionFile(sessionId, () -> false, false);
     }
 
-    private Path findSessionFile(String sessionId, BooleanSupplier cancellation) throws IOException {
+    private Path findSessionFile(String sessionId, BooleanSupplier cancellation, boolean allowCompressed) throws IOException {
         if (!Files.exists(sessionsDir)) {
             return null;
         }
 
         try (Stream<Path> paths = Files.walk(sessionsDir)) {
-            // Use contains() to match both UUID-based session IDs (from session_meta.id)
-            // and full filename-based IDs. The Codex SDK thread ID (UUID) is embedded
-            // in the filename (e.g., rollout-2026-04-01T14-57-29-<UUID>.jsonl).
             return paths
                     .peek(path -> checkCancellation(cancellation))
-                    .filter(Files::isRegularFile)
-                    .filter(path -> path.toString().endsWith(".jsonl"))
-                    .filter(path -> path.getFileName().toString().contains(sessionId))
+                    .filter(path -> allowCompressed || !CodexRollout.compressed(path))
+                    .filter(path -> {
+                        String name = CodexRollout.plainName(path);
+                        return name.equals(sessionId + ".jsonl") || name.endsWith("-" + sessionId + ".jsonl");
+                    })
+                    .filter(CodexRollout::isPreferredFile)
                     .findFirst()
                     .orElse(null);
         }
