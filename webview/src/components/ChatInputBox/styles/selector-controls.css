@@ -49,8 +49,31 @@
 
 .model-config-dropdown {
   min-width: 280px;
+}
+
+.model-config-dropdown,
+.config-dropdown,
+.config-dropdown-actions {
   display: flex;
   flex-direction: column;
+}
+
+/* Only the rows without flyouts can scroll without clipping a submenu. */
+.config-dropdown-actions {
+  overflow-y: auto;
+}
+
+/* Weight the narrow dividers more heavily than the action group when shrinking. */
+.config-dropdown > .selector-divider,
+.config-dropdown-actions > .selector-divider {
+  flex: 0 6 9px;
+  min-height: 1px;
+  margin: 0;
+  background: linear-gradient(var(--dropdown-border), var(--dropdown-border)) center / 100% 1px no-repeat;
+}
+
+.config-dropdown-actions > .selector-divider {
+  opacity: 0.5;
 }
 
 /* Keep the function rows visible while the model list yields to short viewports. */
@@ -199,10 +222,23 @@
   transition: background 0.1s;
 }
 
-/* Menu rows already provide spacing around the shared settings preview button. */
-.selector-option > [data-preview] {
-  min-height: 0;
+/* Keep single-line actions aligned across fonts without clipping wrapped labels. */
+.model-config-dropdown > .selector-option,
+.config-dropdown-actions > .selector-option,
+.selector-option:has(> [data-preview]) {
+  min-height: 29px;
+  flex-shrink: 0;
+}
+
+/* Move the row's vertical padding inside the preview's click target. */
+.selector-option:has(> [data-preview]) {
   padding-block: 0;
+}
+
+.selector-option > [data-preview] {
+  align-self: stretch;
+  min-height: 0;
+  padding-block: 6px;
   font: inherit;
 }
 

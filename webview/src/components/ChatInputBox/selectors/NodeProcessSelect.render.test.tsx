@@ -23,7 +23,7 @@ vi.mock('../../../utils/nodeProcessCapabilities', () => ({
 }));
 
 vi.mock('../../../utils/viewport', () => ({
-  getAppViewport: () => ({ left: 0, top: 0, width: 410, height: 700 }),
+  getAppViewport: () => ({ left: 0, top: 0, width: 410, height: 700, fixedPosDivisor: 1 }),
 }));
 
 function rect(left: number, right: number, width = right - left, top = 0, height = 200): DOMRect {

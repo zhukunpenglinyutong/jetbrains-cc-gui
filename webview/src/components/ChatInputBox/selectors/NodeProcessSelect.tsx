@@ -89,15 +89,17 @@ export const NodeProcessSelect = ({ embedded = false, onClose, onToast }: NodePr
     const viewport = getAppViewport();
     const parentRect = parent.getBoundingClientRect();
     const nodeRect = node.getBoundingClientRect();
+    // CSS offsets and scrollHeight use layout pixels, while DOMRects include app zoom.
+    const scale = viewport.fixedPosDivisor;
     const nextLayout = getEmbeddedNodeProcessDropdownLayout({
       parentRect: {
-        left: parentRect.left - viewport.left,
-        right: parentRect.right - viewport.left,
-        top: parentRect.top - viewport.top,
+        left: (parentRect.left - viewport.left) / scale,
+        right: (parentRect.right - viewport.left) / scale,
+        top: (parentRect.top - viewport.top) / scale,
       },
-      viewportWidth: viewport.width,
-      viewportHeight: viewport.height,
-      dropdownHeight: Math.max(nodeRect.height, node.scrollHeight),
+      viewportWidth: viewport.width / scale,
+      viewportHeight: viewport.height / scale,
+      dropdownHeight: Math.max(nodeRect.height / scale, node.scrollHeight),
     });
 
     setEmbeddedLayout((current) => (
