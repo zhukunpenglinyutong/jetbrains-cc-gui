@@ -2829,6 +2829,8 @@
     "tooltipFull": "Rewrite prompt to provide more context and improve agent responses",
     "shortcut": "⌘/",
     "enhancing": "プロンプトを強化中...",
+    "failed": "プロンプトの強化に失敗しました",
+    "partialResult": "強化されたプロンプトは未完成です。",
     "originalPrompt": "元のプロンプト",
     "enhancedPrompt": "強化されたプロンプト",
     "useEnhanced": "強化版を使用",

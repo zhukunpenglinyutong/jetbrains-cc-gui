@@ -2837,6 +2837,8 @@
     "tooltipFull": "Rewrite prompt to provide more context and improve agent responses",
     "shortcut": "⌘/",
     "enhancing": "Enhancing prompt...",
+    "failed": "प्रॉम्प्ट सुधार विफल रहा",
+    "partialResult": "सुधारा गया प्रॉम्प्ट अधूरा है।",
     "originalPrompt": "Original Prompt",
     "enhancedPrompt": "Enhanced Prompt",
     "useEnhanced": "Use Enhanced",

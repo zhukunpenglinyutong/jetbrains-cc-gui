@@ -233,6 +233,15 @@
   font-size: 14px;
 }
 
+.prompt-enhancer-feedback {
+  padding: 8px 12px;
+  border: 1px solid var(--dropdown-border);
+  border-radius: 6px;
+  color: var(--text-primary);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
 .prompt-text {
   padding: 12px;
   border-radius: 6px;
@@ -317,10 +326,19 @@
 
 .prompt-enhancer-footer {
   display: flex;
+  flex-wrap: wrap;
+  flex-shrink: 0;
   justify-content: flex-end;
   gap: 10px;
   padding: 16px 20px;
   border-top: 1px solid var(--dropdown-border);
+}
+
+.prompt-enhancer-partial-warning {
+  flex-basis: 100%;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-primary);
 }
 
 .prompt-enhancer-btn {

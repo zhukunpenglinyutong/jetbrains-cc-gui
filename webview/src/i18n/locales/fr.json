@@ -2844,6 +2844,8 @@
     "tooltipFull": "Rewrite prompt to provide more context and improve agent responses",
     "shortcut": "⌘/",
     "enhancing": "Enhancing prompt...",
+    "failed": "Échec de l’amélioration",
+    "partialResult": "La requête améliorée est incomplète.",
     "originalPrompt": "Original Prompt",
     "enhancedPrompt": "Enhanced Prompt",
     "useEnhanced": "Use Enhanced",

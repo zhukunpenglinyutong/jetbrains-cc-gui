@@ -5,6 +5,7 @@ import com.github.claudecodegui.handler.core.HandlerContext;
 
 import com.github.claudecodegui.bridge.EnvironmentConfigurator;
 import com.github.claudecodegui.bridge.NodeDetector;
+import com.github.claudecodegui.bridge.ProcessErrorMarker;
 import com.github.claudecodegui.bridge.ProcessManager;
 import com.google.gson.Gson;
 import com.google.gson.JsonObject;
@@ -133,8 +134,10 @@ public class PromptEnhancerHandler extends BaseMessageHandler {
      */
     private void handleEnhancePrompt(String content) {
         CompletableFuture.runAsync(() -> {
+            String requestId = null;
             try {
                 JsonObject payload = gson.fromJson(content, JsonObject.class);
+                requestId = readOptionalString(payload, "requestId");
                 String originalPrompt = payload.has("prompt") ? payload.get("prompt").getAsString() : "";
                 String legacyModel = payload.has("model") ? payload.get("model").getAsString() : null;
                 // Current chat selection — used in auto mode so enhancer follows the chat model.
@@ -142,7 +145,7 @@ public class PromptEnhancerHandler extends BaseMessageHandler {
                 String chatModel = readOptionalString(payload, "chatModel");
 
                 if (originalPrompt.isEmpty()) {
-                    sendEnhanceResult(false, "", "Prompt is empty", true, null);
+                    sendEnhanceResult(requestId, false, "", "Prompt is empty", true, null);
                     return;
                 }
 
@@ -194,34 +197,34 @@ public class PromptEnhancerHandler extends BaseMessageHandler {
                 // Push usage meta immediately so the dialog can show mode/CLI/model
                 // while the enhancement is still running.
                 JsonObject usageMeta = buildUsageMeta(promptEnhancerConfig, chatProvider, chatModel);
-                sendEnhanceResult(true, "", null, false, usageMeta);
+                sendEnhanceResult(requestId, true, "", null, false, usageMeta);
 
                 EnhanceOutcome outcome = callAIForEnhancement(
                         originalPrompt, legacyModel, contextObj, promptEnhancerConfig,
-                        chatProvider, chatModel);
+                        chatProvider, chatModel, requestId);
 
                 if (outcome.success && outcome.text != null && !outcome.text.isEmpty()) {
                     LOG.info("[PromptEnhancer] Enhancement successful"
                             + (outcome.partial ? " (partial)" : ""));
                     // Surface partial-cause (e.g. timeout) so the user knows the
                     // result was truncated instead of silently accepting it.
-                    sendEnhanceResult(true, outcome.text,
+                    sendEnhanceResult(requestId, true, outcome.text,
                             outcome.partial ? outcome.error : null, true, usageMeta);
                 } else if (outcome.text != null && !outcome.text.isEmpty()) {
                     // Failed but we already streamed partial text — keep it usable.
                     LOG.warn("[PromptEnhancer] Enhancement incomplete: " + outcome.error);
-                    sendEnhanceResult(true, outcome.text, outcome.error, true, usageMeta);
+                    sendEnhanceResult(requestId, true, outcome.text, outcome.error, true, usageMeta);
                 } else {
                     LOG.warn("[PromptEnhancer] Enhancement failed: "
                             + (outcome.error != null ? outcome.error : "empty result returned"));
-                    sendEnhanceResult(false, "",
+                    sendEnhanceResult(requestId, false, "",
                             outcome.error != null ? outcome.error : "Enhancement failed: empty result returned",
                             true, usageMeta);
                 }
 
             } catch (Exception e) {
                 LOG.error("[PromptEnhancer] Prompt enhancement failed: " + e.getMessage(), e);
-                sendEnhanceResult(false, "", "Enhancement failed: " + e.getMessage(), true, null);
+                sendEnhanceResult(requestId, false, "", "Enhancement failed: " + e.getMessage(), true, null);
             }
         });
     }
@@ -520,7 +523,8 @@ public class PromptEnhancerHandler extends BaseMessageHandler {
             JsonObject contextObj,
             JsonObject promptEnhancerConfig,
             String chatProvider,
-            String chatModel
+            String chatModel,
+            String requestId
     ) {
         LOG.info("[PromptEnhancer] Starting AI service call for prompt enhancement");
         LOG.info("[PromptEnhancer] Original prompt: " + originalPrompt);
@@ -594,6 +598,7 @@ public class PromptEnhancerHandler extends BaseMessageHandler {
             final Object streamLock = new Object();
             final AtomicReference<String> latestPreview = new AtomicReference<>("");
             final AtomicBoolean progressScheduled = new AtomicBoolean(false);
+            final AtomicBoolean cancelled = new AtomicBoolean(false);
             // Set once the process run ends (success/timeout/failure); late reader
             // output after drain timeout must not overwrite the final result.
             final AtomicBoolean finished = new AtomicBoolean(false);
@@ -619,13 +624,14 @@ public class PromptEnhancerHandler extends BaseMessageHandler {
                                         streamed.append(delta);
                                         latestPreview.set(streamed.toString());
                                     }
-                                    scheduleEnhanceProgress(latestPreview, progressScheduled, finished, usageMeta);
+                                    scheduleEnhanceProgress(latestPreview, progressScheduled, finished, usageMeta, requestId);
                                 }
                             } else if (line.startsWith("[ENHANCED_ERROR]")) {
-                                String err = line.substring("[ENHANCED_ERROR]".length()).trim();
-                                if (!err.isEmpty()) {
-                                    synchronized (streamLock) {
-                                        errorMessage.append(err);
+                                ProcessErrorMarker error = ProcessErrorMarker.decodePayload(line.substring("[ENHANCED_ERROR]".length()));
+                                synchronized (streamLock) {
+                                    errorMessage.append(error.message());
+                                    if (error.cancelled()) {
+                                        cancelled.set(true);
                                     }
                                 }
                             } else if (line.startsWith("[ENHANCED]")) {
@@ -642,29 +648,13 @@ public class PromptEnhancerHandler extends BaseMessageHandler {
                 finished.set(true);
                 // Reads must hold streamLock: on drain timeout the reader thread
                 // may still be alive and appending to these builders.
-                final String finalText;
-                final String errorText;
-                final String outputSnapshot;
                 synchronized (streamLock) {
-                    finalText = response.length() > 0
-                            ? response.toString()
-                            : streamed.toString();
-                    errorText = errorMessage.toString();
-                    outputSnapshot = allOutput.toString();
-                }
-                if (errorText.length() > 0) {
-                    if (finalText != null && !finalText.isEmpty()) {
-                        return new EnhanceOutcome(false, true, finalText, errorText);
+                    if (response.length() == 0 && streamed.length() == 0 && errorMessage.length() == 0) {
+                        LOG.warn("[PromptEnhancer] [ENHANCED] marker not found, full output:\n" + allOutput);
                     }
-                    return new EnhanceOutcome(false, false, null, errorText);
+                    return processOutcome(exitCode, response.toString(), streamed.toString(),
+                            errorMessage.toString(), cancelled.get());
                 }
-                if (finalText == null || finalText.isEmpty()) {
-                    if (!outputSnapshot.isEmpty()) {
-                        LOG.warn("[PromptEnhancer] [ENHANCED] marker not found, full output:\n" + outputSnapshot);
-                    }
-                    return new EnhanceOutcome(false, false, null, "Enhancement failed: empty result returned");
-                }
-                return new EnhanceOutcome(true, false, finalText, null);
             } catch (TimeoutException te) {
                 LOG.warn("[PromptEnhancer] " + te.getMessage());
                 finished.set(true);
@@ -685,6 +675,30 @@ public class PromptEnhancerHandler extends BaseMessageHandler {
             LOG.error("[PromptEnhancer] AI service call failed: " + e.getMessage(), e);
             return new EnhanceOutcome(false, false, null, e.getMessage());
         }
+    }
+
+    static EnhanceOutcome processOutcome(int exitCode, String response, String preview,
+                                         String error, boolean cancelled) {
+        if (cancelled) {
+            return new EnhanceOutcome(false, false, null, error);
+        }
+        String text = response.isEmpty() ? preview : response;
+        if (!error.isEmpty()) {
+            boolean partial = !text.isEmpty();
+            return new EnhanceOutcome(false, partial, partial ? text : null, error);
+        }
+        if (exitCode != 0) {
+            return new EnhanceOutcome(false, !response.isEmpty(), response.isEmpty() ? null : response,
+                    "Prompt enhancement exited with code " + exitCode);
+        }
+        if (text.isEmpty()) {
+            return new EnhanceOutcome(false, false, null, "Enhancement failed: empty result returned");
+        }
+        // A clean exit alone cannot confirm that Java received the final draft.
+        if (response.isEmpty()) {
+            return new EnhanceOutcome(false, true, preview, "Prompt enhancement ended before the final result arrived");
+        }
+        return new EnhanceOutcome(true, false, response, null);
     }
 
     /**
@@ -710,7 +724,8 @@ public class PromptEnhancerHandler extends BaseMessageHandler {
             AtomicReference<String> latestPreview,
             AtomicBoolean progressScheduled,
             AtomicBoolean finished,
-            JsonObject usageMeta
+            JsonObject usageMeta,
+            String requestId
     ) {
         if (finished.get()) {
             return;
@@ -725,7 +740,7 @@ public class PromptEnhancerHandler extends BaseMessageHandler {
             }
             String preview = latestPreview.get();
             if (preview != null && !preview.isEmpty()) {
-                sendEnhanceResult(true, preview, null, false, usageMeta);
+                sendEnhanceResult(requestId, true, preview, null, false, usageMeta);
             }
         });
     }
@@ -737,6 +752,7 @@ public class PromptEnhancerHandler extends BaseMessageHandler {
      * @param usageMeta optional provider/model/mode info for the dialog header
      */
     private void sendEnhanceResult(
+            String requestId,
             boolean success,
             String enhancedPrompt,
             String error,
@@ -744,6 +760,7 @@ public class PromptEnhancerHandler extends BaseMessageHandler {
             JsonObject usageMeta
     ) {
         JsonObject result = new JsonObject();
+        result.addProperty("requestId", requestId);
         result.addProperty("success", success);
         result.addProperty("enhancedPrompt", enhancedPrompt != null ? enhancedPrompt : "");
         result.addProperty("done", done);

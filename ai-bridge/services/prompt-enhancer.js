@@ -34,7 +34,7 @@ let claudeSdk = null;
 // stdout protocol markers (line-oriented; keep payloads JSON-encoded for deltas)
 //   [CONTENT_DELTA] <json-string>  — progressive token chunk
 //   [ENHANCED]<text>               — final success (newlines as {{NEWLINE}})
-//   [ENHANCED_ERROR]<msg>          — final failure
+//   [ENHANCED_ERROR] {"error":"<msg>"}          — final failure
 
 /** Mirrors chat AVAILABLE_PROVIDERS / webview AiFeatureProvider. */
 const AI_FEATURE_PROVIDERS = ['claude', 'codex', 'grok', 'kimi', 'opencode', 'pi', 'omp', 'minimax'];
@@ -717,8 +717,8 @@ async function main() {
     const { prompt, context } = data;
 
     if (!prompt) {
-      process.stdout.write('[ENHANCED]\n');
-      process.exit(0);
+      process.stdout.write('[ENHANCED]\n', () => process.exit(0));
+      return;
     }
 
     if (context) {
@@ -740,14 +740,13 @@ async function main() {
     }
 
     const enhancedPrompt = await runPromptEnhancerRequest(data);
-    const encodedPrompt = enhancedPrompt.replace(/\n/g, '{{NEWLINE}}');
-    process.stdout.write(`[ENHANCED]${encodedPrompt}\n`);
-    process.exit(0);
+    const encodedPrompt = enhancedPrompt.replace(/\r\n?|\n/g, '{{NEWLINE}}');
+    process.stdout.write(`[ENHANCED]${encodedPrompt}\n`, () => process.exit(0));
   } catch (error) {
     const message = error && error.message ? error.message : String(error);
-    console.error('[PromptEnhancer] Error:', message);
-    process.stdout.write(`[ENHANCED_ERROR]${message}\n`);
-    process.exit(1);
+    const payload = { error: message };
+    if (error?.name === 'AbortError') payload.cancelled = true;
+    process.stdout.write(`[ENHANCED_ERROR] ${JSON.stringify(payload)}\n`, () => process.exit(1));
   }
 }
 

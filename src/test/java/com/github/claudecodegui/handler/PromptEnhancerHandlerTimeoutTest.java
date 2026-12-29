@@ -37,6 +37,58 @@ public class PromptEnhancerHandlerTimeoutTest {
     }
 
     @Test
+    public void failedProcessWithoutFinalMarkerCannotPromotePreview() {
+        var outcome = PromptEnhancerHandler.processOutcome(1, "", "First half", "", false);
+        assertFalse(outcome.success);
+        assertFalse(outcome.partial);
+        assertNull(outcome.text);
+        assertTrue(outcome.error.contains("code 1"));
+    }
+
+    @Test
+    public void cleanExitWithoutFinalMarkerKeepsPreviewOnlyWithWarning() {
+        var outcome = PromptEnhancerHandler.processOutcome(0, "", "First half", "", false);
+        assertFalse(outcome.success);
+        assertTrue(outcome.partial);
+        assertEquals("First half", outcome.text);
+        assertFalse(outcome.error.isBlank());
+    }
+
+    @Test
+    public void abnormalExitWithFinalMarkerStillWarns() {
+        var outcome = PromptEnhancerHandler.processOutcome(1, "Final", "First half", "", false);
+        assertFalse(outcome.success);
+        assertTrue(outcome.partial);
+        assertEquals("Final", outcome.text);
+        assertTrue(outcome.error.contains("code 1"));
+    }
+
+    @Test
+    public void successfulProcessPrefersFinalResultOverPreview() {
+        var outcome = PromptEnhancerHandler.processOutcome(0, "Final", "First half", "", false);
+        assertTrue(outcome.success);
+        assertFalse(outcome.partial);
+        assertEquals("Final", outcome.text);
+        assertNull(outcome.error);
+    }
+
+    @Test
+    public void cancellationDiscardsDraftWhileFailureKeepsIt() {
+        String error = "Provider reported an error\nDetails";
+        var cancelled = PromptEnhancerHandler.processOutcome(1, "", "draft", error, true);
+        assertFalse(cancelled.success);
+        assertFalse(cancelled.partial);
+        assertNull(cancelled.text);
+        assertEquals(error, cancelled.error);
+
+        var failed = PromptEnhancerHandler.processOutcome(1, "", "draft", error, false);
+        assertFalse(failed.success);
+        assertTrue(failed.partial);
+        assertEquals("draft", failed.text);
+        assertEquals(error, failed.error);
+    }
+
+    @Test
     public void buildUsageMeta_extractsProviderModelAndMode() {
         JsonObject config = new JsonObject();
         config.addProperty("effectiveProvider", "claude");

@@ -352,10 +352,10 @@ public abstract class BaseSDKBridge {
                     result.finalResult = assistantContent.toString();
                     result.messageCount = result.messages.size();
 
-                    if (wasInterrupted) {
+                    if (wasInterrupted || result.cancelled) {
                         result.success = false;
-                        // A clean exit after Stop is not an abort acknowledgement.
-                        result.cancelled = exitCode != 0;
+                        // Preserve explicit abort acknowledgements from providers.
+                        result.cancelled = result.cancelled || exitCode != 0;
                         result.error = "User interrupted";
                         callback.onComplete(result);
                     } else if (!hadSendError.get()) {

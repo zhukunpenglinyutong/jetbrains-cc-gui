@@ -17,6 +17,7 @@ interface CompletionOpenLike {
 
 export interface UseNativeEventCaptureOptions extends EnterKeyRefs {
   editableRef: React.RefObject<HTMLDivElement | null>;
+  promptEnhancerOpen?: boolean;
   sendShortcut: SendShortcut;
   fileCompletion: CompletionOpenLike;
   commandCompletion: CompletionOpenLike;
@@ -59,10 +60,10 @@ export function useNativeEventCapture(options: UseNativeEventCaptureOptions): vo
   // the draft ("/cle") instead of letting the open menu take the highlighted
   // command. The ref follows committed renders only, so a suspended render
   // cannot flip the menu open before that render commits.
-  const completionOpenRef = useRef(false);
+  const enterReservedRef = useRef(false);
   useLayoutEffect(() => {
     handleSubmitRef.current = handleSubmit;
-    completionOpenRef.current = isAnyCompletionOpen(options);
+    enterReservedRef.current = isAnyCompletionOpen(options) || options.promptEnhancerOpen === true;
   });
 
   // Effect Events only swap their implementation on commit, so the listeners
@@ -93,10 +94,10 @@ export function useNativeEventCapture(options: UseNativeEventCaptureOptions): vo
       return;
     }
     if (verdict === 'swallowed') return;
-    // Open completion menus read Enter through the React handler.
-    // completionOpenRef, not the effect-event options: JCEF can keep this
+    // Open completion menus read Enter through React. The enhancer claims it at window capture.
+    // enterReservedRef, not the effect-event options: JCEF can keep this
     // callback on the first frame, where every menu is still closed.
-    if (completionOpenRef.current || !isSendKey(sendShortcut, ev)) return;
+    if (enterReservedRef.current || !isSendKey(sendShortcut, ev)) return;
 
     claimEnterPress(ev, options);
     handleSubmitRef.current();
@@ -105,11 +106,14 @@ export function useNativeEventCapture(options: UseNativeEventCaptureOptions): vo
   const onNativeKeyUp = useEffectEvent((ev: KeyboardEvent) => {
     if (!isEnterKey(ev.key, ev.keyCode)) return;
     enterWasComposingRef.current = false;
-    releaseEnterKeyUp(ev, sendShortcut, options);
+    // An accepted toolbar dialog unmounts before keyup. Release its claim
+    // even on the page body, without cancelling another control's keyup.
+    if (ev.target === editableRef.current) releaseEnterKeyUp(ev, sendShortcut, options);
+    else releaseEnterPress(options);
   });
 
   const onNativeBeforeInput = useEffectEvent((ev: InputEvent) => {
-    catchStrayEnter(ev, sendShortcut, options, completionOpenRef.current, () => {
+    catchStrayEnter(ev, sendShortcut, options, enterReservedRef.current, () => {
       handleSubmitRef.current();
     });
     if (
@@ -136,13 +140,13 @@ export function useNativeEventCapture(options: UseNativeEventCaptureOptions): vo
     if (!el) return;
 
     el.addEventListener('keydown', onNativeKeyDown, { capture: true });
-    el.addEventListener('keyup', onNativeKeyUp, { capture: true });
+    window.addEventListener('keyup', onNativeKeyUp, { capture: true });
     el.addEventListener('beforeinput', onNativeBeforeInput as EventListener, { capture: true });
     el.addEventListener('blur', onBlur);
 
     return () => {
       el.removeEventListener('keydown', onNativeKeyDown, { capture: true });
-      el.removeEventListener('keyup', onNativeKeyUp, { capture: true });
+      window.removeEventListener('keyup', onNativeKeyUp, { capture: true });
       el.removeEventListener('beforeinput', onNativeBeforeInput as EventListener, { capture: true });
       el.removeEventListener('blur', onBlur);
     };
