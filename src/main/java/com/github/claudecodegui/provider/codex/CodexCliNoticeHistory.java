@@ -34,11 +34,15 @@ public final class CodexCliNoticeHistory {
 
     /** Accept version pairs only, never arbitrary text from the webview. */
     public static synchronized void record(String pair) {
-        if (pair == null || !PAIR.matcher(pair).matches()) return;
+        if (pair == null || !PAIR.matcher(pair).matches()) {
+            return;
+        }
         try {
             PropertiesComponent properties = PropertiesComponent.getInstance();
             List<String> recent = read(properties);
-            if (recent.contains(pair)) return;
+            if (recent.contains(pair)) {
+                return;
+            }
             String previous = String.join(",", recent.subList(0, Math.min(recent.size(), LIMIT - 1)));
             properties.setValue(PROPERTY, previous.isEmpty() ? pair : pair + "," + previous);
         } catch (RuntimeException e) {
