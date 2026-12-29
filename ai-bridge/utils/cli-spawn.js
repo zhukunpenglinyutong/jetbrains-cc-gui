@@ -6,7 +6,7 @@ import { spawn, spawnSync } from 'child_process';
 import { existsSync } from 'fs';
 import { createInterface } from 'readline';
 import { StringDecoder } from 'string_decoder';
-import { emitSendError, endStream } from './marker-protocol.js';
+import { emitJsonStringMarker, emitSendError, endStream } from './marker-protocol.js';
 import { resolveCliSpawn, decodeCliOutput, stripOuterQuotes } from './cli-path.js';
 
 /**
@@ -177,10 +177,10 @@ export function killChildTree(child, label) {
  *   once right after a successful spawn, with the child handle. Callers that need to act
  *   on the live process (watchdogs) get their only access to it here.
  * @param {boolean} [options.frameStderr=false] - encode each logged stderr chunk
- *   as a diagnostic record for consumers that merge stderr and stdout.
+ *   as a diagnostic record on the same stdout stream as protocol markers.
  * @param {boolean} [options.includeStderrInExitError=true] - append stderr to nonzero-exit errors
  * @param {(text: string) => void} [options.onStderr] - called with each stderr chunk
- *   after it is logged to this process's stderr. The callback receives decoded text.
+ *   after it is logged. The callback receives decoded text.
  * @param {string} [options.stdinData] - when set, piped to the child's stdin
  *   (and stdio[0] becomes 'pipe'). For payloads that cannot ride argv: Windows
  *   cmd.exe command lines truncate at the first newline and cap near 32k chars,
@@ -321,10 +321,14 @@ export function runCliStreaming({
       const merged = Buffer.concat([stderrTailBytes, chunk]);
       stderrTailBytes = overCap ? merged.subarray(-STDERR_TAIL_MAX_BYTES) : merged;
       stderrTailTruncated = stderrTailTruncated || overCap;
-      // Java can merge stderr and stdout before reading marker lines. Frame
-      // diagnostics so even a partial stderr line stays out of the protocol.
+      // Queue framed diagnostics on the same stream as protocol markers.
+      // In a merged Java pipe, large writes across two streams can interleave.
       if (text) {
-        process.stderr.write(frameStderr ? `[CLI_STDERR] ${label} ${JSON.stringify(text)}\n` : text);
+        if (frameStderr) {
+          emitJsonStringMarker(`[CLI_STDERR] ${label}`, text);
+        } else {
+          process.stderr.write(text);
+        }
       }
       if (typeof onStderr === 'function') {
         try {

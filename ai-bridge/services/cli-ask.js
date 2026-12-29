@@ -28,7 +28,7 @@ import {
   commonCliBinDirs,
 } from '../utils/cli-path.js';
 import { runCliStreaming } from '../utils/cli-spawn.js';
-import { safePromptArg } from '../utils/marker-protocol.js';
+import { emitJsonStringMarker, safePromptArg } from '../utils/marker-protocol.js';
 import { getRealHomeDir } from '../utils/path-utils.js';
 import { runAcpTurn } from './grok/grok-acp-client.js';
 import { shouldUseStdinPrompt } from './minimax/message-service.js';
@@ -301,7 +301,7 @@ async function askGrok(prompt, { model, cwd, onDelta } = {}) {
     },
     onStderr: (chunk) => {
       const s = String(chunk || '').trim();
-      if (s) console.error('[CLI_STDERR] Grok', JSON.stringify(s.slice(0, 500)));
+      if (s) emitJsonStringMarker('[CLI_STDERR] Grok', s.slice(0, 500));
     },
   });
 
