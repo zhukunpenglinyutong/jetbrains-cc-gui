@@ -7,6 +7,7 @@ import { useSubmitHandler } from './components/ChatInputBox/hooks/useSubmitHandl
 import { useUIState } from './contexts/UIStateContext';
 import { useSession } from './contexts/SessionContext';
 import { updateCodexReasoningCapabilities } from './utils/codexReasoningCapabilities';
+import { beginCodexSupplierSwitch, finishCodexSupplierSwitch } from './utils/codexSupplierSwitch';
 import {
   getDraftIdentity, getSessionTransitionPending, getSessionTransitionToken, getTranscriptIdentity,
 } from './utils/sessionTransitionState';
@@ -832,15 +833,61 @@ it.each(['catalog invalidation', 'bridge refusal'])('queues a cleared submission
   });
 });
 
-it.each(['/plan', '/compact', '/review', '/plugins', '/context', '/diff', '/approvals'])('keeps %s outside a capability-only queue pause', command => {
+it.each(['draft', '/review', '/compact'])('keeps deferred %s for explicit retry if a supplier switch starts during handoff', content => {
+  const { result } = renderSessionController('codex');
+  const submitted = () => vi.mocked(window.sendToJava!).mock.calls.filter(([line]) => /^(send_message|codex_review|codex_compact):/.test(line));
+  try {
+    act(() => {
+      beginCodexSupplierSwitch('choice');
+      result.current.controller.handleSubmit(content);
+    });
+    expect(submitted()).toHaveLength(0);
+    expect(result.current.controller.messageQueue.map(row => row.content)).toEqual([content]);
+    expect(result.current.controller.handleSendQueuedMessage).toBeUndefined();
+  } finally {
+    act(() => finishCodexSupplierSwitch('choice'));
+  }
+  expect(submitted()).toHaveLength(0);
+  const row = result.current.controller.messageQueue[0];
+  act(() => result.current.controller.handleSendQueuedMessage!(row.id));
+  expect(submitted()).toHaveLength(1);
+});
+
+it('ignores a review refusal arriving in the same callback batch as a thread switch', () => {
+  const { result } = renderSessionController('codex');
+  act(() => result.current.controller.handleSubmit('/review'));
+  const request = lastRequest('codex_review');
+  act(() => {
+    window.setSessionId?.('other-session');
+    window.dispatchEvent(new CustomEvent('codex-interaction-response', {
+      detail: { ...request, requestType: 'codex_review', error: 'Previous review failed' },
+    }));
+  });
+  expect(result.current.ui.toasts).toHaveLength(0);
+});
+
+it.each(['/compact', '/review'])('queues %s until the selected Codex model confirms Ultra', command => {
+  updateCodexReasoningCapabilities([], true);
+  const { result } = renderSessionController('codex');
+  const event = `codex_${command.slice(1)}`;
+  const submitted = () => vi.mocked(window.sendToJava!).mock.calls.filter(([line]) => line.startsWith(event + ':'));
+  act(() => result.current.controller.handleSubmit(command));
+  expect(result.current.controller.messageQueue).toHaveLength(1);
+  expect(submitted()).toHaveLength(0);
+  act(() => updateCodexReasoningCapabilities([{ id: 'native-model', supportedReasoningEfforts: ['high', 'ultra'] }]));
+  expect(result.current.controller.messageQueue).toHaveLength(0);
+  expect(submitted()).toHaveLength(1);
+  expect(lastRequest(event)).toMatchObject({ threadId: 'old-session', requestId: expect.any(String) });
+  expect(sentTurns()).toHaveLength(0);
+});
+
+it.each(['/plan', '/plugins', '/context', '/diff', '/approvals'])('keeps %s outside a capability-only queue pause', command => {
   updateCodexReasoningCapabilities([], true);
   const { result } = renderHook(() => ({ controller: useController(), ui: useUIState() }), { wrapper: Providers });
   act(() => result.current.controller.handleSubmit(command));
   expect(result.current.controller.messageQueue).toHaveLength(0);
   const bridgeMessages = vi.mocked(window.sendToJava!).mock.calls.map(([line]) => line);
-  const commandEvents: Record<string, string> = { '/compact': 'codex_compact:', '/review': 'codex_review:', '/diff': 'codex_read_workspace_diff:' };
-  const expectedEvent = commandEvents[command];
-  if (expectedEvent) expect(bridgeMessages.some(line => line.startsWith(expectedEvent))).toBe(true);
+  if (command === '/diff') expect(bridgeMessages.some(line => line.startsWith('codex_read_workspace_diff:'))).toBe(true);
   if (command === '/approvals') expect(result.current.ui.currentView).toBe('settings');
   if (command === '/plugins') expect(result.current.controller.mergedMessages).toHaveLength(2);
   if (command === '/plan' || command === '/context') expect(result.current.ui.toasts).toHaveLength(1);

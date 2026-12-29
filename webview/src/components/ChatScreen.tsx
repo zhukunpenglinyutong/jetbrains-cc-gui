@@ -3,8 +3,7 @@ import { QueueRecoveryNotice } from './QueueRecoveryNotice';
 import { type RefObject, useCallback, useLayoutEffect, useMemo, useState, useSyncExternalStore } from 'react';
 import { useTranslation } from 'react-i18next';
 import { ChatInputBox } from './ChatInputBox';
-import { useSessionSuppliers } from '../hooks/useSessionSuppliers';
-import { SessionSupplierContext } from '../contexts/SessionSupplierContext';
+import { useSessionSupplier } from '../contexts/SessionSupplierContext';
 import type {
   ChatInputBoxHandle,
   ChatInputBoxProps,
@@ -214,9 +213,7 @@ export const ChatScreen = ({
   const backgroundTaskCount = useSyncExternalStore(subscribeBackgroundTasks,
     // The input's idle Stop button interrupts Claude work. ACP only cancels a foreground prompt.
     () => currentProvider === 'claude' ? getBackgroundSnapshot(currentProvider, currentSessionId).tasks.length : 0);
-  const sessionSuppliers = useSessionSuppliers(currentProvider,
-    loading || streamingActive || codexTurnActive || codexPlanExecutionPending || codexCompactionPending || claudeFollowUpActive);
-  const sessionThinking = sessionSuppliers.thinkingSettings;
+  const sessionThinking = useSessionSupplier()?.thinkingSettings;
   const [turns, setTurns] = useState<TurnWindow>({ startIndexes: [], hiddenTurns: 0 });
   const directory = useHistoryDirectory(currentProvider, currentSessionId, turns.page);
   const returnToLatest = useCallback(() => {
@@ -452,7 +449,6 @@ export const ChatScreen = ({
         {currentView === 'chat' && (
           <CliUpdateNotice onOpenSettings={openCliSettings} />
         )}
-        <SessionSupplierContext.Provider value={sessionSuppliers}>
           <ChatInputBox
             ref={chatInputRef}
             isLoading={waiting}
@@ -541,7 +537,6 @@ export const ChatScreen = ({
             longContextEnabled={longContextEnabled}
             onLongContextChange={onLongContextChange}
           />
-        </SessionSupplierContext.Provider>
       </div>
       </div>
     </>

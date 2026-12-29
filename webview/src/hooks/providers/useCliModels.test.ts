@@ -141,6 +141,42 @@ describe('useCliModels', () => {
     expect(isCodexUltraCapabilityUnconfirmed('shared-model', 'ultra')).toBe(true);
   });
 
+  it.each([true, false])('revokes Ultra while a supplier switch waits for idle (first snapshot: %s)', first => {
+    vi.useFakeTimers();
+    const { result } = renderHook(() => useCliModels('codex', 'session'));
+    const snapshot = (supplierId: string, busy: boolean) => act(() => window.dispatchEvent(
+      new CustomEvent('session-supplier-snapshot', { detail: {
+        provider: 'codex', supplierId, activeSupplierId: busy ? 'a' : supplierId, bindingToken: 'same-chat', busy,
+      } }),
+    ));
+    const request = () => JSON.parse(sendBridgeEventMock.mock.calls.at(-1)![1]).requestId;
+    const reply = (requestId: string, effort: string) => act(() => window.dispatchEvent(
+      new CustomEvent('codex-native-data', { detail: {
+        requestType: 'codex_native_list_models', requestId,
+        data: [{ model: 'shared-model', supportedReasoningEfforts: [effort] }],
+      } }),
+    ));
+    if (!first) snapshot('a', false);
+    reply(request(), 'ultra');
+    expect(codexModelReasoningEfforts('shared-model')).toEqual(['ultra']);
+    act(() => result.current.refreshCliModels('codex'));
+    const stale = request();
+    sendBridgeEventMock.mockClear();
+    snapshot('b', true);
+    expect(isCodexUltraCapabilityUnconfirmed('shared-model', 'ultra')).toBe(true);
+    expect(result.current.cliModels.some(model => model.id === 'shared-model')).toBe(false);
+    act(() => result.current.refreshCliModels('codex'));
+    reply(stale, 'ultra');
+    act(() => vi.advanceTimersByTime(16_000));
+    expect(getCodexReasoningCapabilities().status).toBe('loading');
+    expect(codexModelReasoningEfforts('shared-model')).toBeUndefined();
+    expect(sendBridgeEventMock).not.toHaveBeenCalled();
+    snapshot('b', false);
+    expect(sendBridgeEventMock).toHaveBeenCalledOnce();
+    reply(request(), 'high');
+    expect(codexModelReasoningEfforts('shared-model')).toEqual(['high']);
+  });
+
   it('publishes a delayed native catalog atomically for restored Ultra and settles unknown models', () => {
     const { result } = renderHook(() => useCliModels('codex'));
     expect(isCodexUltraCapabilityUnconfirmed('native-model', 'ultra')).toBe(true);

@@ -1,10 +1,13 @@
 import { BRIDGE_READY_EVENT } from '../utils/bridgeStartup';
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { bindSideQuestionSession } from '../utils/sideQuestionStore';
 import { getTranscriptIdentity, subscribeTranscript } from '../utils/sessionTransitionState';
 import { useSession } from '../contexts/SessionContext';
 import { useUIState } from '../contexts/UIStateContext';
+import { useTranslation } from 'react-i18next';
 import { sendBridgeEvent } from '../utils/bridge';
+import { beginCodexSupplierSwitch, finishCodexSupplierSwitch } from '../utils/codexSupplierSwitch';
+import { updateCodexReasoningCapabilities } from '../utils/codexReasoningCapabilities';
 import { parseClaudeModelMappingEnv, setSessionClaudeModelMapping, setSessionClaudeModelMappingPending } from '../utils/claudeModelMapping';
 import { setSessionClaudeModelCatalog, type SessionClaudeModelCatalog } from '../utils/sessionClaudeModelCatalog';
 
@@ -27,6 +30,7 @@ interface SupplierSnapshot {
   modelCatalog?: SessionClaudeModelCatalog;
   thinkingEnabled?: boolean;
   error?: string;
+  errorCode?: string;
 }
 
 declare global {
@@ -63,7 +67,17 @@ export interface SessionSupplierState {
 export function useSessionSuppliers(provider: string, busy: boolean): SessionSupplierState {
   const transcript = useSyncExternalStore(subscribeTranscript, getTranscriptIdentity);
   const { currentSessionId, currentSessionIdRef } = useSession();
-  const { currentView } = useUIState();
+  const { currentView, addToast } = useUIState();
+  const { t } = useTranslation();
+  const warnSupplierSwitch = useEffectEvent((errorCode?: string) => {
+    if (errorCode === 'CODEX_PROVIDER_SWITCH_UNSUPPORTED') {
+      addToast(t('toast.codexSupplierSwitchUnsupported'), 'warning');
+    } else if (errorCode === 'CODEX_PROVIDER_HEADERS_CONFLICT') {
+      addToast(t('toast.codexSupplierHeadersConflict'), 'warning');
+    } else if (errorCode === 'CODEX_PROVIDER_CHECK_FAILED') {
+      addToast(t('toast.codexSupplierCheckFailed'), 'warning');
+    }
+  });
   const [snapshot, setSnapshot] = useState<SupplierSnapshot | null>(null);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState(false);
@@ -75,12 +89,14 @@ export function useSessionSuppliers(provider: string, busy: boolean): SessionSup
   const pendingRef = useRef(false);
   const refreshAfterPending = useRef(false);
   const previousBusy = useRef(busy);
+  const previousView = useRef(currentView);
   const retryTimer = useRef<number | undefined>(undefined);
   const refusedReads = useRef(0);
-  const supported = provider === 'claude' || provider === 'codex';
+  const supported = (provider === 'claude' && currentView !== 'settings') || provider === 'codex';
 
   const finishRequest = useCallback((success: boolean) => {
     window.clearTimeout(responseTimer.current);
+    finishCodexSupplierSwitch(requestRef.current);
     requestRef.current = '';
     selectionBinding.current = undefined;
     pendingRef.current = false;
@@ -116,6 +132,7 @@ export function useSessionSuppliers(provider: string, busy: boolean): SessionSup
     pendingRef.current = true;
     // A send can run in the same event as a supplier change, before React renders.
     if (provider === 'claude') setSessionClaudeModelMappingPending(true);
+    if (provider === 'codex' && supplierId !== undefined) beginCodexSupplierSwitch(requestId);
     const sent = sendBridgeEvent(supplierId === undefined ? 'get_session_suppliers' : 'set_session_supplier', JSON.stringify({
       provider, requestId, supplierId, thinkingEnabled, sessionId: currentSessionId, bindingToken: selectionBinding.current,
     }));
@@ -128,12 +145,14 @@ export function useSessionSuppliers(provider: string, busy: boolean): SessionSup
       }
     } else if (pendingRef.current) {
       refusedReads.current = 0;
+      // Codex validates a switch against the native runtime for up to 20 seconds.
+      const timeout = provider === 'codex' && supplierId !== undefined ? 30_000 : 10_000;
       responseTimer.current = window.setTimeout(() => {
         if (requestRef.current === requestId) {
           finishRequest(false);
           setError(true);
         }
-      }, 10000);
+      }, timeout);
     }
     return result;
   }, [provider, currentSessionId, supported, finishRequest]);
@@ -161,6 +180,7 @@ export function useSessionSuppliers(provider: string, busy: boolean): SessionSup
       if (!reply || transcript !== getTranscriptIdentity() || reply.provider !== provider || reply.requestId !== requestRef.current) return;
       setError(Boolean(reply.error));
       if (reply.error) {
+        if (provider === 'codex' && selectionBinding.current) warnSupplierSwitch(reply.errorCode);
         finishRequest(false);
         return;
       }
@@ -186,12 +206,18 @@ export function useSessionSuppliers(provider: string, busy: boolean): SessionSup
         setError(true);
         return;
       }
+      // Settings can unmount the model picker while the queue stays mounted.
+      if (provider === 'codex' && selectionBinding.current && snapshotRef.current?.supplierId !== reply.supplierId) {
+        updateCodexReasoningCapabilities([], true);
+      }
       setSnapshot(reply);
       snapshotRef.current = reply;
-      finishRequest(true);
+      // Revoke the previous supplier's capabilities before releasing the queue.
       window.dispatchEvent(new CustomEvent('session-supplier-snapshot', { detail: {
-        provider: reply.provider, supplierId: reply.supplierId, bindingToken: reply.bindingToken, busy: reply.busy,
+        provider: reply.provider, supplierId: reply.supplierId, activeSupplierId: reply.activeSupplierId,
+        bindingToken: reply.bindingToken, busy: reply.busy,
       } }));
+      finishRequest(true);
       if (provider === 'claude') {
         if (reply.bindingToken && (reply.sessionId ?? null) === currentSessionId) {
           bindSideQuestionSession({
@@ -230,8 +256,6 @@ export function useSessionSuppliers(provider: string, busy: boolean): SessionSup
     const resetBinding = () => {
       bindSideQuestionSession(null);
       window.clearTimeout(timer);
-      window.clearTimeout(responseTimer.current);
-      requestRef.current = '';
       finishRequest(false);
       refreshAfterPending.current = false;
       snapshotRef.current = null;
@@ -258,6 +282,7 @@ export function useSessionSuppliers(provider: string, busy: boolean): SessionSup
       window.removeEventListener('session-suppliers-refresh', refresh);
       window.removeEventListener('session-supplier-binding-changed', resetBinding);
       if (window.onSessionSuppliers === receive) delete window.onSessionSuppliers;
+      finishCodexSupplierSwitch(requestRef.current);
       requestRef.current = '';
       pendingRef.current = false;
       completeRequest.current?.(false);
@@ -266,7 +291,7 @@ export function useSessionSuppliers(provider: string, busy: boolean): SessionSup
       setSessionClaudeModelMapping(null);
       setSessionClaudeModelCatalog(null);
     };
-  }, [provider, currentSessionId, currentView, transcript, request, supported, finishRequest]);
+  }, [provider, currentSessionId, transcript, request, supported, finishRequest]);
 
   // A same-provider history switch can render before the effect requests the next binding.
   const current = snapshot?.provider === provider && (snapshot.sessionId ?? null) === currentSessionId ? snapshot : null;
@@ -276,12 +301,14 @@ export function useSessionSuppliers(provider: string, busy: boolean): SessionSup
   ), [provider, current, request]);
 
   useEffect(() => {
-    const changed = previousBusy.current !== busy;
+    // Browsing history does not retire a pending selection in this chat.
+    const changed = previousBusy.current !== busy || (previousView.current !== currentView && currentView === 'chat');
     previousBusy.current = busy;
+    previousView.current = currentView;
     if (!changed || !window.sendToJava) return;
     if (pendingRef.current) refreshAfterPending.current = true;
     else void request();
-  }, [busy, request]);
+  }, [busy, currentView, request]);
 
   const refresh = useCallback(() => { void request(); }, [request]);
   const selectSupplier = useCallback((supplierId: string) => request(supplierId), [request]);

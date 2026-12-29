@@ -191,6 +191,33 @@ test('a thread recorded under a reserved built-in provider keeps the bound suppl
   } finally { await service.resetRuntime(); }
 });
 
+test('a reserved-provider mismatch preserves the history and explains recovery', async () => {
+  const rejectedError = new ClassifiedError('RPC_ERROR', 'Provider mismatch', {
+    method: 'thread/resume', rpcCode: -32600, data: { type: 'modelProviderMismatch',
+      modelProvider: 'openai', currentModelProvider: 'ccgui_session' },
+  });
+  const { service, clients, dispatchCounts } = legacyProviderFixture({ recordedProvider: 'openai', rejectedError });
+  try {
+    await assert.rejects(service.preconnect({ threadId: THREAD_ID }), {
+      code: 'CODEX_PROVIDER_SWITCH_UNSUPPORTED',
+      message: /Keep its current supplier, or start a new conversation/,
+    });
+    assert.equal(clients.length, 1);
+    assert.equal(dispatchCounts.get('turn/start') ?? 0, 0);
+  } finally { await service.resetRuntime(); }
+});
+
+test('an alias with inherited headers is rejected before opening a replacement writer', async () => {
+  const { service, clients, resumes } = legacyProviderFixture({ recordedProvider: 'OpenAI' });
+  try {
+    await service.ensureRuntime();
+    service.activeConfig = { model_providers: { OpenAI: { http_headers: { 'X-Old-Route': 'fixture' } } } };
+    await assert.rejects(service.preconnect({ threadId: THREAD_ID }), { code: 'CODEX_PROVIDER_HEADERS_CONFLICT' });
+    assert.equal(clients.length, 1);
+    assert.equal(resumes.length, 0);
+  } finally { await service.resetRuntime(); }
+});
+
 test('a provider mismatch reported only in the Codex 0.169 message still resumes the legacy thread', async () => {
   // 0.169 moved the check into config loading and no longer attaches the structured mismatch data.
   const fixture = legacyProviderFixture({ rejectedError: new ClassifiedError('RPC_ERROR',
@@ -405,6 +432,7 @@ test('idle deletion preserves a running verified child after its approval and pa
     assert.equal(service.pendingInteractions.size, 0);
     assert.equal(service.operations.size, 0);
     const client = getClient();
+    assert.equal(service.canChangeRoute(), false, 'a running child still owns the current route');
     await assert.rejects(service.releaseThread(THREAD_ID, { onlyIfIdle: true }), { code: 'SESSION_RUNNING' });
     assert.equal(client.alive, true);
     assert.equal(child.state, 'running');
@@ -412,6 +440,7 @@ test('idle deletion preserves a running verified child after its approval and pa
     assert.equal(dispatchCounts.get('turn/interrupt') ?? 0, 0);
     notify(childTerminal);
     await waitFor(() => child.state === 'idle');
+    assert.equal(service.canChangeRoute(), true);
     assert.deepEqual(await service.releaseThread(THREAD_ID, { onlyIfIdle: true }), { released: THREAD_ID });
     assert.equal(client.alive, false);
   } finally { await service.resetRuntime(); }
@@ -2051,6 +2080,23 @@ test('after a disconnect the next send resumes the thread without resending task
     if (service.client) {
       service.client.close();
     }
+  }
+});
+
+test('reset during a route rebuild does not restart a released runtime', async () => {
+  const { service } = makeService({ scenario: 'early-notification' });
+  try {
+    await service.ensureRuntime();
+    const generation = service.runtimeGeneration;
+    const change = service.notifyLaunchConfigChange({}, 'replacement', { routeChanged: true });
+    assert.equal(change.rebuild, 'immediate');
+    await service.resetRuntime();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(service.runtimeGeneration, generation);
+    assert.equal(service.state, 'stopped');
+    assert.equal(service.client, null);
+  } finally {
+    await service.resetRuntime();
   }
 });
 
@@ -3864,5 +3910,26 @@ for (const reply of ['timeout', 'wrong turn', 'refusal']) {
       assert.ok((await readCodexSteerIds(op.threadId)).has(steerUuid));
       assert.equal(service.pendingSteerReceipts.size, 0);
     } finally { await service.resetRuntime(); }
+  });
+}
+
+for (const authMode of ['managed', 'cli_login']) {
+  test('restores a bound thread with native OpenAI authentication under ' + authMode, async () => {
+    const { service, clients, resumes } = legacyProviderFixture({
+      recordedProvider: 'ccgui_session', acceptedProvider: 'ccgui_session',
+    });
+    service.launchOptions = { authMode };
+    try {
+      await service.ensureRuntime();
+      service.activeConfig = { model_provider: 'openai', openai_base_url: 'https://native.example.invalid/v1' };
+      await service.preconnect({ threadId: THREAD_ID });
+      assert.equal(resumes.length, 1);
+      assert.equal(clients.length, 2);
+      assert.deepEqual(clients[1].options.nativeConfig.model_providers.ccgui_session,
+        { name: 'OpenAI', requires_openai_auth: true, wire_api: 'responses',
+          base_url: 'https://native.example.invalid/v1' });
+    } finally {
+      await service.resetRuntime();
+    }
   });
 }

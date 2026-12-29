@@ -53,9 +53,11 @@ import {
   codexReadHistoryPagePersistent,
   codexReadSubagentPersistent,
   codexListModelsPersistent,
+  codexValidateSupplierPersistent,
   codexListSkillsPersistent,
   codexGetMcpStatusPersistent,
   codexReloadMcpPersistent,
+  cancelPendingCodexControls,
   codexShutdownPersistentRuntimes,
   getCodexRuntimeSnapshot,
   setCodexPristineBaseEnv,
@@ -64,7 +66,7 @@ import { injectStartupEnvVars } from './config/api-config.js';
 import { cleanupStaleTempImages } from './services/claude/attachment-service.js';
 import { applyRequestEnvironment, restoreRequestEnvironment } from './daemon/request-environment.js';
 import { dispatchClaudeControl } from './daemon/claude-controls.js';
-import { dispatchCodexControl } from './daemon/codex-controls.js';
+import { cancelQueuedCodexCommands, dispatchCodexControl, trackCodexCommand } from './daemon/codex-controls.js';
 import { dispatchRuntimeControl } from './daemon/runtime-controls.js';
 
 // =============================================================================
@@ -473,6 +475,7 @@ const readOnlyMethods = new Map([
   ['codex.readHistoryPage', codexReadHistoryPagePersistent],
   ['codex.readSubagent', codexReadSubagentPersistent],
   ['codex.listModels', codexListModelsPersistent],
+  ['codex.validateSupplier', codexValidateSupplierPersistent],
   ['codex.listSkills', codexListSkillsPersistent],
   ['codex.getMcpStatus', codexGetMcpStatusPersistent],
   ['codex.reloadMcp', codexReloadMcpPersistent],
@@ -606,12 +609,14 @@ async function runDaemonMain() {
   // Command requests must be serialized because they share `activeRequest`
   // for stdout interception. Heartbeats/status are safe to run concurrently.
   let commandQueue = Promise.resolve();
+  let shutdownQueued = false;
   const queuedClaudeSends = new Set();
   const geminiSends = new Map();
   const controls = {
     writeRawLine,
     writeError: _originalStderrWrite,
     queuedClaudeSends,
+    codexCommands: new Set(),
     sideQuestions: new Map(),
     geminiSends,
   };
@@ -689,12 +694,18 @@ async function runDaemonMain() {
     const queuedClaudeSend = ['claude.send', 'claude.sendWithAttachments'].includes(request.method)
       ? { request, cancelled: false } : null;
     if (queuedClaudeSend) queuedClaudeSends.add(queuedClaudeSend);
+    const codexCommand = trackCodexCommand(request, controls);
     const geminiTurnId = request.method === 'gemini.send' ? request.params?.turnId || request.id : null;
     const geminiAbortController = geminiTurnId ? new AbortController() : null;
     if (geminiAbortController) {
       geminiSends.set(geminiTurnId, geminiAbortController);
     }
-    if (request.method === 'shutdown') cancelGeminiSends();
+    if (request.method === 'shutdown') {
+      shutdownQueued = true;
+      cancelGeminiSends();
+      cancelQueuedCodexCommands(controls);
+      cancelPendingCodexControls();
+    }
     pendingCommandCount++;
     commandQueue = commandQueue
       .then(() => {
@@ -702,10 +713,15 @@ async function runDaemonMain() {
           queuedClaudeSends.delete(queuedClaudeSend);
           if (queuedClaudeSend.cancelled) return;
         }
+        if (codexCommand) {
+          if (!controls.codexCommands.has(codexCommand)) return;
+          codexCommand.started = true;
+        }
         if (request.method === 'shutdown') return shutdownRequested(request.id);
         return processRequest(request, geminiAbortController?.signal);
       })
       .finally(() => {
+        if (codexCommand) controls.codexCommands.delete(codexCommand);
         if (geminiAbortController && geminiSends.get(geminiTurnId) === geminiAbortController) {
           geminiSends.delete(geminiTurnId);
         }
@@ -815,6 +831,12 @@ async function runDaemonMain() {
     if (dispatchRuntimeControl(request, controls, activeRequest?.id)) return;
     if (dispatchClaudeControl(request, controls)) return;
     if (dispatchCodexControl(request, controls)) return;
+    // An active turn can still receive Stop and approval replies while
+    // shutdown waits in the FIFO, but no new Codex work may start after it.
+    if (shutdownQueued && request.method?.startsWith('codex.')) {
+      writeRawLine({ id: request.id || '0', done: true, success: false, error: 'daemon_shutting_down' });
+      return;
+    }
     if (dispatchReadOnly(request)) return;
     enqueueCommand(request);
   };
@@ -827,6 +849,7 @@ async function runDaemonMain() {
       return;
     }
     cancelGeminiSends();
+    cancelQueuedCodexCommands(controls);
     // stdin closed — Java process disconnected, exit gracefully
     // Force-exit after 5s to prevent zombie processes when SDK network connections hang
     const forceExitTimer = setTimeout(() => {

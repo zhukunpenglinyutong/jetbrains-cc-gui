@@ -8,6 +8,7 @@ import type { UseMessageQueueReturn, useMessageSender } from '../hooks';
 import { isLocalContextCommand } from '../hooks/useMessageSender';
 import { isCodexEffortIndependentCommand, parseCodexCommand } from '../hooks/codexCommandDispatcher';
 import { isCodexUltraCapabilityUnconfirmed } from '../utils/codexReasoningCapabilities';
+import { getCodexSupplierSwitchPending } from '../utils/codexSupplierSwitch';
 import { getClaudeModelMappingPending } from '../utils/claudeModelMapping';
 import { isLocalSideQuestionCommand } from '../utils/sideQuestion';
 import {
@@ -134,12 +135,18 @@ export function useChatSubmit({
       currentProvider, handleModeSelect, setCurrentView, addToast, t, hookHandleSubmit,
     })) return;
 
+    // A switch can begin after the composer clears its draft. Keep the row
+    // for explicit retry so a failed switch never routes it to the old supplier.
+    const needsCodexModel = currentProvider === 'codex' && !isCodexEffortIndependentCommand(parseCodexCommand(text));
+    if (needsCodexModel && getCodexSupplierSwitchPending()) {
+      enqueueMessage(content, attachments, metadata, 'refused');
+      addToast(t('chat.codexSupplierSwitchPending'), 'info');
+      return;
+    }
     // The input defers dispatch after clearing its draft. If capabilities were
     // invalidated in that gap, preserve this submission in the paused queue.
     const capabilitiesPending = (currentProvider === 'claude' && getClaudeModelMappingPending())
-      || currentProvider === 'codex'
-      && !isCodexEffortIndependentCommand(parseCodexCommand(text))
-      && isCodexUltraCapabilityUnconfirmed(selectedModel, reasoningEffort);
+      || needsCodexModel && isCodexUltraCapabilityUnconfirmed(selectedModel, reasoningEffort);
     if (shouldEnqueue() || turnBlocksSend || capabilitiesPending) {
       enqueueMessage(content, attachments, metadata);
       return;

@@ -14,6 +14,7 @@ import { getClaudeModelMappingPending, subscribeClaudeModelMappingPending } from
 import { getCodexReasoningCapabilities, subscribeCodexReasoningCapabilities } from '../utils/codexReasoningCapabilities';
 import { notifyBridgeUnavailable } from './messageSender/bridge';
 import { useMessageSubmit } from './messageSender/commands';
+import { useCodexReview } from './messageSender/useCodexReview';
 import { useSteerMessage } from './messageSender/steer';
 import { useExecuteMessage } from './messageSender/turn';
 import { codexRequiresManualFileReview } from './modelProviderStateHelpers';
@@ -34,6 +35,8 @@ export interface UseMessageSenderOptions {
   t: TFunction;
   addToast: (message: string, type?: 'info' | 'success' | 'warning' | 'error') => void;
   currentProvider: string;
+  currentSessionId?: string | null;
+  currentSessionIdRef?: RefObject<string | null>;
   tabRecoveryApplied?: boolean;
   selectedModel: string;
   permissionMode: PermissionMode;
@@ -95,7 +98,8 @@ export function useMessageSender(options: UseMessageSenderOptions) {
     reasoningEffort, sdkStatusLoading, currentSdkInstalled, codexApprovalPreset, codexSandboxSelection]);
 
   const executeMessage = useExecuteMessage(options);
-  const handleSubmit = useMessageSubmit(options, executeMessage);
+  const { startReview, forgetReviews } = useCodexReview(options);
+  const handleSubmit = useMessageSubmit(options, executeMessage, startReview);
   const steerMessage = useSteerMessage(options);
 
   const interruptSession = useCallback(() => {
@@ -103,6 +107,7 @@ export function useMessageSender(options: UseMessageSenderOptions) {
       notifyBridgeUnavailable({ addToast, t });
       return false;
     }
+    forgetReviews();
     // Keep the queue gated until onStreamEnd/showLoading(false). An active
     // native Codex turn has its own gate released by operationDone.
     if (codexTurnActive && !codexCompactionPending) {
@@ -112,7 +117,7 @@ export function useMessageSender(options: UseMessageSenderOptions) {
       isStreamingRef.current = false;
     }
     return true;
-  }, [addToast, t, codexTurnActive, codexCompactionPending, setLoading, setLoadingStartTime, setStreamingActive, isStreamingRef]);
+  }, [addToast, t, forgetReviews, codexTurnActive, codexCompactionPending, setLoading, setLoadingStartTime, setStreamingActive, isStreamingRef]);
 
   return {
     handleSubmit,

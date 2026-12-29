@@ -4,9 +4,11 @@ import { apply1MContextSuffix, type Attachment, type QueueMessageMetadata } from
 import { expandQuoteTokens } from '../../components/ChatInputBox/utils/quoteRegistry';
 import type { ClaudeMessage } from '../../types';
 import { sendBridgeEvent } from '../../utils/bridge';
+import { getCodexReasoningCapabilities } from '../../utils/codexReasoningCapabilities';
+import { getCodexSupplierSwitchPending } from '../../utils/codexSupplierSwitch';
 import { getSessionTransitionPending, isTabRecoveryPending } from '../../utils/sessionTransitionState';
 import { parseSideQuestionCommand, submitSideQuestion } from '../../utils/sideQuestion';
-import { parseCodexCommand, type CodexCommand } from '../codexCommandDispatcher';
+import { isCodexEffortIndependentCommand, parseCodexCommand, type CodexCommand } from '../codexCommandDispatcher';
 import type { MessageDispatchResult } from '../useMessageQueue';
 import type { UseMessageSenderOptions } from '../useMessageSender';
 import { createMessageRequestId, notifyBridgeUnavailable, type SenderNotifications } from './bridge';
@@ -32,29 +34,27 @@ export function isLocalContextCommand(text: string, provider: string): boolean {
 }
 
 function handleCodexControlCommand(parsed: CodexCommand, {
-  addToast, t, setSettingsInitialTab, setCurrentView, startCodexCompaction,
+  addToast, t, setSettingsInitialTab, setCurrentView, startCodexCompaction, startReview, selectedModel, reasoningEffort,
 }: SenderNotifications & Pick<UseMessageSenderOptions,
-  'setSettingsInitialTab' | 'setCurrentView' | 'startCodexCompaction'
->): MessageDispatchResult | null {
-  if (parsed.kind === 'compact') {
+  'setSettingsInitialTab' | 'setCurrentView' | 'startCodexCompaction' | 'selectedModel' | 'reasoningEffort'
+> & { startReview: () => MessageDispatchResult }): MessageDispatchResult | null {
+  if (parsed.kind === 'compact' || parsed.kind === 'review') {
     if (parsed.hasArguments) {
-      addToast(t('chat.codexCompactUsage', { defaultValue: 'Use /compact without arguments' }), 'info');
+      addToast(parsed.kind === 'compact'
+        ? t('chat.codexCompactUsage', { defaultValue: 'Use /compact without arguments' })
+        : t('chat.codexReviewUsage', { defaultValue: 'Use /review without arguments' }), 'info');
       return 'handled';
     }
+    // Java reads the session effort directly. Even after discovery settles,
+    // wait for the picker to reconcile an unsupported restored Ultra choice.
+    const capabilities = getCodexReasoningCapabilities();
+    if (reasoningEffort === 'ultra' && !capabilities.effortsByModel.get(selectedModel)?.includes('ultra')) {
+      addToast(t(capabilities.status === 'loading'
+        ? 'chat.codexUltraCapabilitiesLoading' : 'chat.codexUltraCapabilitiesUnavailable'), 'info');
+      return 'blocked';
+    }
+    if (parsed.kind === 'review') return startReview();
     return startCodexCompaction() ? 'started' : 'blocked';
-  }
-  if (parsed.kind === 'review') {
-    if (parsed.hasArguments) {
-      addToast(t('chat.codexReviewUsage', { defaultValue: 'Use /review without arguments' }), 'info');
-      return 'handled';
-    }
-    if (sendBridgeEvent('codex_review', JSON.stringify({}))) {
-      addToast(t('chat.codexReviewStarted', { defaultValue: 'Codex is reviewing the workspace' }), 'info');
-      return 'started';
-    } else {
-      notifyBridgeUnavailable({ addToast, t });
-      return 'refused';
-    }
   }
   if (parsed.kind === 'diff') {
     if (parsed.hasArguments) {
@@ -180,10 +180,10 @@ function showUnimplementedCommand(text: string, command: string, {
 
 /** Resolve local commands before handing a single model turn to executeMessage. */
 export function useMessageSubmit({
-  tabRecoveryApplied, currentProvider, selectedModel, longContextEnabled,
+  tabRecoveryApplied, currentProvider, selectedModel, reasoningEffort, longContextEnabled,
   addToast, t, setMessages, setCurrentView, setSettingsInitialTab,
   forceCreateNewSession, handleModeSelect, startCodexCompaction, openContextUsageDialog, closeContextUsageDialog,
-}: UseMessageSenderOptions, executeMessage: ReturnType<typeof useExecuteMessage>) {
+}: UseMessageSenderOptions, executeMessage: ReturnType<typeof useExecuteMessage>, startReview: () => MessageDispatchResult) {
   return useCallback((
     content: string,
     attachments?: Attachment[],
@@ -199,6 +199,10 @@ export function useMessageSubmit({
     if (!text && !hasAttachments) return 'handled';
 
     const parsed = parseCodexCommand(text);
+    if (currentProvider === 'codex' && getCodexSupplierSwitchPending() && !isCodexEffortIndependentCommand(parsed)) {
+      addToast(t('chat.codexSupplierSwitchPending'), 'info');
+      return 'refused';
+    }
     if (parsed?.kind === 'new') {
       forceCreateNewSession();
       return 'handled';
@@ -229,7 +233,7 @@ export function useMessageSubmit({
         return executeMessage(initPrompt, attachments, fileReferences, undefined, metadata);
       }
       const controlResult = handleCodexControlCommand(parsed, {
-        addToast, t, setSettingsInitialTab, setCurrentView, startCodexCompaction,
+        addToast, t, setSettingsInitialTab, setCurrentView, startCodexCompaction, startReview, selectedModel, reasoningEffort,
       });
       if (controlResult) return controlResult;
     }
@@ -250,6 +254,6 @@ export function useMessageSubmit({
   }, [
     tabRecoveryApplied, currentProvider, selectedModel, longContextEnabled, addToast, t,
     setMessages, setCurrentView, setSettingsInitialTab, forceCreateNewSession, handleModeSelect,
-    startCodexCompaction, openContextUsageDialog, closeContextUsageDialog, executeMessage,
+    startCodexCompaction, startReview, reasoningEffort, openContextUsageDialog, closeContextUsageDialog, executeMessage,
   ]);
 }

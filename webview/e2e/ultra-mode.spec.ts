@@ -247,6 +247,41 @@ test('retrying a timed out catalog in the open picker loads the available models
   expect(await latestSend(page)).toBeNull();
 });
 
+for (const command of ['review', 'compact']) {
+  test(`Codex /${command} keeps the draft until the catalog confirms restored Ultra`, async ({ page }) => {
+    await page.addInitScript(() => {
+      window.__INITIAL_TAB_REASONING_EFFORT__ = 'ultra';
+      localStorage.setItem('model-selection-state', JSON.stringify({
+        provider: 'codex', codexModel: 'gpt-6-astra', reasoningEffort: 'ultra',
+      }));
+    });
+    await boot(page, 'codex', true);
+    await expect(page.getByTestId('model-config-trigger')).toContainText('Ultra');
+    const input = page.locator('.input-editable');
+    const controls = () => page.evaluate(command => ((window as any).__ultraMessages as string[])
+      .filter(line => line.startsWith(`codex_${command}:`)), command);
+    // A debounced slash completion can consume Enter while the draft is retained.
+    const send = page.getByRole('button', { name: /^Send message/ });
+    await input.fill('/' + command);
+    await send.click();
+    await expect(page.locator('.toast-container')).toContainText('Checking Ultra availability');
+    await expect(input).toContainText('/' + command);
+    expect(await controls()).toHaveLength(0);
+    await page.evaluate(() => {
+      const messages = (window as any).__ultraMessages as string[];
+      const prefix = 'codex_native_list_models:';
+      const request = JSON.parse(messages.filter(line => line.startsWith(prefix)).at(-1)!.slice(prefix.length));
+      window.dispatchEvent(new CustomEvent('codex-native-data', { detail: {
+        requestType: 'codex_native_list_models', requestId: request.requestId, nextCursor: null,
+        data: [{ model: 'gpt-6-astra', supportedReasoningEfforts: [{ reasoningEffort: 'ultra' }] }],
+      } }));
+    });
+    await send.click();
+    await expect.poll(controls).toHaveLength(1);
+    expect(await latestSend(page)).toBeNull();
+  });
+}
+
 test('reopening the picker after a catalog timeout restores Ultra and preserves the attached draft', async ({ page }) => {
   test.setTimeout(45_000);
   await page.addInitScript(() => {

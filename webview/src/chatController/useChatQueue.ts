@@ -7,6 +7,7 @@ import {
   type UseMessageQueueReturn, type UseMessageSenderOptions, type useMessageSender,
 } from '../hooks';
 import { useCodexQuestionResponses } from '../hooks/useCodexQuestionResponses';
+import { getCodexSupplierSwitchPending, subscribeCodexSupplierSwitch } from '../utils/codexSupplierSwitch';
 import {
   getSessionTransitionPending, isTabRecoveryPending, subscribeSessionTransition,
 } from '../utils/sessionTransitionState';
@@ -137,13 +138,16 @@ export function useChatQueue(options: ChatQueueOptions) {
   const { handleSubmit: hookHandleSubmit, reasoningCapabilitiesUnconfirmed, queueRetryKey } = sender;
   const sessionTransitionPending = useSyncExternalStore(subscribeSessionTransition, getSessionTransitionPending)
     || isTabRecoveryPending(model.tabRecoveryApplied);
+  const checkingSupplier = useSyncExternalStore(subscribeCodexSupplierSwitch, getCodexSupplierSwitchPending);
+  const queuePaused = sessionTransitionPending || reasoningCapabilitiesUnconfirmed
+    || (currentProvider === 'codex' && checkingSupplier);
   const queue = useMessageQueue({
     // Grace while a steer is still waiting for its receipt: the next queued row
     // must not dispatch into the turn that steer belongs to. Only `steering`
     // counts — `steered` / `steered-failed` are settled (design §3.1).
     // The value is read per render; every attempt transition commits queue
     // state, which re-renders this component.
-    isLoading: turnBlocksSend || reasoningCapabilitiesUnconfirmed || sessionTransitionPending
+    isLoading: turnBlocksSend || queuePaused
       || (steerCallbacksRef.current?.hasUnsettledSteers() ?? false),
     onExecute: hookHandleSubmit,
     retryKey: queueRetryKey,
@@ -197,7 +201,7 @@ export function useChatQueue(options: ChatQueueOptions) {
       requeueMessageQueue: queue.requeue,
       canSteer,
       handleSteerFromQueue,
-      handleSendQueuedMessage: sessionTransitionPending || reasoningCapabilitiesUnconfirmed
+      handleSendQueuedMessage: queuePaused
         || queueRecovery.paused || queueRecovery.busy ? undefined : sendQueuedMessage,
     },
   };

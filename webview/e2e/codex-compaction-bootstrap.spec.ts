@@ -6,6 +6,7 @@ type BootstrapWindow = Window & { __bootstrapMessages: string[] };
 
 test.beforeEach(async ({ page }) => {
   await page.addInitScript(version => {
+    localStorage.setItem('language', 'en');
     localStorage.setItem('lastSeenChangelogVersion', version);
     localStorage.setItem('model-selection-state', JSON.stringify({ provider: 'codex', codexModel: 'gpt-5.5' }));
     // The native ready replay can reach the placeholder before React registers its callback.
@@ -44,6 +45,30 @@ async function startCompact(page: Page) {
     return JSON.parse(message.slice('codex_compact:'.length)) as { threadId: string; requestId: string };
   });
 }
+
+test('restored review reports an early refusal once without announcing a start', async ({ page }) => {
+  const input = page.locator('.input-editable');
+  await input.fill('/review');
+  await page.getByRole('button', { name: /^Send message/ }).click();
+  const submissions = () => page.evaluate(() => (window as BootstrapWindow).__bootstrapMessages
+    .filter(message => message.startsWith('codex_review:')));
+  await expect.poll(submissions).toHaveLength(1);
+  const request = JSON.parse((await submissions())[0].slice('codex_review:'.length));
+  expect(request).toMatchObject({ threadId: 'restored-root', requestId: expect.any(String) });
+  await expect(page.getByText('Codex is reviewing the workspace')).toHaveCount(0);
+  await page.evaluate(payload => {
+    window.onCodexInteractionResponse?.(JSON.stringify(payload));
+    window.onCodexInteractionResponse?.(JSON.stringify(payload));
+  }, { ...request, requestType: 'codex_review', error: 'The selected model changed' });
+  await expect(page.getByText('Codex review failed: The selected model changed', { exact: true })).toBeVisible();
+  await expect(page.locator('.stop-button')).toHaveCount(0);
+  await expect(page.locator('.waiting-indicator')).toHaveCount(0);
+  await input.fill('Continue after review refusal');
+  await input.press('Enter');
+  await expect.poll(() => page.evaluate(() => (window as BootstrapWindow).__bootstrapMessages
+    .filter(message => message.startsWith('send_message:')).length)).toBe(1);
+  expect(await submissions()).toHaveLength(1);
+});
 
 test('restored compact waits for its terminal, then displays the next response', async ({ page }) => {
   const request = await startCompact(page);

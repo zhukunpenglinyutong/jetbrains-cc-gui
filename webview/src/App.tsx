@@ -22,6 +22,8 @@ import { DEFAULT_PERMISSION_DIALOG_TIMEOUT_SECONDS } from './utils/permissionDia
 import { createApplyHistoryModel } from './applyHistoryModel';
 import { useAppGlobalEffects } from './useAppGlobalEffects';
 import { useAppChatController } from './useAppChatController';
+import { useSessionSuppliers } from './hooks/useSessionSuppliers';
+import { SessionSupplierContext } from './contexts/SessionSupplierContext';
 import { CodexSkillsProvider } from './contexts/CodexSkillsContext';
 import { SubagentStateContext } from './contexts/SubagentContext';
 import { ModelConfigTogglesContext } from './contexts/ModelConfigTogglesContext';
@@ -84,7 +86,7 @@ const App = () => {
   // ── Chat orchestration: scroll/streaming, session management, bridge window
   // callbacks, message processing/sending, queue, computations, rewind ──
   const {
-    cliUpdateBusy, sessionTitle, mergedMessages, getMessageText, getContentBlocks,
+    cliUpdateBusy, supplierBusy, sessionTitle, mergedMessages, getMessageText, getContentBlocks,
     findToolResult, getToolResultRaw, subagents, allSubagents, globalTodos,
     filteredFileChanges, rewindableMessages,
     subagentHistoryCtxValue, sessionIdCtxValue,
@@ -108,6 +110,8 @@ const App = () => {
     codexTurnActive,
     claudeFollowUpActive,
   } = useAppChatController({ model, applyHistoryModel, setPermissionDialogTimeoutSeconds });
+  // Settings replaces ChatScreen, but an in-flight supplier check still belongs to this chat.
+  const sessionSuppliers = useSessionSuppliers(model.currentProvider, supplierBusy);
 
   const statusPanelExpanded = !userCollapsedRef.current;
   const modelConfigTogglesCtxValue = useMemo(() => ({
@@ -153,6 +157,7 @@ const App = () => {
           onCodexSandboxSelectionChange={model.handleCodexSandboxSelectionChange}
         />
       ) : (
+        <SessionSupplierContext.Provider value={sessionSuppliers}>
         <AppChatArea
           mergedMessages={mergedMessages}
           sessionTitle={sessionTitle}
@@ -247,6 +252,7 @@ const App = () => {
           regeneratingTitleSessionIds={regeneratingTitleSessionIds}
           onConvertToCliSession={convertToCliSession}
         />
+        </SessionSupplierContext.Provider>
       )}
       </CliUpdateProvider>
       </CodexSkillsProvider>
