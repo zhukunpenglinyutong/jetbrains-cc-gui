@@ -298,6 +298,34 @@ public class UsageScanTest {
             assertClaudeCost("claude-opus-" + version, 0.60, 0.654);
             assertClaudeCost("claude-sonnet-" + version, 0.30, 0.327);
         }
+        assertClaudeCost("claude-fable-5", 1.50, 1.645);
+        assertClaudeCost("claude-fable-5-2", 1.20, 1.304);
+        assertClaudeCost("claude-fable-5.2", 1.20, 1.304);
+    }
+
+    @Test public void codexCostsAgreeWithTurnFooter() {
+        assertCodexCost("gpt-6.3-astra", 1.208);
+        assertCodexCost("gpt-6.2-astra", 1.208);
+        assertCodexCost("gpt-6-astra", 1.52);
+        assertCodexCost("gpt-6.2-sol", 0.302);
+        assertCodexCost("gpt-6.1-sol", 0.302);
+        assertCodexCost("gpt-6-sol", 0.304);
+        assertCodexCost("gpt-6.1-terra", 0.151);
+        assertCodexCost("gpt-6-luna", 0.0152);
+        assertCodexCost("gpt-5.6-terra", 0.324);
+        assertCodexCost("gpt-5.6-luna", 0.0324);
+        assertCodexCost("gpt-5.5", 0.81);
+        assertCodexCost("gpt-5.4", 0.405);
+        assertCodexCost("gpt-5.2", 0.3185);
+    }
+
+    private static void assertCodexCost(String id, double cost) {
+        JsonObject usage = new JsonObject();
+        usage.addProperty("input_tokens", 100_000);
+        usage.addProperty("output_tokens", 10_000);
+        usage.addProperty("cached_input_tokens", 20_000);
+        assertEquals(id, cost, UsageCache.cost(model(id), new Tokens(100_000, 10_000, 20_000, 0, 0), 12), 1e-9);
+        assertEquals(id, cost, UsageCostCalculator.calculateTurnCostUsd("codex", usage, id), 1e-9);
     }
 
     private static void assertClaudeCost(String id, double standardCost, double cachedCost) {

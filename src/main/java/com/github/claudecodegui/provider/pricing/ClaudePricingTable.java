@@ -22,6 +22,8 @@ public final class ClaudePricingTable {
     private static final ClaudePricing OPUS_5_5_PRICING = new ClaudePricing(4.0, 20.0, 5.0, 0.20);
     private static final ClaudePricing SONNET_5_5_PRICING = new ClaudePricing(2.0, 10.0, 2.5, 0.10);
     private static final ClaudePricing FABLE_5_PRICING = new ClaudePricing(10.0, 50.0, 12.5, 1.0);
+    private static final ClaudePricing FABLE_5_1_PRICING = new ClaudePricing(10.0, 50.0, 12.5, 0.25);
+    private static final ClaudePricing FABLE_5_2_PRICING = new ClaudePricing(8.0, 40.0, 10.0, 0.20);
     private static final ClaudePricing HAIKU_4_5_PRICING = new ClaudePricing(1.0, 5.0, 1.25, 0.10);
 
     private static final Map<String, ClaudePricing> MODEL_PRICING = Map.ofEntries(
@@ -35,8 +37,8 @@ public final class ClaudePricingTable {
             Map.entry("claude-opus-5-6", OPUS_5_5_PRICING),
             Map.entry("claude-opus-5-5", OPUS_5_5_PRICING),
             Map.entry("claude-opus-5", OPUS_4_5_PRICING),
-            Map.entry("claude-fable-5-2", FABLE_5_PRICING),
-            Map.entry("claude-fable-5-1", FABLE_5_PRICING),
+            Map.entry("claude-fable-5-2", FABLE_5_2_PRICING),
+            Map.entry("claude-fable-5-1", FABLE_5_1_PRICING),
             Map.entry("claude-fable-5", FABLE_5_PRICING),
             Map.entry("claude-sonnet-4", TIERED_SONNET_PRICING),
             Map.entry("claude-sonnet-4-20250514", TIERED_SONNET_PRICING),
@@ -129,7 +131,8 @@ public final class ClaudePricingTable {
             normalized = normalized.substring(claudeIndex);
         }
 
-        final String candidate = normalized.replace("claude-opus-5.", "claude-opus-5-")
+        final String candidate = normalized.replace("claude-fable-5.", "claude-fable-5-")
+                .replace("claude-opus-5.", "claude-opus-5-")
                 .replace("claude-sonnet-5.", "claude-sonnet-5-");
         return MODEL_PREFIXES.stream()
                 .filter(candidate::startsWith)

@@ -24,16 +24,22 @@ public final class CodexPricingTable {
             Map.entry("gpt-5.1", DEFAULT_PRICING),
             Map.entry("gpt-5-codex", DEFAULT_PRICING),
             Map.entry("gpt-5.1-codex", DEFAULT_PRICING),
+            Map.entry("gpt-5.2", new CodexPricing(1.75, 14.0, 0.175)),
             Map.entry("gpt-5.2-codex", new CodexPricing(1.75, 14.0, 0.175)),
             Map.entry("gpt-5.4", new CodexPricing(2.5, 15.0, 0.25)),
             Map.entry("gpt-5.4-mini", new CodexPricing(0.75, 4.5, 0.075)),
+            Map.entry("gpt-5.5", new CodexPricing(5.0, 30.0, 0.5)),
+            Map.entry("gpt-6.3-astra", new CodexPricing(8.0, 40.0, 0.4)),
+            Map.entry("gpt-6.2-astra", new CodexPricing(8.0, 40.0, 0.4)),
             Map.entry("gpt-6-astra", new CodexPricing(10.0, 50.0, 1.0)),
-            Map.entry("gpt-6.1-sol", new CodexPricing(2.0, 10.0, 0.2)),
+            Map.entry("gpt-6.2-sol", new CodexPricing(2.0, 10.0, 0.1)),
+            Map.entry("gpt-6.1-sol", new CodexPricing(2.0, 10.0, 0.1)),
             Map.entry("gpt-6-sol", new CodexPricing(2.0, 10.0, 0.2)),
             Map.entry("gpt-5.6-sol", new CodexPricing(5.0, 30.0, 0.5)),
-            Map.entry("gpt-5.6-terra", new CodexPricing(2.5, 15.0, 0.25)),
+            Map.entry("gpt-6.1-terra", new CodexPricing(1.0, 5.0, 0.05)),
+            Map.entry("gpt-5.6-terra", new CodexPricing(2.0, 12.0, 0.2)),
             Map.entry("gpt-6-luna", new CodexPricing(0.1, 0.5, 0.01)),
-            Map.entry("gpt-5.6-luna", new CodexPricing(1.0, 6.0, 0.1))
+            Map.entry("gpt-5.6-luna", new CodexPricing(0.2, 1.2, 0.02))
     );
     private static final Map<String, String> MODEL_ALIASES = Map.of(
             "gpt-5-codex", "gpt-5",
@@ -42,7 +48,11 @@ public final class CodexPricingTable {
             "gpt-6", "gpt-6-astra"
     );
     private static final List<String> MODEL_PREFIXES = List.of(
+            "gpt-6.3-astra",
+            "gpt-6.2-astra",
+            "gpt-6.2-sol",
             "gpt-6.1-sol",
+            "gpt-6.1-terra",
             "gpt-6-astra",
             "gpt-6-sol",
             "gpt-6-luna",
@@ -51,10 +61,12 @@ public final class CodexPricingTable {
             "gpt-5.6-sol",
             "gpt-5.6-luna",
             "gpt-5.6",
+            "gpt-5.5",
             "gpt-5.4-mini",
             "gpt-5.4",
             "gpt-5.3-codex",
             "gpt-5.2-codex",
+            "gpt-5.2",
             "gpt-5.1-codex",
             "gpt-5-codex",
             "gpt-5.1",
