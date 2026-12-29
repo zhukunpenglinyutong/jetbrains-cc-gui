@@ -486,4 +486,25 @@ describe('Codex command approval suggestions', () => {
       proposedExecpolicyAmendment: ['git', 'status'],
     })).toEqual(['accept', 'acceptForSession', 'decline', ruleDecision]);
   });
+
+  it('binds a Codex item to its native thread and turn, preferring the event over params', () => {
+    const { result } = renderHook(() => useDialogManagement({ t }));
+    act(() => { registerDialogCallbacks(result.current); });
+    act(() => {
+      window.onCodexRuntimeEvent?.(JSON.stringify({
+        kind: 'interactionRequested',
+        channelId: 'C',
+        itemId: 'codex-item-42',
+        threadId: 'thread-A',
+        interactionKey: 'approval-key',
+        dialogToken: 'approval-token',
+        deliverySequence: 1,
+        payload: { method: 'item/commandExecution/requestApproval', params: {
+          command: 'npm test', turn_id: 'turn-7', threadId: 'thread-B',
+        } },
+      }));
+    });
+    expect(result.current.currentPermissionRequest?.toolUseId).toBe('codex-item-42');
+    expect(result.current.currentPermissionRequest?.codexOrigin).toEqual({ threadId: 'thread-A', turnId: 'turn-7' });
+  });
 });

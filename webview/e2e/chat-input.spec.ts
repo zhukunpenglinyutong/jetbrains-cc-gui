@@ -1957,6 +1957,81 @@ test('Codex native approval is answered once with its typed decision', async ({ 
   });
 });
 
+test.describe('Codex approval placement', () => {
+  const threadId = 'approval-thread';
+  const command = (id: string) => ({ type: 'commandExecution', id, command: 'echo ' + id, status: 'completed' });
+  const paragraph = (text: string) => ({ type: 'agentMessage', id: 'commentary', text });
+  const project = (items: object[], turnId = 'first') => items.flatMap(item =>
+    projectCodexItemMessages(item, { threadId, turnId, authoritative: true }).map(raw => ({ type: raw.type, raw })));
+  const publish = (page: Page, rows: object[]) => page.evaluate(rows => window.updateMessages?.(JSON.stringify([
+    { type: 'user', content: 'Check the project' }, ...rows,
+  ])), rows);
+  const order = (page: Page) => page.locator('.message.assistant .markdown-content, .request-record > summary, .request-pending');
+
+  async function request(page: Page, itemId: string, kind: 'command' | 'permissions' | 'retry', turnId = 'first') {
+    const interactionKey = [turnId, itemId, kind].join('-');
+    const method = kind === 'permissions' ? 'item/permissions/requestApproval' : 'item/commandExecution/requestApproval';
+    const input = kind === 'permissions' ? { permissions: { network: { enabled: true } } }
+      : { command: command(itemId).command, approvalId: kind === 'retry' ? 'retry' : null };
+    await emitCodexRuntimeEvent(page, {
+      kind: 'interactionRequested', channelId: 'codex', threadId, turnId, itemId, interactionKey,
+      dialogToken: interactionKey, deliverySequence: 1, payload: { method, params: { threadId, turnId, itemId, ...input } },
+    });
+  }
+
+  async function decide(page: Page, label: 'Allow Once' | 'Deny') {
+    await page.locator('.permission-dialog-v3-option').filter({ hasText: label }).click();
+    await expect(page.locator('.permission-dialog-v3')).toHaveCount(0);
+  }
+
+  test.beforeEach(async ({ page }) => switchToCodex(page));
+
+  for (const scenario of ['mixed permissions', 'command retry', 'standalone permissions'] as const) {
+    test(`a denial stays before the next paragraph and approval for ${scenario}`, async ({ page }) => {
+      const standalone = scenario === 'standalone permissions';
+      await publish(page, project([{ ...command('a'), status: 'inProgress' }]));
+      await expect(page.locator('[data-tool-id="a"]')).toBeVisible();
+      await request(page, standalone ? 'p1' : 'a', standalone ? 'permissions' : 'command');
+      await decide(page, 'Allow Once');
+      if (scenario === 'command retry') await request(page, 'a', 'retry');
+      else await request(page, 'p2', 'permissions');
+      await decide(page, 'Deny');
+
+      await publish(page, project([command('a'), paragraph('Trying another check'), ...(standalone ? [] : [command('c')])]));
+      await expect(page.locator('.message.assistant').last()).toContainText('Trying another check');
+      await request(page, standalone ? 'p3' : 'c', standalone ? 'permissions' : 'command');
+      await decide(page, 'Allow Once');
+      await expect(order(page)).toHaveText([/Allow Once/, /Deny/, /Trying another check/, /Allow Once/]);
+    });
+  }
+
+  test('a hidden turn start keeps the new request off a reused ID in the previous turn', async ({ page }) => {
+    await publish(page, [
+      ...project([command('same'), paragraph('End of first turn')]),
+      ...project([{ type: 'dynamicToolCall', id: 'stdin', tool: 'write_stdin', arguments: { chars: 'x' } }], 'second'),
+    ]);
+    await expect(order(page)).toHaveText([/End of first turn/]);
+    await request(page, 'same', 'command', 'second');
+    await expect(order(page)).toHaveText([/End of first turn/, /Waiting for permission/]);
+    await decide(page, 'Deny');
+    await expect(order(page)).toHaveText([/End of first turn/, /Deny/]);
+  });
+
+  test('folding the leading tool of a row preserves its trailing paragraph before the request', async ({ page }) => {
+    await publish(page, [
+      ...project([command('a')]),
+      // Filtered metadata keeps the snapshots separate until activity grouping.
+      { type: 'user', content: 'metadata', raw: { isMeta: true } },
+      ...project([command('b'), paragraph('I need additional permissions')]),
+    ]);
+    await expect(order(page)).toHaveText([/I need additional permissions/]);
+    await request(page, 'p', 'permissions');
+    await expect(order(page)).toHaveText([/I need additional permissions/, /Waiting for permission/]);
+    await decide(page, 'Deny');
+    await expect(order(page)).toHaveText([/I need additional permissions/, /Deny/]);
+  });
+});
+
 test('Codex native secret form masks its editable answer while ordinary fields remain readable', async ({ page }) => {
   await switchToCodex(page);
   await emitCodexRuntimeEvent(page, {
@@ -3968,6 +4043,40 @@ test('Claude distinguishes grouped command decisions without copying arguments',
   await expect(receipts.last()).toContainText('#1 · ls');
   expect((await receipts.allTextContents()).join(' ')).not.toContain('private-argument');
 });
+
+for (const kind of ['permission', 'plan']) {
+  test(`opening approval history with Enter leaves a pending ${kind} untouched`, async ({ page }) => {
+    await page.evaluate(() => window.updateMessages?.(JSON.stringify([{ type: 'user', content: 'Check files' }])));
+    const request = (id: string) => page.evaluate(channelId => window.showPermissionDialog?.(JSON.stringify({
+      channelId, dialogToken: channelId, toolName: 'Bash', inputs: { command: 'pwd' },
+    })), id);
+    for (const id of ['first', 'second', 'third']) {
+      await request(id);
+      await page.locator('.permission-dialog-v3-option').first().click();
+    }
+    const summary = page.locator('.request-record-group > summary');
+    await expect(summary).toBeVisible();
+    if (kind === 'permission') await request('fourth');
+    else await page.evaluate(() => window.showPlanApprovalDialog?.(JSON.stringify({
+      requestId: 'plan', dialogToken: 'plan-token', toolName: 'ExitPlanMode', plan: 'Check the changes',
+    })));
+    // Arm sheet shortcuts, then tab back to the group as a keyboard user would.
+    const sheet = page.locator(kind === 'permission' ? '.permission-dialog-v3' : '.plan-approval-dialog');
+    await sheet.locator(kind === 'permission' ? '.permission-dialog-v3-option' : '.mode-option').first().focus();
+    for (let i = 0; i < 20 && !await summary.evaluate(el => el === document.activeElement); i++) {
+      await page.keyboard.press('Shift+Tab');
+    }
+    await expect(summary).toBeFocused();
+    await page.keyboard.press('Enter');
+    await expect(page.locator('.request-record-group-list')).toBeVisible();
+    await page.keyboard.press('1');
+    await page.keyboard.press('Escape');
+    await expect(sheet).toBeVisible();
+    const decisions = await page.evaluate(() => (window as InputTestWindow).__bridgeMessages
+      .filter(message => /^(permission_decision|plan_approval_response):/.test(message)));
+    expect(decisions).toHaveLength(3);
+  });
+}
 
 test('Claude plan approval sends only the scoped response even after Stop', async ({ page }) => {
   await page.evaluate(() => {

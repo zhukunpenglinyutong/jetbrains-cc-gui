@@ -42,6 +42,10 @@ interface CodexRuntimeEnvelope {
   };
 }
 
+function firstId(...values: unknown[]): string | undefined {
+  return values.find((value): value is string => typeof value === 'string' && value.trim().length > 0)?.trim();
+}
+
 function asRecord(value: unknown): Record<string, unknown> | null {
   return value && typeof value === 'object' && !Array.isArray(value)
     ? value as Record<string, unknown>
@@ -327,8 +331,13 @@ export function registerPermissionCallbacks(options: PermissionCallbacks, getTra
       const params = event.payload?.params ?? {};
       const deadlineAt = typeof params.deadlineAt === 'number' ? params.deadlineAt : undefined;
       const dialogToken = event.dialogToken ?? `${event.interactionKey}:${event.deliverySequence ?? 0}`;
+      const toolUseId = firstId(event.itemId, params.itemId, params.item_id, params.callId, params.call_id);
+      const codexOrigin = {
+        threadId: firstId(event.threadId, params.threadId, params.thread_id),
+        turnId: firstId(event.turnId, params.turnId, params.turn_id),
+      };
       if (method === 'mcpServer/elicitation/request') {
-        openAskUserQuestionDialog(buildMcpQuestionRequest(event, method, params));
+        openAskUserQuestionDialog({ ...buildMcpQuestionRequest(event, method, params), codexOrigin });
         acknowledgeCodexDelivery('show');
         return;
       }
@@ -341,6 +350,7 @@ export function registerPermissionCallbacks(options: PermissionCallbacks, getTra
         openAskUserQuestionDialog({
           requestId: event.interactionKey,
           toolName: method,
+          toolUseId, codexOrigin,
           questions: questions as never,
           provider: 'codex',
           isBlocking: params.isBlocking !== false,
@@ -355,6 +365,7 @@ export function registerPermissionCallbacks(options: PermissionCallbacks, getTra
       openPermissionDialog({
         channelId: event.channelId ?? event.interactionKey,
         toolName: method || 'Codex approval',
+        toolUseId, codexOrigin,
         inputs: params,
         suggestions: buildCodexApprovalSuggestions(params),
         deadlineMs: deadlineAt,

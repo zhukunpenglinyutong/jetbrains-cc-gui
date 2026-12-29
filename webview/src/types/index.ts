@@ -76,6 +76,12 @@ export interface ToolResultBlock {
 
 export type ClaudeContentOrResultBlock = ClaudeContentBlock | ToolResultBlock;
 
+/** Native identity used only to position requests in the current transcript. */
+export interface CodexRequestOrigin {
+  threadId?: string;
+  turnId?: string;
+}
+
 export interface ClaudeRawMessage {
   content?: string | ClaudeContentOrResultBlock[];
   message?: { content?: string | ClaudeContentOrResultBlock[]; stop_reason?: string | null };
