@@ -457,6 +457,26 @@ test('opening the model picker must not retry a refused prompt', async ({ page }
     .filter(line => line.startsWith('send_message:')).length)).toBe(1);
 });
 
+for (const level of [2, 6]) {
+  test(`Claude model and config switches stay compact at font level ${level}`, async ({ page }) => {
+    await page.addInitScript(level => localStorage.setItem('fontSizeLevel', String(level)), level);
+    await boot(page, 'claude');
+    const model = page.getByTestId('model-config-trigger');
+    const config = page.locator('.button-area').getByTitle('Configure', { exact: true });
+    const switches = page.locator('.selector-option').filter({ has: page.getByRole('switch') });
+    const reference = page.getByTestId('model-config-option-effort').or(page.getByTestId('config-option-official-docs'));
+
+    for (const trigger of [model, config, model]) {
+      await trigger.click();
+      await expect(switches).toHaveCount(2);
+      const heights = await switches.or(reference).evaluateAll(rows => rows.map(row => row.clientHeight));
+      expect(heights).toHaveLength(3);
+      expect(Math.max(...heights) - Math.min(...heights)).toBeLessThanOrEqual(2);
+      await trigger.click();
+    }
+  });
+}
+
 test('Ultracode preview leaves the picker setting intact and Space toggles the actual switch', async ({ page }) => {
   await boot(page, 'claude');
   const trigger = page.getByTestId('model-config-trigger');

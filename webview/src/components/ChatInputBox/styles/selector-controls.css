@@ -199,6 +199,13 @@
   transition: background 0.1s;
 }
 
+/* Menu rows already provide spacing around the shared settings preview button. */
+.selector-option > [data-preview] {
+  min-height: 0;
+  padding-block: 0;
+  font: inherit;
+}
+
 .selector-option:hover {
   background: var(--dropdown-hover);
 }
