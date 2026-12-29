@@ -388,8 +388,8 @@ async function main() {
     const { prompt, provider, model } = data;
 
     if (!prompt) {
-      console.log('[COMMIT]');
-      process.exit(0);
+      process.stdout.write('[COMMIT]\n', () => process.exit(0));
+      return;
     }
 
     console.log(`[CommitMessage] provider=${provider}, model=${model || '(default)'}`);
@@ -403,9 +403,8 @@ async function main() {
       text = await generateWithClaude(prompt, model);
     }
 
-    const encoded = text.replace(/\n/g, '{{NEWLINE}}');
-    console.log(`[COMMIT]${encoded}`);
-    process.exit(0);
+    const encoded = text.replace(/\r\n?|\n/g, '{{NEWLINE}}');
+    process.stdout.write(`[COMMIT]${encoded}\n`, () => process.exit(0));
   } catch (error) {
     const message = error && error.message ? error.message : String(error);
     const payload = { error: message };

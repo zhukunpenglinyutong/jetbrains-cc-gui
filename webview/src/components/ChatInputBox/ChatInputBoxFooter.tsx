@@ -113,6 +113,7 @@ export function ChatInputBoxFooter({
   promptEnhancer: {
     isOpen: boolean;
     isLoading: boolean;
+    editableRef: React.RefObject<HTMLDivElement | null>;
     enterKeyRefs: EnterKeyRefs;
     originalPrompt: string;
     enhancedPrompt: string;
@@ -268,6 +269,7 @@ export function ChatInputBoxFooter({
       <PromptEnhancerDialog
         isOpen={promptEnhancer.isOpen}
         isLoading={promptEnhancer.isLoading}
+        editableRef={promptEnhancer.editableRef}
         enterKeyRefs={promptEnhancer.enterKeyRefs}
         originalPrompt={promptEnhancer.originalPrompt}
         enhancedPrompt={promptEnhancer.enhancedPrompt}

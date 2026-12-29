@@ -178,8 +178,13 @@ function findLastAssistantMessage(messages) {
  * exhausting auto-retries). Tracking the latest terminal error across
  * retries ensures transient errors that recover on retry are suppressed,
  * while unrecovered errors surface via `sendError` before the stream closes.
+ * Draft collectors can checkpoint successful text on attemptComplete (also
+ * replayed in turn and agent summaries) and roll back on attemptDiscard.
  */
-export function createPiEventProcessor(emit = {}) {
+export function createPiEventProcessor(emit = {}, {
+  isTerminalTool = (event) => event.result?.terminate === true,
+  settleOnAgentEnd = false,
+} = {}) {
   const ids = createToolIds();
   const toolTerminations = new Map();
   let hasPendingError = false;
@@ -191,7 +196,7 @@ export function createPiEventProcessor(emit = {}) {
   let retried = false;
   let assistantPending = false;
   let awaitingToolFollowup = false;
-  let aborted = false;
+  let abortScope = null;
 
   const recordError = (text) => {
     hasPendingError = true;
@@ -213,6 +218,7 @@ export function createPiEventProcessor(emit = {}) {
   };
 
   const startRetry = (event) => {
+    emit.attemptDiscard?.();
     clearAttemptState();
     lastAssistantStopReason = '';
     retryOutstanding = true;
@@ -220,10 +226,29 @@ export function createPiEventProcessor(emit = {}) {
     emit.retryStart?.(event);
   };
 
-  const abort = () => {
+  const abort = (scope = 'attempt') => {
     clearAttemptState();
     retryOutstanding = false;
-    aborted = true;
+    abortScope = scope;
+  };
+
+  const beginAttempt = () => {
+    // An extension may queue a new turn without an explicit retry event.
+    if (hasPendingError || truncatedByLength || abortScope === 'attempt') {
+      emit.attemptDiscard?.();
+    }
+    clearAttemptState();
+    abortScope = null;
+    lastAssistantStopReason = '';
+    assistantPending = true;
+    toolTerminations.clear();
+  };
+
+  const settleTerminalTools = () => {
+    if (!assistantPending && lastAssistantStopReason === 'toolUse'
+      && toolTerminations.size > 0 && [...toolTerminations.values()].every(Boolean)) {
+      awaitingToolFollowup = false;
+    }
   };
 
   const emitErrorOnce = (message) => {
@@ -258,11 +283,14 @@ export function createPiEventProcessor(emit = {}) {
     }
     clearPendingError();
     truncatedByLength = msg.stopReason === 'length';
+    if (msg.stopReason === 'stop' || msg.stopReason === 'toolUse') {
+      emit.attemptComplete?.();
+    }
   };
 
   return {
     processLine(line) {
-      if (aborted || !line || !line.trim()) return;
+      if (abortScope === 'run' || !line || !line.trim()) return;
       let event;
       try {
         event = JSON.parse(line);
@@ -270,6 +298,9 @@ export function createPiEventProcessor(emit = {}) {
         return;
       }
       if (!event || typeof event !== 'object') return;
+      // An aborted assistant can be superseded by a queued turn. Ignore
+      // trailing deltas and summaries until that turn or a final run abort.
+      if (abortScope === 'attempt' && event.type !== 'turn_start' && event.type !== 'agent_settled') return;
 
       switch (event.type) {
         case 'session': {
@@ -277,10 +308,7 @@ export function createPiEventProcessor(emit = {}) {
           break;
         }
         case 'turn_start': {
-          clearAttemptState();
-          lastAssistantStopReason = '';
-          assistantPending = true;
-          toolTerminations.clear();
+          beginAttempt();
           break;
         }
         case 'message_start': {
@@ -288,14 +316,11 @@ export function createPiEventProcessor(emit = {}) {
           // stale errorMessage from an earlier retry cannot shadow the final
           // attempt's stderr or JSON diagnostics.
           if (event.message && typeof event.message === 'object' && event.message.role === 'assistant') {
-            clearAttemptState();
-            toolTerminations.clear();
+            beginAttempt();
             if (event.message.stopReason === 'error') {
               recordError(event.message.errorMessage);
             } else if (event.message.stopReason === 'aborted') {
               abort();
-            } else {
-              assistantPending = true;
             }
           }
           break;
@@ -317,9 +342,13 @@ export function createPiEventProcessor(emit = {}) {
           break;
         }
         case 'tool_execution_start': {
-          awaitingToolFollowup = true;
           const id = ids.start(event.toolCallId, event.toolName);
-          toolTerminations.set(id, false);
+          // ctx.executeTool() helpers are visible, but only the model's own
+          // calls participate in Pi's batch termination decision.
+          if (!event.parentToolCallId) {
+            awaitingToolFollowup = true;
+            toolTerminations.set(id, false);
+          }
           emit.toolUse?.({
             id,
             name: typeof event.toolName === 'string' ? event.toolName : '',
@@ -329,7 +358,9 @@ export function createPiEventProcessor(emit = {}) {
         }
         case 'tool_execution_end': {
           const toolUseId = ids.finish(event.toolCallId, event.toolName);
-          toolTerminations.set(toolUseId, toolUseId != null && event.result?.terminate === true);
+          if (!event.parentToolCallId && toolTerminations.has(toolUseId)) {
+            toolTerminations.set(toolUseId, isTerminalTool(event));
+          }
           emit.toolResult?.({
             toolUseId,
             content: extractToolResultText(event.result),
@@ -348,6 +379,7 @@ export function createPiEventProcessor(emit = {}) {
         case 'agent_end': {
           // Agent history can still end in the previous assistant message.
           if (!assistantPending) observeAssistantMessage(findLastAssistantMessage(event.messages));
+          if (settleOnAgentEnd && !event.willRetry) settleTerminalTools();
           break;
         }
         case 'auto_retry_start': {
@@ -366,11 +398,9 @@ export function createPiEventProcessor(emit = {}) {
         }
         case 'agent_settled': {
           if (event.aborted === true) {
-            abort();
-          } else if (event.aborted === false && !assistantPending
-            && lastAssistantStopReason === 'toolUse' && toolTerminations.size > 0
-            && [...toolTerminations.values()].every(Boolean)) {
-            awaitingToolFollowup = false;
+            abort('run');
+          } else if (event.aborted === false) {
+            settleTerminalTools();
           }
           break;
         }
@@ -406,11 +436,11 @@ export function createPiEventProcessor(emit = {}) {
     },
 
     isAborted() {
-      return aborted;
+      return abortScope !== null;
     },
 
     hasPendingError() {
-      return !aborted && (hasPendingError || truncatedByLength || retryOutstanding || assistantPending || awaitingToolFollowup);
+      return !abortScope && (hasPendingError || truncatedByLength || retryOutstanding || assistantPending || awaitingToolFollowup);
     },
 
     getPendingError() {
@@ -419,7 +449,7 @@ export function createPiEventProcessor(emit = {}) {
     },
 
     resolveError(cliError = '', stderrTail = '') {
-      if (aborted) return '';
+      if (abortScope) return '';
       const cliText = extractErrorText(cliError);
       // Separate pipes cannot establish whether a diagnostic preceded a retry.
       // The runner logs all stderr with a diagnostic marker.
@@ -434,7 +464,7 @@ export function createPiEventProcessor(emit = {}) {
     },
 
     reportCliError(message, stderrTail = '') {
-      if (aborted) return false;
+      if (abortScope) return false;
       return emitErrorOnce(this.resolveError(message, stderrTail) || 'PI request failed');
     },
 

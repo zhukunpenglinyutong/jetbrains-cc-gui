@@ -687,14 +687,18 @@ public class PromptEnhancerHandler extends BaseMessageHandler {
             boolean partial = !text.isEmpty();
             return new EnhanceOutcome(false, partial, partial ? text : null, error);
         }
-        // A failed bridge may have emitted only preview deltas before it exited.
-        if (exitCode != 0 && response.isEmpty()) {
-            return new EnhanceOutcome(false, false, null, "Prompt enhancement exited with code " + exitCode);
+        if (exitCode != 0) {
+            return new EnhanceOutcome(false, !response.isEmpty(), response.isEmpty() ? null : response,
+                    "Prompt enhancement exited with code " + exitCode);
         }
         if (text.isEmpty()) {
             return new EnhanceOutcome(false, false, null, "Enhancement failed: empty result returned");
         }
-        return new EnhanceOutcome(true, false, text, null);
+        // A clean exit alone cannot confirm that Java received the final draft.
+        if (response.isEmpty()) {
+            return new EnhanceOutcome(false, true, preview, "Prompt enhancement ended before the final result arrived");
+        }
+        return new EnhanceOutcome(true, false, response, null);
     }
 
     /**

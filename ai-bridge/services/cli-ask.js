@@ -34,6 +34,7 @@ import { runAcpTurn } from './grok/grok-acp-client.js';
 import { shouldUseStdinPrompt } from './minimax/message-service.js';
 import { buildGrokEnv, resolveEffectiveGrokAuth } from './grok/grok-utils.js';
 import { createPiEventProcessor } from './pi/message-service.js';
+import { ompPrintToolPolicy } from './omp/print-tool-policy.js';
 
 export const CLI_ASK_PROVIDERS = ['grok', 'kimi', 'opencode', 'pi', 'omp', 'minimax', 'zcode'];
 
@@ -196,23 +197,18 @@ function buildCliEnv() {
   return env;
 }
 
-async function collectFromStreamingCli({
+async function runStreamingAsk({
   bin,
   args,
   cwd,
   label,
   onLine,
-  onDelta,
   shouldTerminate,
   stdinData,
   resolveError,
   includeStderrInExitError,
 }) {
-  let text = '';
   let streamError = '';
-  const resetText = () => {
-    text = '';
-  };
   const result = await runCliStreaming({
     bin,
     args,
@@ -227,13 +223,7 @@ async function collectFromStreamingCli({
     onError: (message) => {
       streamError = message;
     },
-    onLine: (line) => {
-      const delta = onLine(line, { resetText });
-      if (typeof delta === 'string' && delta) {
-        text += delta;
-        if (typeof onDelta === 'function') onDelta(delta);
-      }
-    },
+    onLine,
   });
 
   const fallback = result.hadError ? streamError || result.errorMessage || `${label} CLI failed` : '';
@@ -246,11 +236,29 @@ async function collectFromStreamingCli({
   if (result.signal && !result.intentionallyTerminated) {
     throw new Error(`${label} CLI terminated by signal ${result.signal}`);
   }
+}
+
+function requireAnswer(text, label) {
   const finalText = text.trim();
   if (!finalText) {
     throw new Error(`${label} CLI response is empty`);
   }
   return finalText;
+}
+
+async function collectFromStreamingCli({ onLine, onDelta, ...options }) {
+  let text = '';
+  await runStreamingAsk({
+    ...options,
+    onLine(line) {
+      const delta = onLine(line);
+      if (typeof delta === 'string' && delta) {
+        text += delta;
+        if (typeof onDelta === 'function') onDelta(delta);
+      }
+    },
+  });
+  return requireAnswer(text, options.label);
 }
 
 async function askGrok(prompt, { model, cwd, onDelta } = {}) {
@@ -425,23 +433,29 @@ async function askPiJsonCli({ bin, label, prompt, model, cwd, onDelta }) {
   if (modelFlag) args.push('--model', modelFlag);
   args.push(safePromptArg(prompt));
 
-  let lineDelta = '';
-  let resetCurrentText = null;
+  // A retry replaces one assistant attempt. Earlier turns (e.g. a heading
+  // written before a tool call) are still part of the requested draft.
+  let text = '';
+  let completedLength = 0;
   const processor = createPiEventProcessor({
-    contentDelta: (delta) => {
-      lineDelta += delta;
+    contentDelta(delta) {
+      text += delta;
+      if (typeof onDelta === 'function') onDelta(delta);
     },
-    retryStart: () => {
-      resetCurrentText?.();
+    attemptComplete() {
+      completedLength = text.length;
     },
-  });
+    attemptDiscard() {
+      text = text.slice(0, completedLength);
+    },
+  }, label === 'OMP' ? ompPrintToolPolicy : undefined);
 
-  return collectFromStreamingCli({
+  await runStreamingAsk({
     bin,
     args,
     cwd: buildWorkCwd(cwd),
     label,
-    onDelta,
+    onLine: processor.processLine,
     includeStderrInExitError: false,
     resolveError: (cliError, stderrTail) => {
       if (processor.isAborted()) {
@@ -452,13 +466,8 @@ async function askPiJsonCli({ bin, label, prompt, model, cwd, onDelta }) {
       const resolved = processor.resolveError(cliError, stderrTail);
       return resolved ? new Error(resolved.replace(/^PI /, `${label} `)) : null;
     },
-    onLine: (line, { resetText }) => {
-      resetCurrentText = resetText;
-      lineDelta = '';
-      processor.processLine(line);
-      return lineDelta;
-    },
   });
+  return requireAnswer(text, label);
 }
 
 async function askPi(prompt, { model, cwd, onDelta } = {}) {

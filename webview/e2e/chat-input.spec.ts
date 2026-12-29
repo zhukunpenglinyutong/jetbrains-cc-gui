@@ -703,6 +703,96 @@ test('Cmd/Ctrl+Enter mode lets plain Enter insert a paragraph and uses the new s
   await expect(editable).toBeEmpty();
 });
 
+async function startEnhancement(page: Page, fromToolbar = false) {
+  const editor = page.locator('.input-editable');
+  await editor.fill('original draft');
+  if (fromToolbar) await page.locator('.enhance-prompt-button').click();
+  else await editor.press('Meta+/');
+  await expect(page.locator('.prompt-enhancer-dialog')).toBeVisible();
+  return page.evaluate(() => {
+    const message = (window as InputTestWindow).__bridgeMessages.find(m => m.startsWith('enhance_prompt:'))!;
+    return JSON.parse(message.slice('enhance_prompt:'.length)).requestId as string;
+  });
+}
+
+test('a toolbar enhancement owns Enter only through its matching keyup', async ({ page }) => {
+  const requestId = await startEnhancement(page, true);
+  await page.evaluate(id => window.updateEnhancedPrompt?.(JSON.stringify({
+    requestId: id, done: true, success: true, enhancedPrompt: 'updated draft',
+  })), requestId);
+  await expect(page.locator('.prompt-enhancer-btn.primary')).toBeEnabled();
+  await page.keyboard.down('Enter');
+  await expect(page.locator('.input-editable')).toHaveText('updated draft');
+  await page.evaluate(() => window.execContextAction?.('send'));
+  expect(await sentMessages(page)).toEqual([]);
+  await page.keyboard.up('Enter');
+  await page.locator('.input-editable').focus();
+  await page.evaluate(() => window.execContextAction?.('send'));
+  await expect.poll(() => sentMessages(page)).toEqual(['updated draft']);
+});
+
+test('prompt enhancement leaves Enter and Escape to conversation search', async ({ page }) => {
+  const requestId = await startEnhancement(page);
+  await page.evaluate(id => window.updateEnhancedPrompt?.(JSON.stringify({
+    requestId: id, done: true, success: true, enhancedPrompt: 'partial result', error: 'Length limit',
+  })), requestId);
+  await expect(page.locator('.prompt-enhancer-partial-warning')).toBeVisible();
+  const isMac = await page.evaluate(() => {
+    const ua = navigator as Navigator & { userAgentData?: { platform?: string } };
+    return /mac|iphone|ipad|ipod/i.test(ua.userAgentData?.platform ?? navigator.userAgent);
+  });
+  await page.keyboard.press(isMac ? 'Meta+f' : 'Control+f');
+  const search = page.locator('.cc-search-input');
+  await expect(search).toBeFocused();
+  await search.press('Enter');
+  await search.press('Escape');
+  await expect(search).toBeHidden();
+  await expect(page.locator('.prompt-enhancer-dialog')).toBeVisible();
+  await expect(page.locator('.input-editable')).toHaveText('original draft');
+  expect(await sentMessages(page)).toEqual([]);
+});
+
+test('a hidden prompt enhancer leaves keyboard input to questions and approvals', async ({ page }) => {
+  await page.evaluate(() => window.showLoading?.('true'));
+  await startEnhancement(page);
+  await page.evaluate(() => window.showAskUserQuestionDialog?.(JSON.stringify({
+    requestId: 'question', toolName: 'AskUserQuestion', dialogToken: 'question-token',
+    questions: [{ question: 'What should change?', multiSelect: false, options: [] }],
+  })));
+  const answer = page.locator('.ask-user-question-dialog textarea');
+  await answer.fill('line one');
+  await answer.press('Enter');
+  await expect(answer).toHaveValue('line one\n');
+  await page.evaluate(() => window.showPermissionDialog?.(JSON.stringify({
+    channelId: 'approval', toolName: 'Bash', dialogToken: 'approval-token', inputs: { command: 'ls' },
+  })));
+  await page.locator('.ask-user-question-dialog .action-button.primary').click();
+  const option = page.locator('.permission-dialog-v3-option').first();
+  await option.focus();
+  await page.keyboard.press('Enter');
+  await expect.poll(() => page.evaluate(() => (window as InputTestWindow).__bridgeMessages
+    .filter(m => m.startsWith('permission_decision:')).length)).toBe(1);
+  await expect(page.locator('.prompt-enhancer-dialog')).toBeVisible();
+  expect(await sentMessages(page)).toEqual([]);
+});
+
+test('a late enhancement cannot replace the draft after a session switch', async ({ page }) => {
+  await page.evaluate(() => window.setSessionId!('session-a'));
+  const requestId = await startEnhancement(page);
+  await page.evaluate(id => {
+    const token = 'backend:open-other-history';
+    window.sessionTransitionStarted!('session-b', '', token);
+    window.clearMessages!(undefined, token);
+    window.setSessionId!('session-b', token);
+    window.historyLoadComplete!(1, token);
+    window.updateEnhancedPrompt?.(JSON.stringify({
+      requestId: id, done: true, success: true, enhancedPrompt: 'from A',
+    }));
+  }, requestId);
+  await expect(page.locator('.prompt-enhancer-dialog')).toBeHidden();
+  await expect(page.locator('.input-editable')).not.toHaveText('from A');
+});
+
 test('IME confirmation keeps an unfinished composition separate from sending', async ({ page, context }) => {
   const editable = page.locator('.input-editable');
   await editable.click();

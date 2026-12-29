@@ -46,6 +46,24 @@ public class PromptEnhancerHandlerTimeoutTest {
     }
 
     @Test
+    public void cleanExitWithoutFinalMarkerKeepsPreviewOnlyWithWarning() {
+        var outcome = PromptEnhancerHandler.processOutcome(0, "", "First half", "", false);
+        assertFalse(outcome.success);
+        assertTrue(outcome.partial);
+        assertEquals("First half", outcome.text);
+        assertFalse(outcome.error.isBlank());
+    }
+
+    @Test
+    public void abnormalExitWithFinalMarkerStillWarns() {
+        var outcome = PromptEnhancerHandler.processOutcome(1, "Final", "First half", "", false);
+        assertFalse(outcome.success);
+        assertTrue(outcome.partial);
+        assertEquals("Final", outcome.text);
+        assertTrue(outcome.error.contains("code 1"));
+    }
+
+    @Test
     public void successfulProcessPrefersFinalResultOverPreview() {
         var outcome = PromptEnhancerHandler.processOutcome(0, "Final", "First half", "", false);
         assertTrue(outcome.success);

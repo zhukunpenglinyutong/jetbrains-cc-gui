@@ -234,6 +234,28 @@ test('a UTF-8 character split across stderr chunks survives decoding', async () 
   assert.equal(result.errorMessage.includes('鎵'), false);
 });
 
+test('JSON records use LF boundaries even with split UTF-8, Unicode separators and a final unterminated line', async () => {
+  const records = [
+    JSON.stringify({ thinking: 'A\u2028B\u2029C' }),
+    JSON.stringify({ text: 'Answer \u2028 🧩' }),
+    JSON.stringify({ error: '401\u2029Details' }),
+  ];
+  const bytes = Buffer.from(records.join('\r\n'));
+  const split = bytes.indexOf('\u2028') + 1;
+  const chunks = [bytes.subarray(0, split), bytes.subarray(split, bytes.indexOf('\n')), bytes.subarray(bytes.indexOf('\n'))];
+  const lines = [];
+  const result = await runCliStreaming({
+    bin: process.execPath,
+    args: ['-e', 'const parts = ' + JSON.stringify(chunks.map(chunk => [...chunk])) + ';'
+      + 'parts.forEach((part, i) => setTimeout(() => process.stdout.write(Buffer.from(part)), i * 25));'],
+    label: 'JsonCli',
+    onLine: line => lines.push(line),
+    emitEndStream: false,
+  });
+  assert.equal(result.code, 0);
+  assert.deepEqual(lines, records);
+});
+
 test('a healthy run resolves without an error message', async () => {
   const result = await runCliStreaming({
     bin: process.execPath,

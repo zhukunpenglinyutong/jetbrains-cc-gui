@@ -106,7 +106,10 @@ export function useNativeEventCapture(options: UseNativeEventCaptureOptions): vo
   const onNativeKeyUp = useEffectEvent((ev: KeyboardEvent) => {
     if (!isEnterKey(ev.key, ev.keyCode)) return;
     enterWasComposingRef.current = false;
-    releaseEnterKeyUp(ev, sendShortcut, options);
+    // An accepted toolbar dialog unmounts before keyup. Release its claim
+    // even on the page body, without cancelling another control's keyup.
+    if (ev.target === editableRef.current) releaseEnterKeyUp(ev, sendShortcut, options);
+    else releaseEnterPress(options);
   });
 
   const onNativeBeforeInput = useEffectEvent((ev: InputEvent) => {
@@ -137,13 +140,13 @@ export function useNativeEventCapture(options: UseNativeEventCaptureOptions): vo
     if (!el) return;
 
     el.addEventListener('keydown', onNativeKeyDown, { capture: true });
-    el.addEventListener('keyup', onNativeKeyUp, { capture: true });
+    window.addEventListener('keyup', onNativeKeyUp, { capture: true });
     el.addEventListener('beforeinput', onNativeBeforeInput as EventListener, { capture: true });
     el.addEventListener('blur', onBlur);
 
     return () => {
       el.removeEventListener('keydown', onNativeKeyDown, { capture: true });
-      el.removeEventListener('keyup', onNativeKeyUp, { capture: true });
+      window.removeEventListener('keyup', onNativeKeyUp, { capture: true });
       el.removeEventListener('beforeinput', onNativeBeforeInput as EventListener, { capture: true });
       el.removeEventListener('blur', onBlur);
     };

@@ -1,4 +1,4 @@
-import { useEffect, useCallback } from 'react';
+import { useEffect, useCallback, useLayoutEffect, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { EnhanceFeedback, EnhanceUsageInfo } from './hooks/usePromptEnhancer';
 import { PromptEnhancerMeta } from './PromptEnhancerMeta';
@@ -9,6 +9,7 @@ import { claimEnterPress, isEnterKey, isImeStillHoldingEnter, type EnterKeyRefs 
 interface PromptEnhancerDialogProps {
   isOpen: boolean;
   isLoading: boolean;
+  editableRef?: React.RefObject<HTMLDivElement | null>;
   enterKeyRefs: EnterKeyRefs;
   originalPrompt: string;
   enhancedPrompt: string;
@@ -28,6 +29,7 @@ interface PromptEnhancerDialogProps {
 export const PromptEnhancerDialog = ({
   isOpen,
   isLoading,
+  editableRef,
   enterKeyRefs,
   originalPrompt,
   enhancedPrompt,
@@ -39,13 +41,28 @@ export const PromptEnhancerDialog = ({
   onOpenSettings,
 }: PromptEnhancerDialogProps) => {
   const { t } = useTranslation();
+  const dialogRef = useRef<HTMLDivElement>(null);
   const canUseEnhanced = !isLoading && feedback?.kind !== 'error' && Boolean(enhancedPrompt.trim());
 
-  // Handle keyboard events
+  // The toolbar button becomes disabled on open. Keep keyboard focus in the
+  // dialog in that case, while preserving the editor's IME for Cmd+/.
+  useLayoutEffect(() => {
+    if (isOpen && document.activeElement !== editableRef?.current) {
+      dialogRef.current?.focus({ preventScroll: true });
+    }
+  }, [isOpen, editableRef]);
+
   const handleKeyDown = useCallback((e: KeyboardEvent) => {
+    if (e.defaultPrevented || (e.key !== 'Escape' && !isEnterKey(e.key, e.keyCode))) return;
+    const dialog = dialogRef.current;
+    if (!dialog || !(e.target instanceof Node)) return;
+    if (!dialog.contains(e.target) && !editableRef?.current?.contains(e.target)) return;
+    // A request sheet can hide the chat while the enhancer remains mounted.
+    if (dialog.checkVisibility?.() === false) return;
     if (e.key === 'Escape') {
+      e.stopPropagation();
       onClose();
-    } else if (isEnterKey(e.key, e.keyCode) && !e.defaultPrevented) {
+    } else {
       if (e.repeat) {
         claimEnterPress(e, enterKeyRefs);
         e.stopPropagation();
@@ -66,7 +83,7 @@ export const PromptEnhancerDialog = ({
       e.stopPropagation();
       if (canUseEnhanced) onUseEnhanced();
     }
-  }, [onClose, onUseEnhanced, canUseEnhanced, enterKeyRefs]);
+  }, [onClose, onUseEnhanced, canUseEnhanced, enterKeyRefs, editableRef]);
 
   useEffect(() => {
     if (isOpen) {
@@ -88,7 +105,7 @@ export const PromptEnhancerDialog = ({
 
   return (
     <div className="prompt-enhancer-overlay" onClick={handleOverlayClick}>
-      <div className="prompt-enhancer-dialog" onClick={(e) => e.stopPropagation()}>
+      <div className="prompt-enhancer-dialog" ref={dialogRef} tabIndex={-1} onClick={(e) => e.stopPropagation()}>
         {/* Header */}
         <div className="prompt-enhancer-header">
           <div className="prompt-enhancer-title">

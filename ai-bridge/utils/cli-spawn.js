@@ -4,7 +4,6 @@
 
 import { spawn, spawnSync } from 'child_process';
 import { existsSync } from 'fs';
-import { createInterface } from 'readline';
 import { StringDecoder } from 'string_decoder';
 import { emitJsonStringMarker, emitSendError, endStream } from './marker-protocol.js';
 import { resolveCliSpawn, decodeCliOutput, stripOuterQuotes } from './cli-path.js';
@@ -155,6 +154,27 @@ export function killChildTree(child, label) {
   }
 }
 
+// JSON Lines permits literal U+2028 and U+2029 in strings. Some versions of
+// readline split on those characters. Frame on LF and accept CRLF as well.
+function readJsonLines(stream, onLine) {
+  let pending = '';
+  stream.setEncoding('utf8');
+  stream.on('data', (chunk) => {
+    let start = 0;
+    let end;
+    while ((end = chunk.indexOf('\n', start)) !== -1) {
+      const line = pending + chunk.slice(start, end);
+      pending = '';
+      onLine(line.endsWith('\r') ? line.slice(0, -1) : line);
+      start = end + 1;
+    }
+    pending += chunk.slice(start);
+  });
+  stream.on('end', () => {
+    if (pending) onLine(pending);
+  });
+}
+
 /**
  * Spawn a CLI, stream stdout lines, map stderr for diagnostics.
  *
@@ -282,7 +302,6 @@ export function runCliStreaming({
     process.once('SIGINT', onParentSignal);
     process.once('SIGHUP', onParentSignal);
 
-    const stdoutRl = createInterface({ input: child.stdout });
     // Rolling tail only — never accumulate the child's full stderr. Kept as
     // RAW bytes: the win32 GBK fallback needs a complete buffer (a multi-byte
     // character split across chunk boundaries is not GBK, and re-decoding
@@ -295,7 +314,7 @@ export function runCliStreaming({
     // sequences so a character split across chunks survives.
     const stderrDecoder = new StringDecoder('utf8');
 
-    stdoutRl.on('line', (line) => {
+    readJsonLines(child.stdout, (line) => {
       try {
         onLine(line);
       } catch (error) {

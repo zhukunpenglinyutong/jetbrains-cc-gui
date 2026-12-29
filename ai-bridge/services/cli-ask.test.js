@@ -311,6 +311,58 @@ process.exit(0);
   }
 });
 
+test('Pi drafts preserve completed turns and discard only the superseded attempt', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'cli-ask-pi-checkpoint-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const delta = text => ({ type: 'message_update', assistantMessageEvent: { type: 'text_delta', delta: text } });
+  const end = stopReason => ({ type: 'message_end', message: { role: 'assistant', stopReason } });
+  const turn = { type: 'turn_start' };
+  const retry = { type: 'auto_retry_start' };
+  const cases = [
+    [turn, end('error'), retry, turn],
+    [delta('failed'), end('error'), retry, delta('second attempt'), end('error'), retry],
+    [turn, delta('cut'), end('length'), { type: 'compaction_end', willRetry: true }],
+    [turn, delta('stale'), end('error'), { type: 'agent_start' }, turn],
+    [turn, delta('interrupted'), end('aborted'), { type: 'agent_start' }, turn],
+  ];
+  for (const events of cases) {
+    const trace = [
+      turn, delta('Heading'), end('toolUse'),
+      { type: 'tool_execution_start', toolCallId: 'read-1', toolName: 'read' },
+      { type: 'tool_execution_end', toolCallId: 'read-1', toolName: 'read', result: {} },
+      ...events, delta(' Body.'), end('stop'), { type: 'agent_settled', aborted: false },
+    ];
+    const bin = writeFakeCli(dir, 'fake-pi', 'for (const event of ' + JSON.stringify(trace)
+      + ') console.log(JSON.stringify(event));');
+    for (const command of draftCommands('pi')) {
+      const { status, output } = runBridgeMain(dir, { PI_BIN: bin }, command);
+      assert.equal(status, 0, output);
+      assert.ok(output.split(/\r?\n/).includes('[' + command.marker + ']Heading Body.'), output);
+    }
+  }
+});
+
+test('OMP draft collection recognizes a completed yield without Pi-specific settlement events', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'cli-ask-omp-yield-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const assistant = { role: 'assistant', stopReason: 'toolUse' };
+  const tool = { toolCallId: 'yield-1', toolName: 'yield' };
+  const trace = [
+    { type: 'turn_start' },
+    { type: 'message_update', assistantMessageEvent: { type: 'text_delta', delta: 'Complete answer.' } },
+    { type: 'message_end', message: assistant },
+    { type: 'tool_execution_start', ...tool },
+    { type: 'tool_execution_end', ...tool, isError: false, result: { details: { status: 'success', type: 'result' } } },
+    { type: 'turn_end', message: assistant },
+    { type: 'agent_end', messages: [assistant] },
+  ];
+  const bin = writeFakeCli(dir, 'fake-omp', 'for (const event of ' + JSON.stringify(trace)
+    + ') console.log(JSON.stringify(event));');
+  await withEnv({ OMP_BIN: bin }, async () => {
+    assert.equal(await askCliProvider({ provider: 'omp', prompt: 'draft', cwd: dir }), 'Complete answer.');
+  });
+});
+
 test('askCliProvider(omp) surfaces structured provider error when omp exits 0', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'cli-ask-omp-err-'));
   try {

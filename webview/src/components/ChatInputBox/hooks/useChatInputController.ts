@@ -1,4 +1,4 @@
-import { useCallback, useContext, useEffect, useEffectEvent, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { useCallback, useContext, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { getDraftIdentity, getTranscriptIdentity, subscribeTranscript } from '../../../utils/sessionTransitionState';
 import { LINE_SUFFIX, registerFileAlias } from '../utils/fileReferences';
 import type { TFunction } from 'i18next';
@@ -300,6 +300,9 @@ export function useChatInputController({
     selectedModel,
   });
 
+  // Retire both pending callbacks and completed results with their draft.
+  useLayoutEffect(handleCloseEnhancerDialog, [draftIdentity, handleCloseEnhancerDialog]);
+
   const handleOpenPromptEnhancerSettings = useCallback(() => {
     handleCloseEnhancerDialog();
     setSettingsInitialTab('promptEnhancer');
@@ -396,17 +399,16 @@ export function useChatInputController({
     handleCompositionEnd,
   });
 
-  const handleIdeaSend = useEffectEvent(() => {
-    if (!isComposingRef.current) {
-      handleSubmit();
-    }
-  });
-
-  useEffect(() => {
-    const handler = () => handleIdeaSend();
+  // JCEF can keep an effect event's first submit callback and dialog state.
+  // Register the committed handler only while the editor owns Send.
+  useLayoutEffect(() => {
+    if (showEnhancerDialog) return;
+    const handler = () => {
+      if (!isComposingRef.current && !submittedOnEnterRef.current) handleSubmit();
+    };
     document.addEventListener('ideaSend', handler);
     return () => document.removeEventListener('ideaSend', handler);
-  }, []);
+  }, [handleSubmit, isComposingRef, showEnhancerDialog]);
 
   /**
    * Handle mode select
@@ -456,6 +458,7 @@ export function useChatInputController({
   const promptEnhancer = {
     isOpen: showEnhancerDialog,
     isLoading: isEnhancing,
+    editableRef,
     enterKeyRefs: { isComposingRef, lastCompositionEndTimeRef, submittedOnEnterRef, completionSelectedRef },
     originalPrompt,
     enhancedPrompt,

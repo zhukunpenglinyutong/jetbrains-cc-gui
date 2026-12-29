@@ -196,8 +196,9 @@ const providerHandlers = {
     console.error('[DIAG-EXEC] Dispatching to handler:', provider);
     const handler = providerHandlers[provider];
     await handler(command, args, stdinData);
-    console.error('[DIAG-EXEC] Handler completed successfully');
 
+    // Keep stderr quiet here. Java merges the pipes and a trailing diagnostic
+    // can split a large protocol record still queued on stdout.
     // IMPORTANT: Do not use process.exit(0) here -- it terminates the process
     // before the stdout buffer is fully flushed, which can truncate large JSON
     // output (e.g., the history returned by getSession).

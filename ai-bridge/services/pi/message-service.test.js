@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { buildPiArgs, createPiEventProcessor } from './message-service.js';
+import { ompPrintToolPolicy } from '../omp/print-tool-policy.js';
 
 const CHANNEL_MANAGER_PATH = fileURLToPath(new URL('../../channel-manager.js', import.meta.url));
 
@@ -520,6 +521,101 @@ test('Pi completes a terminal tool batch only after all tools request terminatio
     if (settled) emit({ type: 'agent_settled', aborted: false });
     assert.equal(processor.resolveError(), expected);
     assert.equal(events.toolResults[0].toolUseId, 'second');
+  }
+});
+
+test('Pi only counts top-level tools for termination and still emits nested calls and results', () => {
+  for (const terminate of [true, false]) {
+    const { events, processor } = createRecorder();
+    const message = { role: 'assistant', stopReason: 'toolUse' };
+    const outer = { toolCallId: 'outer', toolName: 'complete' };
+    const helper = { toolCallId: 'outer/1', toolName: 'read', parentToolCallId: 'outer' };
+    for (const event of [
+      { type: 'message_end', message },
+      { type: 'tool_execution_start', ...outer },
+      { type: 'tool_execution_start', ...helper },
+      { type: 'tool_execution_end', ...helper, result: { terminate: !terminate } },
+      { type: 'tool_execution_end', ...outer, result: { terminate } },
+      { type: 'turn_end', message },
+      { type: 'agent_end', messages: [message] },
+      { type: 'agent_settled', aborted: false },
+    ]) processor.processLine(JSON.stringify(event));
+    assert.equal(processor.hasPendingError(), !terminate);
+    assert.deepEqual(events.toolUses.map((tool) => tool.id), ['outer', 'outer/1']);
+    assert.deepEqual(events.toolResults.map((result) => result.toolUseId), ['outer/1', 'outer']);
+  }
+});
+
+test('only a successful OMP yield result completes tool use at agent_end', () => {
+  const message = { role: 'assistant', stopReason: 'toolUse' };
+  for (const [provider, toolName, status, isError, complete] of [
+    ['omp', 'yield', 'success', false, true],
+    ['omp', 'yield', 'error', false, false],
+    ['omp', 'yield', 'success', true, false],
+    ['omp', 'read', 'success', false, false],
+    ['pi', 'yield', 'success', false, false],
+  ]) {
+    const processor = createPiEventProcessor({}, provider === 'omp' ? ompPrintToolPolicy : undefined);
+    const tool = { toolName, toolCallId: 'tool1' };
+    const result = { details: { status, type: 'result' } };
+    for (const event of [
+      { type: 'message_end', message },
+      { type: 'tool_execution_start', ...tool },
+      { type: 'tool_execution_end', ...tool, result, isError },
+      { type: 'turn_end', message },
+    ]) processor.processLine(JSON.stringify(event));
+    assert.equal(processor.hasPendingError(), true);
+    processor.processLine(JSON.stringify({ type: 'agent_end', messages: [message] }));
+    assert.equal(processor.hasPendingError(), !complete);
+  }
+});
+
+test('Pi resumes an aborted attempt only on a new turn and never after a run-level cancellation', () => {
+  for (const cancelled of [false, true]) {
+    const { processor, events } = createRecorder();
+    const emit = (event) => processor.processLine(JSON.stringify(event));
+    const message = { role: 'assistant', stopReason: 'aborted' };
+    const delta = (text) => emit({ type: 'message_update', assistantMessageEvent: { type: 'text_delta', delta: text } });
+    emit({ type: 'turn_start' });
+    emit({ type: 'message_end', message });
+    emit({ type: 'turn_end', message });
+    emit({ type: 'agent_end', messages: [message] });
+    if (cancelled) emit({ type: 'agent_settled', aborted: true });
+    delta('Stale');
+    assert.equal(processor.isAborted(), true);
+    emit({ type: 'agent_start' });
+    emit({ type: 'turn_start' });
+    assert.equal(processor.hasPendingError(), !cancelled);
+    emit({ type: 'message_start', message: { role: 'assistant', stopReason: 'pending' } });
+    delta('Follow-up');
+    emit({ type: 'message_end', message: { role: 'assistant', stopReason: 'stop' } });
+    emit({ type: 'agent_settled', aborted: false });
+    assert.equal(processor.isAborted(), cancelled);
+    assert.deepEqual(events.contentDeltas, cancelled ? [] : ['Follow-up']);
+    assert.equal(processor.resolveError(), '');
+  }
+});
+
+test('Pi checkpoints successful tool turns and discards a superseded attempt once', () => {
+  for (const stopReason of ['length', 'error', 'aborted']) {
+    const changes = [];
+    const processor = createPiEventProcessor({
+      attemptComplete: () => changes.push('complete'),
+      attemptDiscard: () => changes.push('discard'),
+    });
+    const emit = (event) => processor.processLine(JSON.stringify(event));
+    const message = { role: 'assistant', stopReason };
+    emit({ type: 'message_end', message: { role: 'assistant', stopReason: 'toolUse' } });
+    emit({ type: 'turn_start' });
+    emit({ type: 'message_end', message });
+    emit({ type: 'turn_end', message });
+    emit({ type: 'agent_end', messages: [message] });
+    if (stopReason === 'error') emit({ type: 'auto_retry_start' });
+    if (stopReason === 'length') emit({ type: 'compaction_end', willRetry: true });
+    emit({ type: 'turn_start' });
+    emit({ type: 'message_start', message: { role: 'assistant', stopReason: 'pending' } });
+    emit({ type: 'message_end', message: { role: 'assistant', stopReason: 'stop' } });
+    assert.deepEqual(changes, ['complete', 'discard', 'complete']);
   }
 });
 

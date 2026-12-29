@@ -62,6 +62,7 @@ function EnhancerWithEditor({ onInput }: { onInput: (text: string) => void }) {
       <div ref={editableRef} role="textbox" />
       <button type="button" onClick={enhancer.handleEnhancePrompt}>Start enhancement</button>
       <PromptEnhancerDialog
+        editableRef={editableRef}
         enterKeyRefs={createEnterKeyRefs()}
         isOpen={enhancer.showEnhancerDialog}
         isLoading={enhancer.isEnhancing}

@@ -2,6 +2,7 @@ package com.github.claudecodegui.provider.common;
 
 import com.github.claudecodegui.bridge.BridgeDirectoryResolver;
 import com.github.claudecodegui.bridge.NodeDetector;
+import com.github.claudecodegui.bridge.ProcessErrorMarker;
 import com.github.claudecodegui.provider.pi.PiCliBridge;
 import org.junit.Rule;
 import org.junit.Test;
@@ -22,6 +23,7 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertTrue;
+import static org.junit.Assume.assumeFalse;
 import static org.junit.Assume.assumeNotNull;
 
 public class MarkerCliBridgeTest {
@@ -52,6 +54,88 @@ public class MarkerCliBridgeTest {
         assertTrue(result.cancelled);
         assertTrue(result.processExited);
         assertFalse(result.success);
+    }
+
+    @Test(timeout = 30_000)
+    public void largeProviderErrorSurvivesTheChannelManagersOwnDiagnostics() throws Exception {
+        ProcessBuilder builder = piFixture("""
+                const errorMessage = '401 ' + 'x'.repeat(1024 * 1024) + ' END';
+                console.log(JSON.stringify({type: 'message_end',
+                  message: {role: 'assistant', stopReason: 'error', errorMessage}}));
+                """, "channel-manager.js", "pi", "send");
+        String prefix = "[SEND_ERROR]";
+        List<String> lines = readSlowly(builder).stream()
+                .filter(line -> line.startsWith(prefix) || line.equals("[STREAM_END]"))
+                .toList();
+        assertEquals(2, lines.size());
+        assertEquals("[STREAM_END]", lines.get(1));
+        var decoded = ProcessErrorMarker.decodePayload(lines.get(0).substring(prefix.length()));
+        assertEquals("401 " + "x".repeat(1024 * 1024) + " END", decoded.message());
+    }
+
+    @Test(timeout = 45_000)
+    public void bothDraftCommandsFlushTheirSuccessMarkerBehindLargeDiagnostics() throws Exception {
+        String fixture = """
+                const send = event => console.log(JSON.stringify(event));
+                const delta = delta => send({type:'message_update', assistantMessageEvent:{type:'text_delta', delta}});
+                delta('First\\r\\n');
+                process.stderr.write('x'.repeat(1024 * 1024), () => {
+                  delta('second');
+                  send({type:'message_end', message:{role:'assistant', stopReason:'stop'}});
+                });
+                """;
+        for (String script : List.of("commit-message", "prompt-enhancer")) {
+            String prefix = script.equals("commit-message") ? "[COMMIT]" : "[ENHANCED]";
+            var lines = readSlowly(piFixture(fixture, "services/" + script + ".js"));
+            assertEquals(script, List.of("[CONTENT_DELTA] \"First\\r\\n\"", "[CONTENT_DELTA] \"second\"",
+                            prefix + "First{{NEWLINE}}second"),
+                    lines.stream().filter(line -> line.startsWith("[CONTENT_DELTA]") || line.startsWith(prefix)).toList());
+        }
+    }
+
+    private ProcessBuilder piFixture(String fixture, String script, String... args) throws IOException {
+        String node = NodeDetector.getInstance().findNodeExecutable();
+        assumeNotNull(node);
+        assumeFalse("Fixture needs host paths and environment variables", NodeDetector.isWslPath(node));
+        Path events = Files.createTempFile(temporaryFolder.getRoot().toPath(), "events", ".mjs");
+        Files.writeString(events, fixture);
+        boolean windows = File.separatorChar == '\\';
+        Path launcher = Files.createTempFile(events.getParent(), "pi", windows ? ".cmd" : ".sh");
+        Files.writeString(launcher, windows
+                ? "@echo off\r\n\"%TEST_NODE%\" \"%TEST_EVENTS%\"\r\n"
+                : "#!/bin/sh\nexec \"$TEST_NODE\" \"$TEST_EVENTS\"\n");
+        if (!windows) assertTrue(launcher.toFile().setExecutable(true));
+        var command = new ArrayList<>(NodeDetector.buildNodeScriptCommand(node,
+                Path.of("ai-bridge", script).toAbsolutePath().toString()));
+        command.addAll(List.of(args));
+        ProcessBuilder builder = new ProcessBuilder(command);
+        builder.environment().put("HOME", events.getParent().toString());
+        builder.environment().put("USERPROFILE", events.getParent().toString());
+        builder.environment().put("TEST_NODE", node);
+        builder.environment().put("TEST_EVENTS", events.toString());
+        builder.environment().put("PI_BIN", launcher.toString());
+        builder.environment().put("PI_USE_STDIN", "true");
+        return builder;
+    }
+
+    private List<String> readSlowly(ProcessBuilder builder) throws Exception {
+        Process process = builder.redirectErrorStream(true).start();
+        process.onExit().orTimeout(15, TimeUnit.SECONDS).exceptionally(error -> process.destroyForcibly());
+        try {
+            try (var stdin = process.getOutputStream()) {
+                stdin.write("""
+                        {"message":"hi","prompt":"hi","provider":"pi","promptEnhancerConfig":
+                         {"provider":"pi","effectiveProvider":"pi","resolutionSource":"manual"}}
+                        """.getBytes(StandardCharsets.UTF_8));
+            }
+            // Let the OS pipe fill before reading, as when the IDE reader is busy.
+            Thread.sleep(1000);
+            String output = new String(process.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+            assertEquals(0, process.waitFor());
+            return output.lines().toList();
+        } finally {
+            process.destroyForcibly();
+        }
     }
 
     @Test(timeout = 30_000)

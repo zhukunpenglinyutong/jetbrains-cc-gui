@@ -717,8 +717,8 @@ async function main() {
     const { prompt, context } = data;
 
     if (!prompt) {
-      process.stdout.write('[ENHANCED]\n');
-      process.exit(0);
+      process.stdout.write('[ENHANCED]\n', () => process.exit(0));
+      return;
     }
 
     if (context) {
@@ -740,9 +740,8 @@ async function main() {
     }
 
     const enhancedPrompt = await runPromptEnhancerRequest(data);
-    const encodedPrompt = enhancedPrompt.replace(/\n/g, '{{NEWLINE}}');
-    process.stdout.write(`[ENHANCED]${encodedPrompt}\n`);
-    process.exit(0);
+    const encodedPrompt = enhancedPrompt.replace(/\r\n?|\n/g, '{{NEWLINE}}');
+    process.stdout.write(`[ENHANCED]${encodedPrompt}\n`, () => process.exit(0));
   } catch (error) {
     const message = error && error.message ? error.message : String(error);
     const payload = { error: message };

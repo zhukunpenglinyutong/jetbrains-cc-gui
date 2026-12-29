@@ -60,6 +60,7 @@ describe('ChatInputBox event wiring', () => {
     fireEvent.keyDown(editor, { key: '/', metaKey: true });
     const request = sendToJava.mock.calls.find(([message]) => message.startsWith('enhance_prompt:'))?.[0];
     const { requestId } = JSON.parse(request.slice('enhance_prompt:'.length));
+    act(() => document.dispatchEvent(new CustomEvent('ideaSend')));
     act(() => window.updateEnhancedPrompt?.(JSON.stringify({
       requestId, done: true, success: true, enhancedPrompt: 'partial draft', error: 'Length limit',
     })));
@@ -81,6 +82,7 @@ describe('ChatInputBox event wiring', () => {
     fireEvent.keyDown(editor, { key: 'Enter' });
     expect(editor.innerText).toBe('partial draft');
     expect(screen.queryByRole('button', { name: 'promptEnhancer.useEnhanced' })).toBeNull();
+    act(() => document.dispatchEvent(new CustomEvent('ideaSend')));
     expect(beforeInput()).toBe(false);
     fireEvent.keyDown(editor, { key: 'Enter', repeat: true });
     expect(beforeInput()).toBe(false);
