@@ -1,4 +1,5 @@
 import { useTranslation } from 'react-i18next';
+import type { SupplierEntry } from '../../../hooks/useSessionSuppliers';
 import type { CodexCustomModel } from '../../../types/provider';
 import { formatPricingSummary, hasPricing } from './pricing';
 import styles from './style.module.less';
@@ -7,6 +8,7 @@ interface CustomModelsSectionProps {
   models: CodexCustomModel[];
   isAdding: boolean;
   contextWindowEnabled: boolean;
+  codexProviders: readonly SupplierEntry[];
   onEdit: (model: CodexCustomModel) => void;
   onRemove: (id: string) => void;
 }
@@ -18,6 +20,7 @@ export function CustomModelsSection({
   models,
   isAdding,
   contextWindowEnabled,
+  codexProviders,
   onEdit,
   onRemove,
 }: CustomModelsSectionProps) {
@@ -53,6 +56,14 @@ export function CustomModelsSection({
                     {t('settings.pluginModels.contextWindow.summary', {
                       value: model.contextWindowTokens.toLocaleString(),
                       defaultValue: 'Context: {{value}} tokens',
+                    })}
+                  </div>
+                )}
+                {contextWindowEnabled && model.supplierId && (
+                  <div className={styles.modelItemMetadata}>
+                    {t('settings.pluginModels.supplierSummary', {
+                      name: codexProviders.find(provider => provider.id === model.supplierId && provider.available)?.name
+                        || t('settings.pluginModels.supplierUnavailable'),
                     })}
                   </div>
                 )}

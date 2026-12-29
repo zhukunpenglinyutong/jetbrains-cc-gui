@@ -1,3 +1,5 @@
+import { advanceTranscriptIdentity } from '../utils/sessionTransitionState';
+import { getCodexModelRestore, queueCodexModelRestore, setCodexModelSwitchPending } from '../utils/codexModelSwitch';
 import { act, renderHook } from '@testing-library/react';
 import { useSessionManagement } from './useSessionManagement.js';
 import { commitPendingSessionTransition, finishSessionTransition } from '../utils/sessionTransitionState';
@@ -570,6 +572,25 @@ describe('useSessionManagement', () => {
       unmount();
       expect(window.onHistoryDeleteResult).toBeUndefined();
     });
+  });
+
+  it('keeps unavailable Codex bindings blocked across an accepted new chat', () => {
+    const { result } = renderHook(() => useSessionManagement({
+      ...createMocks(), currentProvider: 'codex', messages: [], loading: false, historyData: null,
+      currentSessionId: 'active-session', t,
+    }));
+    try {
+      queueCodexModelRestore('flash', 'unavailable', false);
+      act(() => result.current.forceCreateNewSession());
+      const token = window.__sessionTransitionToken ?? undefined;
+      act(() => {
+        advanceTranscriptIdentity(token);
+        commitPendingSessionTransition(token);
+      });
+      expect(getCodexModelRestore()).toMatchObject({ modelId: 'flash', supplierId: 'unavailable' });
+    } finally {
+      setCodexModelSwitchPending(false);
+    }
   });
 
   it('forceCreateNewSession interrupts loading session and cleans state', () => {

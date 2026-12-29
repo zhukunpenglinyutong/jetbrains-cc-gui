@@ -26,6 +26,21 @@ public class CodexSettingsManagerModelAliasTest {
     }
 
     @Test
+    public void resolvesNativeAliasesButDoesNotRewriteManagedModels() throws Exception {
+        Path dir = Files.createTempDirectory("codex-session-alias");
+        try {
+            Files.writeString(dir.resolve("config.toml"), "[model_aliases]\nflash = 'gpt-5.5'\n");
+            CodexSettingsManager manager = new CodexSettingsManager(new Gson(), dir);
+            assertEquals("gpt-5.5", manager.resolveSessionModel(CodexProviderManager.CODEX_CLI_LOGIN_PROVIDER_ID, "flash"));
+            assertEquals("gpt-5.5", manager.resolveSessionModel(null, "flash"));
+            assertEquals("flash", manager.resolveSessionModel("managed-b", "flash"));
+        } finally {
+            Files.deleteIfExists(dir.resolve("config.toml"));
+            Files.deleteIfExists(dir);
+        }
+    }
+
+    @Test
     public void resolvesQuotedModelAliases() throws Exception {
         prepareHome("[model_aliases]\n\"gpt-5.5\" = \"proxy-gpt-5.5\"\n");
         CodexSettingsManager manager = new CodexSettingsManager(new Gson());

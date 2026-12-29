@@ -218,6 +218,7 @@ public class SessionState {
 
     // Getters
     private final java.util.Map<String, String> supplierIds = new java.util.HashMap<>();
+    private boolean explicitCodexSupplier;
     private String turnSupplierId;
     private String turnSupplierProvider;
 
@@ -227,8 +228,21 @@ public class SessionState {
         }
     }
 
-    public void setSupplierId(String engine, String supplierId) {
+    public boolean hasExplicitCodexSupplier() {
         synchronized (messageStateLock) {
+            return explicitCodexSupplier;
+        }
+    }
+
+    public void setSupplierId(String engine, String supplierId) {
+        setSupplierId(engine, supplierId, true);
+    }
+
+    public void setSupplierId(String engine, String supplierId, boolean explicit) {
+        synchronized (messageStateLock) {
+            if ("codex".equals(engine)) {
+                explicitCodexSupplier = explicit && supplierId != null && !supplierId.isBlank();
+            }
             if (supplierId == null || supplierId.isBlank()) {
                 supplierIds.remove(engine);
             } else {

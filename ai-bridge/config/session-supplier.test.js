@@ -149,6 +149,19 @@ test('the active Codex supplier runs natively when its fragment relies on config
   }
 });
 
+test('a bound OpenAI supplier keeps its configured base URL after aliasing', () => {
+  const endpoint = 'http://127.0.0.1:45678/v1';
+  const provider = {
+    configToml: `openai_base_url="${endpoint}"`,
+    authJson: JSON.stringify({ OPENAI_API_KEY: 'fixture-key' }),
+  };
+  const binding = buildSessionCodexConfig('bound', {
+    config: { codex: { providers: { bound: provider } } },
+    baseEnv: {},
+  });
+  assert.equal(binding.extraConfig.model_providers[binding.modelProvider].base_url, endpoint);
+});
+
 test('an active Codex supplier that builds an override keeps it, so existing bound threads keep their provider', () => {
   const supplier = buildSessionCodexConfig('a', { config, baseEnv: {}, codexState: () => ({ currentId: 'a', access: 'managed' }) });
   assert.equal(supplier.modelProvider, 'ccgui_session');
@@ -226,4 +239,13 @@ test('inline cloud settings preserve shell AWS values while explicit supplier va
   }
   assert.equal(baseEnv.AWS_REGION, 'shell-region');
   assert.equal(globalSettings.env.AWS_REGION, 'global-region');
+});
+
+test('an explicitly empty provider never gets the active native fallback', () => {
+  for (const configToml of ['model_provider=""', 'model_provider="   "', 'model_provider=42']) {
+    assert.throws(() => buildSessionCodexConfig('active', {
+      config: { codex: { current: 'active', providers: { active: { configToml } } } },
+      codexState: () => ({ currentId: 'active', access: 'managed' }),
+    }), { code: 'SESSION_SUPPLIER_UNAVAILABLE' });
+  }
 });

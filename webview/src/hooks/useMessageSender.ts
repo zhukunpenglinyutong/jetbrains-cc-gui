@@ -11,6 +11,7 @@ import type {
 import type { ClaudeMessage } from '../types';
 import { sendBridgeEvent } from '../utils/bridge';
 import { getClaudeModelMappingPending, subscribeClaudeModelMappingPending } from '../utils/claudeModelMapping';
+import { isCodexModelSwitchPending, subscribeCodexModelSwitch } from '../utils/codexModelSwitch';
 import { getCodexReasoningCapabilities, subscribeCodexReasoningCapabilities } from '../utils/codexReasoningCapabilities';
 import { notifyBridgeUnavailable } from './messageSender/bridge';
 import { useMessageSubmit } from './messageSender/commands';
@@ -84,14 +85,15 @@ export function useMessageSender(options: UseMessageSenderOptions) {
   const codexApprovalPreset = codexRequiresManualFileReview(permissionMode) ? 'request' : savedCodexPreset;
   // Queued messages stay queued while a restored Ultra choice is unconfirmed.
   const codexCapabilities = useSyncExternalStore(subscribeCodexReasoningCapabilities, getCodexReasoningCapabilities);
+  const modelSwitchPending = useSyncExternalStore(subscribeCodexModelSwitch, isCodexModelSwitchPending);
   const claudeMappingPending = useSyncExternalStore(subscribeClaudeModelMappingPending, getClaudeModelMappingPending);
   const claudeCapabilitiesPending = currentProvider === 'claude' && claudeMappingPending;
   const reasoningCapabilitiesUnconfirmed = (currentProvider === 'codex' && reasoningEffort === 'ultra'
     && codexCapabilities.status !== 'ready' && !codexCapabilities.effortsByModel.get(selectedModel)?.includes('ultra'))
-    || claudeCapabilitiesPending;
+    || claudeCapabilitiesPending || (currentProvider === 'codex' && modelSwitchPending);
   // Pending capabilities pause the queue. A refresh must not retry an
   // unrelated refusal (e.g. a missing SDK or a refused bridge handoff).
-  const queueRetryKey = useMemo(() => ({}), [currentProvider, selectedModel,
+  const queueRetryKey = useMemo(() => ({}), [currentProvider, selectedModel, modelSwitchPending,
     reasoningEffort, sdkStatusLoading, currentSdkInstalled, codexApprovalPreset, codexSandboxSelection]);
 
   const executeMessage = useExecuteMessage(options);

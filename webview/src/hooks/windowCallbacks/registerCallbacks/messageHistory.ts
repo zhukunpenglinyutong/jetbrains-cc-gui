@@ -74,7 +74,7 @@ export function registerTranscriptClear(
   { closeContextUsageDialog, setMessages }: UseWindowCallbacksOptions,
   { pending, resetHistoryPages, followUps, resetTransientUiState }: TranscriptReset,
 ) {
-  window.clearMessages = (barrierSequenceArg, transitionToken) => {
+  window.clearMessages = (barrierSequenceArg, transitionToken, tabState) => {
     if (!isCurrentSessionTransitionCallback(transitionToken)) return;
     if (getSessionTransitionPending() && !isSessionTransitionPreparing()) return;
     const barrierSequence = parseSequence(barrierSequenceArg);
@@ -125,6 +125,7 @@ export function registerTranscriptClear(
     closeContextUsageDialog();
     closeSideQuestion();
     setMessages([]);
+    if (tabState) window.applyBackendTabState?.(tabState);
     flushSessionTransitionCompletion();
   };
 }

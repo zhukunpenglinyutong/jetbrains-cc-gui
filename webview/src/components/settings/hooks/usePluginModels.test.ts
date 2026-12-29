@@ -15,6 +15,23 @@ describe('usePluginModels', () => {
     sendBridgeEventMock.mockClear();
   });
 
+  it('uses the current engine list when adding a bound model after switching engines', () => {
+    const claude = STORAGE_KEYS.CLAUDE_CUSTOM_MODELS;
+    const codex = STORAGE_KEYS.CODEX_CUSTOM_MODELS;
+    const existing = { id: 'codex-old', label: 'B', supplierId: 'official' };
+    const added = { id: 'flash', label: 'Flash', supplierId: 'relay' };
+    const original = [{ id: 'claude-old', label: 'A' }];
+    localStorage.setItem(claude, JSON.stringify(original));
+    localStorage.setItem(codex, JSON.stringify([existing]));
+    const view = renderHook((key: string) => usePluginModels(key), { initialProps: String(claude) });
+    view.rerender(codex);
+    expect(view.result.current.models).toEqual([existing]);
+    act(() => view.result.current.updateModels([...view.result.current.models, added]));
+    expect(JSON.parse(localStorage.getItem(codex)!)).toEqual([existing, added]);
+    view.rerender(claude);
+    expect(view.result.current.models).toEqual(original);
+  });
+
   it('persists custom pricing locally and syncs it to Java for Claude models', () => {
     const { result } = renderHook(() => usePluginModels(STORAGE_KEYS.CLAUDE_CUSTOM_MODELS));
 

@@ -3,7 +3,8 @@ import { unsupportedCodexAttachment } from '../../components/ChatInputBox/utils/
 import { restoreQuotes } from '../../components/ChatInputBox/utils/quoteRegistry';
 import { sendBridgeEvent } from '../../utils/bridge';
 import { messageText } from '../../utils/claudeMessageText';
-import { isTabRecoveryPending } from '../../utils/sessionTransitionState';
+import { isCodexModelSwitchPending } from '../../utils/codexModelSwitch';
+import { getSessionTransitionPending, isTabRecoveryPending } from '../../utils/sessionTransitionState';
 import type { MessageDispatchResult, QueuedMessage } from '../useMessageQueue';
 import type { UseMessageSenderOptions } from '../useMessageSender';
 import { bridgeAttachments, fileTagsFromReferences, notifyBridgeUnavailable } from './bridge';
@@ -48,7 +49,8 @@ export function useSteerMessage({ addToast, t, currentProvider, tabRecoveryAppli
     item: QueuedMessage,
     opts: SteerMessageOptions,
   ): MessageDispatchResult => {
-    if (isTabRecoveryPending(tabRecoveryApplied)) return 'blocked';
+    if (isTabRecoveryPending(tabRecoveryApplied) || getSessionTransitionPending()
+      || (currentProvider === 'codex' && isCodexModelSwitchPending())) return 'blocked';
     // The input pruned these once the message left it; restore before the
     // tokens are expanded or the quote text becomes an empty string (R2-4).
     restoreQuotes(item.quotes);

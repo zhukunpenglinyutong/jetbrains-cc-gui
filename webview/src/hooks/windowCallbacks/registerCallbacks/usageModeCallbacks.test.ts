@@ -1,3 +1,4 @@
+import { expectCodexModel } from '../../../utils/codexModelSwitch';
 /**
  * usageModeCallbacks.test.ts
  *
@@ -296,4 +297,17 @@ describe('Gemini sandbox recovery', () => {
       errorSpy.mockRestore();
     }
   });
+});
+
+it('ignores an older ordinary model confirmation after a bound confirmation', () => {
+  const { options } = createOptions();
+  const setSelectedCodexModel = vi.fn();
+  registerUsageModeCallbacks({ ...options, setSelectedCodexModel });
+  expectCodexModel('flash');
+  window.onModelConfirmed?.('flash', 'codex');
+  window.onModelConfirmed?.('stale', 'codex');
+  expect(setSelectedCodexModel).toHaveBeenCalledExactlyOnceWith('flash');
+  expectCodexModel('next');
+  window.onModelConfirmed?.('next', 'codex');
+  expect(setSelectedCodexModel).toHaveBeenLastCalledWith('next');
 });

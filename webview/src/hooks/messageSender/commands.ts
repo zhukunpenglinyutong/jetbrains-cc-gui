@@ -4,6 +4,7 @@ import { apply1MContextSuffix, type Attachment, type QueueMessageMetadata } from
 import { expandQuoteTokens } from '../../components/ChatInputBox/utils/quoteRegistry';
 import type { ClaudeMessage } from '../../types';
 import { sendBridgeEvent } from '../../utils/bridge';
+import { isCodexModelSwitchPending } from '../../utils/codexModelSwitch';
 import { getSessionTransitionPending, isTabRecoveryPending } from '../../utils/sessionTransitionState';
 import { parseSideQuestionCommand, submitSideQuestion } from '../../utils/sideQuestion';
 import { parseCodexCommand, type CodexCommand } from '../codexCommandDispatcher';
@@ -193,6 +194,11 @@ export function useMessageSubmit({
     // Native commands such as /review bypass executeMessage, so guard their
     // dispatch too while Java is deciding whether a session swap can commit.
     if (isTabRecoveryPending(tabRecoveryApplied) || getSessionTransitionPending()) return 'blocked';
+    if (currentProvider === 'codex' && isCodexModelSwitchPending()) {
+      window.dispatchEvent(new Event('session-suppliers-refresh'));
+      addToast(t('settings.pluginModels.supplierSyncing'), 'info');
+      return 'blocked';
+    }
     const text = content.replace(/[\u200B-\u200D\uFEFF]/g, '').trim();
     const hasAttachments = Array.isArray(attachments) && attachments.length > 0;
 

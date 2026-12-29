@@ -1,3 +1,4 @@
+import { acceptsCodexConfirmation, queueCodexModelRestore } from '../../../utils/codexModelSwitch';
 /**
  * usageModeCallbacks.ts
  *
@@ -129,6 +130,7 @@ export function registerUsageModeCallbacks(options: UseWindowCallbacksOptions): 
   };
 
   window.onModelConfirmed = (modelId, provider) => {
+    if (provider === 'codex' && !acceptsCodexConfirmation(modelId)) return;
     if (provider === 'claude') {
       setSelectedClaudeModel(normalizeSessionClaudeModelId(modelId));
     } else if (provider === 'codex') {
@@ -171,6 +173,10 @@ export function registerUsageModeCallbacks(options: UseWindowCallbacksOptions): 
           setLongContextEnabled(has1MContextSuffix(state.model));
         } else if (provider === 'codex') {
           setSelectedCodexModel(state.model);
+          // A template without an available supplier needs an explicit replacement.
+          if (state.supplierId === '__codex_supplier_confirmation_required__') {
+            queueCodexModelRestore(state.model, state.supplierId);
+          }
         } else if (provider === 'gemini') {
           setSelectedGeminiModel?.(state.model);
         } else {

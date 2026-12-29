@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef } from 'react';
 import { sendBridgeEvent } from '../utils/bridge';
+import { getCodexModelRestore, isCodexModelSwitchPending, queueCodexModelRestore, setCodexModelSwitchPending } from '../utils/codexModelSwitch';
 import { clearAllPersistedExpanded } from '../utils/expandedState';
 import {
   acknowledgeSessionTransition,
@@ -119,7 +120,7 @@ function useTransitionTimeout({ addToast, t }: UseSessionManagementOptions) {
 }
 
 export function useSessionCoordinator(options: UseSessionManagementOptions) {
-  const { addToast, t } = options;
+  const { addToast, t, currentProvider } = options;
   const commit = useCommitSessionTransition(options);
   const startTimeout = useTransitionTimeout(options);
 
@@ -141,15 +142,22 @@ export function useSessionCoordinator(options: UseSessionManagementOptions) {
     window.__deferredTransitionUpdateMessages = null;
     // Keep the old conversation and queued drafts until Java confirms that
     // retiring its runtime succeeded. Failure must not leave an empty old chat.
+    const carry = currentProvider === 'codex' && !nextSessionId && !target?.preserveDraft
+      && isCodexModelSwitchPending();
+    const restore = carry ? getCodexModelRestore() : undefined;
     prepareSessionTransition(
       nextSessionId,
-      () => commit(nextSessionId, nextTitle, target),
+      () => {
+        if (restore) queueCodexModelRestore(restore.modelId, restore.supplierId, false, restore.source);
+        else if (carry) setCodexModelSwitchPending(true);
+        commit(nextSessionId, nextTitle, target);
+      },
       window.__sessionTransitionToken,
       target?.preserveDraft,
     );
     startTimeout(window.__sessionTransitionToken, waitForDeletion);
     return true;
-  }, [addToast, t, commit, startTimeout]);
+  }, [addToast, t, currentProvider, commit, startTimeout]);
 
   useEffect(() => {
     const onStarted = (nextId: string, title: string, token?: string) => {

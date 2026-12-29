@@ -7,10 +7,6 @@ import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, realpathSync } fro
 import { rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
-import { buildSessionCodexConfig } from '../../config/session-supplier.js';
-import { buildCodexNativeRuntime } from './codex-native-runtime-config.js';
-import { CodexAppServerClient } from './codex-appserver-client.js';
-import { CodexAppServerService } from './codex-appserver-service.js';
 
 const command = process.env.CODEX_CLI_TEST_COMMAND ? JSON.parse(process.env.CODEX_CLI_TEST_COMMAND) : null;
 const required = process.env.CODEX_CLI_REQUIRE_REAL === '1';
@@ -27,6 +23,19 @@ test('native supplier processes send, cold-resume and switch suppliers without g
   mkdirSync(cwd);
   const requests = [];
   const services = [];
+  const beforeEnv = { ...process.env };
+  const vars = ['HOME', 'USERPROFILE', 'APPDATA', 'LOCALAPPDATA', 'XDG_CONFIG_HOME'];
+  for (const name of vars) process.env[name] = root;
+  t.after(() => {
+    for (const name of vars) {
+      if (beforeEnv[name] === undefined) delete process.env[name];
+      else process.env[name] = beforeEnv[name];
+    }
+  });
+  const { buildSessionCodexConfig } = await import('../../config/session-supplier.js');
+  const { buildCodexNativeRuntime } = await import('./codex-native-runtime-config.js');
+  const { CodexAppServerClient } = await import('./codex-appserver-client.js');
+  const { CodexAppServerService } = await import('./codex-appserver-service.js');
   const server = createServer((request, response) => {
     let body = '';
     request.on('data', chunk => { body += chunk; });
@@ -78,7 +87,7 @@ test('native supplier processes send, cold-resume and switch suppliers without g
   const baseEnv = { ...process.env, HOME: root, USERPROFILE: root, CODEX_HOME: home };
   for (const key of Object.keys(baseEnv)) if (/API_KEY|TOKEN|SECRET|AUTHORIZATION|NODE_OPTIONS/i.test(key)) delete baseEnv[key];
   baseEnv.LEGACY_FIXTURE_KEY = 'fixture-global-key';
-  const beforeEnv = { ...process.env };
+  const fixtureEnv = { ...process.env };
   const createService = supplierId => {
     const supplier = buildSessionCodexConfig(supplierId, { config, baseEnv });
     const runtime = buildCodexNativeRuntime({ ...(supplier ?? { authMode: 'cli_login' }), baseEnv });
@@ -170,5 +179,34 @@ test('native supplier processes send, cold-resume and switch suppliers without g
   assert.equal(requests.length, 9, 'Recovery never repeats model requests');
   assert.equal(readFileSync(join(home, 'config.toml'), 'utf8'), nativeConfig);
   assert.equal(readFileSync(join(home, 'auth.json'), 'utf8'), nativeAuth);
-  assert.deepEqual({ ...process.env }, beforeEnv);
+  assert.deepEqual({ ...process.env }, fixtureEnv);
+
+  // A review of an already loaded thread uses the current model on the same supplier.
+  const {
+    codexCompactPersistent, codexReviewPersistent, codexSendPersistent, codexShutdownPersistentRuntimes,
+    setCodexPristineBaseEnv,
+  } = await import('./persistent-codex-service.js');
+  const model = 'gpt-6.1-sol';
+  const nextModel = 'fixture-flash';
+  const supplierRoute = { channelId: 'same-supplier-review', cwd, codexHome: home, codexCommandPrefix: command,
+    supplierId: 'b', permissionMode: 'default' };
+  const beforeControl = requests.length;
+  try {
+    mkdirSync(join(root, '.codemoss'));
+    writeFileSync(join(root, '.codemoss', 'config.json'), JSON.stringify(config));
+    setCodexPristineBaseEnv({ ...baseEnv, NO_PROXY: 'localhost,127.0.0.1',
+      HTTP_PROXY: 'http://127.0.0.1:1', HTTPS_PROXY: 'http://127.0.0.1:1' });
+    const initial = await codexSendPersistent({ ...supplierRoute, model, message: 'Fixture warm-up.' },
+      { titleDependencies: { enabled: async () => false } });
+    assert.equal(initial.outcome, 'completed', initial.error);
+    const review = await codexReviewPersistent({ ...supplierRoute, model: nextModel, reasoningEffort: 'high' });
+    assert.equal(review.outcome, 'completed', review.error);
+    const compact = await codexCompactPersistent({ ...supplierRoute, model: nextModel, reasoningEffort: 'medium' });
+    assert.equal(compact.outcome, 'completed', compact.error);
+    assert.deepEqual(requests.slice(beforeControl).map(({ path, body }) => [path, body.model]),
+      [model, nextModel, nextModel].map(value => ['/b/v1/responses', value]));
+    assert.equal(readFileSync(join(home, 'config.toml'), 'utf8'), nativeConfig);
+  } finally {
+    await codexShutdownPersistentRuntimes();
+  }
 });

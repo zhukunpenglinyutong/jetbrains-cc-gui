@@ -1,5 +1,7 @@
 import { useEffect, useRef, type RefObject } from 'react';
 import { sendBridgeEvent } from '../../utils/bridge';
+import { getCodexModelRestore, getCodexModelSelectionRevision, restoreCodexBinding } from '../../utils/codexModelSwitch';
+import { getTranscriptIdentity } from '../../utils/sessionTransitionState';
 import type { CodexFastMode, PermissionMode, ReasoningEffort } from '../../components/ChatInputBox/types';
 import {
   resolveProviderModel,
@@ -52,7 +54,9 @@ export interface UseModelStatePersistenceOptions extends ModelStateSetters {
 
 type ClaudeChoice = { id: string; longContextEnabled: boolean };
 
-function syncBootSelection(state: RestoredModelState, claudeForSync: RefObject<ClaudeChoice>) {
+function syncBootSelection(
+  state: RestoredModelState, claudeForSync: RefObject<ClaudeChoice>, syncModel: boolean,
+) {
   // Native watchdog reload reuses the original HTML snapshot. Java pushes the
   // current Session state after frontend_ready. Echoing the stale boot snapshot
   // would route the existing transcript incorrectly.
@@ -60,8 +64,12 @@ function syncBootSelection(state: RestoredModelState, claudeForSync: RefObject<C
 
   const { provider, models, geminiSandbox, codexSettings } = state;
   sendBridgeEvent('set_provider', provider);
-  const { id, longContextEnabled } = claudeForSync.current;
-  sendBridgeEvent('set_model', resolveProviderModel(provider, { ...models, claude: id }, longContextEnabled));
+  if (syncModel) {
+    const { id, longContextEnabled } = claudeForSync.current;
+    sendBridgeEvent('set_model', resolveProviderModel(provider, { ...models, claude: id }, longContextEnabled));
+  } else if (getCodexModelRestore()) {
+    window.dispatchEvent(new Event('session-suppliers-refresh'));
+  }
   // Import a saved Gemini choice when the active tab needs it.
   if (provider === 'gemini' && window.__INITIAL_TAB_GEMINI_SANDBOX__ === undefined && geminiSandbox !== undefined) {
     sendBridgeEvent('set_gemini_sandbox', String(geminiSandbox));
@@ -191,6 +199,10 @@ export function useModelStatePersistence(options: UseModelStatePersistenceOption
 
   // The supplier reply or a user pick can replace the boot model before the
   // deferred bridge sync runs. Keep the pending write aligned with the UI.
+  const providerForSync = useRef(currentProvider);
+  useEffect(() => {
+    providerForSync.current = currentProvider;
+  }, [currentProvider]);
   const claudeForSync = useRef({ id: selectedClaudeModel, longContextEnabled });
   useEffect(() => {
     claudeForSync.current = { id: selectedClaudeModel, longContextEnabled };
@@ -201,7 +213,16 @@ export function useModelStatePersistence(options: UseModelStatePersistenceOption
     try {
       const state = restoreModelState(localStorage.getItem(STORAGE_KEY), options);
       claudeForSync.current = { id: state.models.claude, longContextEnabled: state.longContextEnabled };
-      return scheduleBootSync(() => syncBootSelection(state, claudeForSync));
+      providerForSync.current = state.provider;
+      const restoreBinding = state.provider === 'codex'
+        && !window.__CCGUI_RECOVERY_RELOAD__ && restoreCodexBinding(state.models.codex);
+      const bootTranscript = getTranscriptIdentity();
+      const bootModelRevision = getCodexModelSelectionRevision();
+      return scheduleBootSync(() => {
+        if (providerForSync.current !== state.provider || getTranscriptIdentity() !== bootTranscript) return;
+        syncBootSelection(state, claudeForSync,
+          !restoreBinding && getCodexModelSelectionRevision() === bootModelRevision);
+      });
     } catch {
       // Failed to load model selection state — fall back to defaults already
       // set by individual slice hooks.

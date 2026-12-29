@@ -5,6 +5,7 @@ import type { ClaudeContentBlock, ClaudeMessage } from '../../types';
 import { sendBridgeEvent } from '../../utils/bridge';
 import { getClaudeModelMappingPending } from '../../utils/claudeModelMapping';
 import { isOversizedReview, messageText } from '../../utils/claudeMessageText';
+import { isCodexModelSwitchPending } from '../../utils/codexModelSwitch';
 import { getCodexReasoningCapabilities, isCodexUltraCapabilityUnconfirmed } from '../../utils/codexReasoningCapabilities';
 import { getSessionTransitionPending, isTabRecoveryPending } from '../../utils/sessionTransitionState';
 import { clearPendingStreamStart, markPendingStreamStart, trackSendPreflight } from '../../utils/streamLifecycle';
@@ -187,7 +188,8 @@ export function useExecuteMessage(options: UseMessageSenderOptions) {
     permissionModeOverride?: PermissionMode,
     metadata?: QueueMessageMetadata,
   ): MessageDispatchResult {
-    if (isTabRecoveryPending(tabRecoveryApplied) || getSessionTransitionPending()) return 'blocked';
+    if (isTabRecoveryPending(tabRecoveryApplied) || getSessionTransitionPending()
+      || (currentProvider === 'codex' && isCodexModelSwitchPending())) return 'blocked';
     // Expand inline quote chips (tokens) into their full Markdown blockquotes.
     const text = messageText(content, currentProvider === 'claude' ? fileReferences : undefined);
     if (isOversizedReview(text)) {

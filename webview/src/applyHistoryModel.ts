@@ -1,3 +1,4 @@
+import { expectCodexModel, restoreCodexBinding } from './utils/codexModelSwitch';
 import { sendBridgeEvent } from './utils/bridge';
 import { normalizeSessionClaudeModelId } from './utils/customClaudeModels';
 import { ompModeForModelId } from './hooks/providers/cliProviders';
@@ -15,7 +16,7 @@ export type ApplyHistoryModel = (provider: string, model: string, agent?: string
 export interface ApplyHistoryModelDeps {
   currentProvider: string;
   longContextEnabled: boolean;
-  handleProviderSelect: (providerId: string) => void;
+  handleProviderSelect: (providerId: string, fromHistory?: boolean) => void;
   handleAgentSelect: ChatScreenProps['onAgentSelect'];
   setSelectedClaudeModel: (model: string) => void;
   setSelectedCodexModel: (model: string) => void;
@@ -69,14 +70,19 @@ export const createApplyHistoryModel = ({
   return (provider, model, agent) => {
     // Switch provider first when history row differs, then apply model.
     if (provider && provider !== currentProvider) {
-      handleProviderSelect(provider);
+      if (provider === 'codex') handleProviderSelect(provider, true);
+      else handleProviderSelect(provider);
     }
     if (model) {
       // handleModelSelect reads currentProvider; after provider switch state
       // may not have flushed yet — send bridge + setter for the target provider.
       if (provider === 'codex') {
         setSelectedCodexModel(model);
-        sendBridgeEvent('set_model', model);
+        // A history row may carry only the model. A bare write would keep the default supplier.
+        if (!restoreCodexBinding(model)) {
+          expectCodexModel(model);
+          sendBridgeEvent('set_model', model);
+        }
       } else if (provider === 'grok') {
         setSelectedGrokModel(model);
         sendBridgeEvent('set_model', model);

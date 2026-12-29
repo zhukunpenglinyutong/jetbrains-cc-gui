@@ -11,6 +11,7 @@ import com.github.claudecodegui.handler.core.HandlerContext;
 public class ProviderHandler extends BaseMessageHandler {
 
     private static final String[] SUPPORTED_TYPES = {
+            "get_codex_model_suppliers",
             "get_session_suppliers",
             "set_session_supplier",
             "provider_backup",
@@ -65,6 +66,9 @@ public class ProviderHandler extends BaseMessageHandler {
     @Override
     public boolean handle(String type, String content) {
         switch (type) {
+            case "get_codex_model_suppliers":
+                new SessionSupplierOperations(context).listCodexModelSuppliers(content);
+                return true;
             case "get_session_suppliers":
             case "set_session_supplier":
                 new SessionSupplierOperations(context).handle(content, "set_session_supplier".equals(type));

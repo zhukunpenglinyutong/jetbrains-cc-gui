@@ -1,9 +1,12 @@
+import { SPECIAL_PROVIDER_IDS } from '../types/provider';
 import { BRIDGE_READY_EVENT } from '../utils/bridgeStartup';
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { bindSideQuestionSession } from '../utils/sideQuestionStore';
 import { getTranscriptIdentity, subscribeTranscript } from '../utils/sessionTransitionState';
+import { isCodexModelSwitchPending, setCodexModelSwitchPending, getCodexModelRestore, expectCodexModel, queueCodexModelRestore } from '../utils/codexModelSwitch';
 import { useSession } from '../contexts/SessionContext';
 import { useUIState } from '../contexts/UIStateContext';
+import { useTranslation } from 'react-i18next';
 import { sendBridgeEvent } from '../utils/bridge';
 import { parseClaudeModelMappingEnv, setSessionClaudeModelMapping, setSessionClaudeModelMappingPending } from '../utils/claudeModelMapping';
 import { setSessionClaudeModelCatalog, type SessionClaudeModelCatalog } from '../utils/sessionClaudeModelCatalog';
@@ -21,12 +24,15 @@ interface SupplierSnapshot {
   bindingToken?: string;
   supplierId?: string;
   activeSupplierId?: string;
+  explicitSupplier?: boolean;
+  modelId?: string;
   busy?: boolean;
   suppliers?: SupplierEntry[];
   modelMappingEnv?: Record<string, string>;
   modelCatalog?: SessionClaudeModelCatalog;
   thinkingEnabled?: boolean;
   error?: string;
+  errorCode?: string;
 }
 
 declare global {
@@ -55,7 +61,7 @@ export interface SessionSupplierState {
   missing: boolean;
   deferred: boolean;
   refresh: () => void;
-  selectSupplier: (supplierId: string) => Promise<boolean>;
+  selectSupplier: (supplierId: string, modelId?: string) => Promise<boolean>;
   thinkingSettings: SessionThinkingSettings | null;
 }
 
@@ -63,7 +69,11 @@ export interface SessionSupplierState {
 export function useSessionSuppliers(provider: string, busy: boolean): SessionSupplierState {
   const transcript = useSyncExternalStore(subscribeTranscript, getTranscriptIdentity);
   const { currentSessionId, currentSessionIdRef } = useSession();
-  const { currentView } = useUIState();
+  const { currentView, addToast } = useUIState();
+  const { t } = useTranslation();
+  const warnUnsupportedSupplierSwitch = useEffectEvent(() => {
+    addToast(t('toast.codexSupplierSwitchUnsupported'), 'warning');
+  });
   const [snapshot, setSnapshot] = useState<SupplierSnapshot | null>(null);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState(false);
@@ -73,6 +83,8 @@ export function useSessionSuppliers(provider: string, busy: boolean): SessionSup
   const responseTimer = useRef<number | undefined>(undefined);
   const snapshotRef = useRef<SupplierSnapshot | null>(null);
   const pendingRef = useRef(false);
+  const boundSelection = useRef<{ supplierId: string; modelId?: string } | null>(null);
+  const attemptedFallback = useRef<ReturnType<typeof getCodexModelRestore>>(undefined);
   const refreshAfterPending = useRef(false);
   const previousBusy = useRef(busy);
   const retryTimer = useRef<number | undefined>(undefined);
@@ -84,12 +96,13 @@ export function useSessionSuppliers(provider: string, busy: boolean): SessionSup
     requestRef.current = '';
     selectionBinding.current = undefined;
     pendingRef.current = false;
+    boundSelection.current = null;
     setPending(false);
     completeRequest.current?.(success);
     completeRequest.current = null;
   }, []);
 
-  const request = useCallback((supplierId?: string, thinkingEnabled?: boolean): Promise<boolean> => {
+  const request = useCallback((supplierId?: string, thinkingEnabled?: boolean, modelId?: string, restoreModel = false): Promise<boolean> => {
     if (!supported) return Promise.resolve(false);
     if (pendingRef.current) {
       if (selectionBinding.current && supplierId === undefined && thinkingEnabled === undefined) {
@@ -106,6 +119,13 @@ export function useSessionSuppliers(provider: string, busy: boolean): SessionSup
       || !snapshotRef.current.suppliers?.some(entry => entry.id === supplierId && entry.available))) {
       return Promise.resolve(false);
     }
+    const syncModel = provider === 'codex' && isCodexModelSwitchPending();
+    const restore = getCodexModelRestore();
+    if (syncModel && supplierId !== undefined && !restore) return Promise.resolve(false);
+    if (provider === 'codex' && supplierId && (modelId || restore)) {
+      boundSelection.current = { supplierId, modelId };
+      if (!syncModel) setCodexModelSwitchPending(true);
+    }
     const result = new Promise<boolean>(resolve => { completeRequest.current = resolve; });
     window.clearTimeout(retryTimer.current);
     const requestId = crypto.randomUUID();
@@ -117,9 +137,14 @@ export function useSessionSuppliers(provider: string, busy: boolean): SessionSup
     // A send can run in the same event as a supplier change, before React renders.
     if (provider === 'claude') setSessionClaudeModelMappingPending(true);
     const sent = sendBridgeEvent(supplierId === undefined ? 'get_session_suppliers' : 'set_session_supplier', JSON.stringify({
-      provider, requestId, supplierId, thinkingEnabled, sessionId: currentSessionId, bindingToken: selectionBinding.current,
+      provider, requestId, supplierId, thinkingEnabled, modelId, restoreModel: restoreModel || undefined,
+      syncModel: (syncModel && !supplierId) || undefined,
+      resolveNativeModel: (provider === 'codex' && supplierId === SPECIAL_PROVIDER_IDS.CODEX_CLI_LOGIN && !!restore && !modelId) || undefined,
+      sessionId: supplierId === undefined ? currentSessionId : snapshotRef.current?.sessionId ?? null,
+      bindingToken: selectionBinding.current,
     }));
     if (sent === false) {
+      if (boundSelection.current && !restore) setCodexModelSwitchPending(false);
       finishRequest(false);
       setError(true);
       if (supplierId === undefined && refusedReads.current < 4) {
@@ -130,6 +155,7 @@ export function useSessionSuppliers(provider: string, busy: boolean): SessionSup
       refusedReads.current = 0;
       responseTimer.current = window.setTimeout(() => {
         if (requestRef.current === requestId) {
+          if (boundSelection.current && !getCodexModelRestore()) refreshAfterPending.current = true;
           finishRequest(false);
           setError(true);
         }
@@ -161,12 +187,16 @@ export function useSessionSuppliers(provider: string, busy: boolean): SessionSup
       if (!reply || transcript !== getTranscriptIdentity() || reply.provider !== provider || reply.requestId !== requestRef.current) return;
       setError(Boolean(reply.error));
       if (reply.error) {
+        if (reply.errorCode === 'CODEX_PROVIDER_SWITCH_UNSUPPORTED') {
+          warnUnsupportedSupplierSwitch();
+        }
+        if (boundSelection.current && !getCodexModelRestore()) refreshAfterPending.current = true;
         finishRequest(false);
         return;
       }
       // An invalidated read must not publish a stale catalog or release queued work.
       // A selection still needs its acknowledgement before the follow-up read.
-      const mismatch = (reply.sessionId ?? null) !== currentSessionId;
+      const mismatch = (reply.sessionId || null) !== (currentSessionId || null);
       const supersededRead = refreshAfterPending.current && !selectionBinding.current;
       if (mismatch || supersededRead) {
         finishRequest(false);
@@ -186,14 +216,57 @@ export function useSessionSuppliers(provider: string, busy: boolean): SessionSup
         setError(true);
         return;
       }
+      const restoring = provider === 'codex' ? getCodexModelRestore() : undefined;
+      if (restoring && !boundSelection.current) {
+        // A restored tab may explicitly override the model's default supplier.
+        const target = reply.explicitSupplier ? reply.supplierId : restoring.supplierId;
+        const nativeLogin = reply.explicitSupplier && target === SPECIAL_PROVIDER_IDS.CODEX_CLI_LOGIN;
+        // During a provider switch, a snapshot can still contain the previous CLI's model.
+        const resolveNative = nativeLogin && (restoring.source === 'provider-switch' || !reply.modelId);
+        const restoredModel = nativeLogin && restoring.source !== 'fallback' ? reply.modelId : restoring.modelId;
+        const available = reply.bindingToken && target && !reply.busy
+          && reply.suppliers?.some(entry => entry.id === target && entry.available);
+        if (resolveNative || !available || reply.supplierId !== target || reply.modelId !== restoredModel) {
+          snapshotRef.current = reply;
+          setSnapshot(reply);
+          finishRequest(true);
+          refreshAfterPending.current = false;
+          if (!target || !available || (!resolveNative && !restoredModel)
+              || (restoring.source === 'fallback' && (attemptedFallback.current === restoring || restoring.supplierId !== target))) {
+            setError(true);
+            return;
+          }
+          // Focus and catalog refreshes may observe a rejected fallback. Only
+          // an explicit reselection can start another write for that choice.
+          if (restoring.source === 'fallback') attemptedFallback.current = restoring;
+          void request(target, undefined, resolveNative ? undefined : restoredModel, true);
+          return;
+        }
+      }
+      const selection = boundSelection.current;
+      if (provider === 'codex' && isCodexModelSwitchPending()) {
+        const mismatchedSelection = selection && ((selection.modelId !== undefined && reply.modelId !== selection.modelId)
+          || reply.supplierId !== selection.supplierId || reply.bindingToken !== selectionBinding.current);
+        if (!reply.modelId || !reply.bindingToken
+          || !window.onModelConfirmed || mismatchedSelection) {
+          if (selection && !restoring) refreshAfterPending.current = true;
+          finishRequest(false);
+          setError(true);
+          return;
+        }
+        expectCodexModel(reply.modelId);
+        setCodexModelSwitchPending(false);
+        window.onModelConfirmed(reply.modelId, provider);
+      }
       setSnapshot(reply);
       snapshotRef.current = reply;
       finishRequest(true);
       window.dispatchEvent(new CustomEvent('session-supplier-snapshot', { detail: {
-        provider: reply.provider, supplierId: reply.supplierId, bindingToken: reply.bindingToken, busy: reply.busy,
+        provider: reply.provider, supplierId: reply.supplierId, activeSupplierId: reply.activeSupplierId,
+        bindingToken: reply.bindingToken, busy: reply.busy,
       } }));
       if (provider === 'claude') {
-        if (reply.bindingToken && (reply.sessionId ?? null) === currentSessionId) {
+        if (reply.bindingToken && (reply.sessionId || null) === (currentSessionId || null)) {
           bindSideQuestionSession({
             sessionId: reply.sessionId ?? null,
             runtimeSessionEpoch: reply.bindingToken,
@@ -260,6 +333,7 @@ export function useSessionSuppliers(provider: string, busy: boolean): SessionSup
       if (window.onSessionSuppliers === receive) delete window.onSessionSuppliers;
       requestRef.current = '';
       pendingRef.current = false;
+      boundSelection.current = null;
       completeRequest.current?.(false);
       completeRequest.current = null;
       refreshAfterPending.current = false;
@@ -269,7 +343,7 @@ export function useSessionSuppliers(provider: string, busy: boolean): SessionSup
   }, [provider, currentSessionId, currentView, transcript, request, supported, finishRequest]);
 
   // A same-provider history switch can render before the effect requests the next binding.
-  const current = snapshot?.provider === provider && (snapshot.sessionId ?? null) === currentSessionId ? snapshot : null;
+  const current = snapshot?.provider === provider && (snapshot.sessionId || null) === (currentSessionId || null) ? snapshot : null;
   const thinkingSettings = useMemo<SessionThinkingSettings | null>(() => (
     provider === 'claude' && typeof current?.thinkingEnabled === 'boolean'
       ? { enabled: current.thinkingEnabled, onChange: enabled => { void request(undefined, enabled); } } : null
@@ -284,7 +358,19 @@ export function useSessionSuppliers(provider: string, busy: boolean): SessionSup
   }, [busy, request]);
 
   const refresh = useCallback(() => { void request(); }, [request]);
-  const selectSupplier = useCallback((supplierId: string) => request(supplierId), [request]);
+  const selectSupplier = useCallback((supplierId: string, modelId?: string) => {
+    const restore = provider === 'codex' ? getCodexModelRestore() : undefined;
+    if (restore && !pendingRef.current && snapshotRef.current?.suppliers?.some(s => s.id === supplierId && s.available)) {
+      // Native login must resolve its own model. Do not send the unavailable supplier's alias.
+      if (supplierId === SPECIAL_PROVIDER_IDS.CODEX_CLI_LOGIN) {
+        return request(supplierId, undefined, modelId);
+      }
+      // A deliberate replacement owns subsequent retries, including a lost acknowledgement.
+      modelId ??= restore.modelId;
+      queueCodexModelRestore(modelId, supplierId, false);
+    }
+    return request(supplierId, undefined, modelId);
+  }, [provider, request]);
 
   return useMemo(() => {
     const suppliers = current?.suppliers ?? [];

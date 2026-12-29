@@ -1,3 +1,4 @@
+import { getCodexModelRestore } from '../../../utils/codexModelSwitch';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { SPECIAL_PROVIDER_IDS } from '../../../types/provider';
@@ -79,7 +80,8 @@ export const RuntimeProviderSelect = ({ currentProvider, embedded = false, trigg
 
   const handleSelect = useCallback(async (provider: SupplierEntry) => {
     if (!session || loading || !provider.available) return;
-    if (provider.id === session.supplierId) {
+    const retry = currentProvider === 'codex' && getCodexModelRestore();
+    if (provider.id === session.supplierId && !retry) {
       setIsOpen(false);
       onClose?.();
       return;

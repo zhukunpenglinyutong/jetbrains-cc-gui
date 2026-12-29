@@ -8,6 +8,8 @@ public class SessionTemplate {
     private String name;
     private String provider;
     private String model;
+    private String codexSupplierId;
+    private boolean explicitCodexSupplier;
     private String permissionMode;
     private String reasoningEffort;
     private boolean claudeUltracode;
@@ -38,6 +40,8 @@ public class SessionTemplate {
                                   reasoningEffort, cwd, psiContextEnabled);
         copy.setClaudeUltracode(claudeUltracode);
         copy.setGeminiSandbox(geminiSandbox);
+        copy.setCodexSupplierId(codexSupplierId);
+        copy.setExplicitCodexSupplier(explicitCodexSupplier);
         return copy;
     }
 
@@ -67,6 +71,22 @@ public class SessionTemplate {
 
     public String getPermissionMode() {
         return permissionMode;
+    }
+
+    public String getCodexSupplierId() {
+        return codexSupplierId;
+    }
+
+    public void setCodexSupplierId(String supplierId) {
+        this.codexSupplierId = supplierId;
+    }
+
+    public boolean isExplicitCodexSupplier() {
+        return explicitCodexSupplier;
+    }
+
+    public void setExplicitCodexSupplier(boolean explicit) {
+        this.explicitCodexSupplier = explicit;
     }
 
     public void setPermissionMode(String permissionMode) {

@@ -1,3 +1,5 @@
+import { STORAGE_KEYS } from '../types/provider';
+import { getCodexModelRestore, isCodexModelSwitchPending, setCodexModelSwitchPending } from '../utils/codexModelSwitch';
 import { act, cleanup, renderHook } from '@testing-library/react';
 import type { TFunction } from 'i18next';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -393,5 +395,55 @@ describe('Codex native auto availability', () => {
       sandboxSource: 'user',
       permissionMode: 'default',
     });
+  });
+});
+
+describe('bound Codex first send', () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.clearAllMocks();
+    window.sendToJava = vi.fn();
+    localStorage.setItem(STORAGE_KEYS.CODEX_CUSTOM_MODELS, JSON.stringify([
+      { id: 'flash', label: 'Flash', supplierId: 'b' },
+    ]));
+  });
+
+  afterEach(() => {
+    cleanup();
+    setCodexModelSwitchPending(false);
+    localStorage.clear();
+    delete window.sendToJava;
+    delete window.__INITIAL_TAB_MODEL__;
+    delete window.__INITIAL_TAB_PROVIDER__;
+    vi.useRealTimers();
+  });
+
+  it.each(['claude', 'codex'])('locks the route before the first 200 ms starting on %s', provider => {
+    localStorage.setItem('model-selection-state', JSON.stringify({ provider, codexModel: 'flash' }));
+    const { result } = renderHook(() => useModelProviderState(options));
+    if (provider === 'claude') act(() => result.current.handleProviderSelect('codex'));
+    expect(result.current.selectedModel).toBe('flash');
+    expect(isCodexModelSwitchPending()).toBe(true);
+    expect(getCodexModelRestore()).toMatchObject({ modelId: 'flash', supplierId: 'b' });
+    act(() => vi.advanceTimersByTime(250));
+    expect(sendBridgeEvent).not.toHaveBeenCalledWith('set_model', 'flash');
+    expect(sendBridgeEvent).not.toHaveBeenCalledWith('set_provider', 'claude');
+    expect(isCodexModelSwitchPending()).toBe(true);
+  });
+
+  it('reconciles a model-only IDE tab before allowing the first send', () => {
+    window.__INITIAL_TAB_PROVIDER__ = 'codex';
+    window.__INITIAL_TAB_MODEL__ = 'flash';
+    renderHook(() => useModelProviderState(options));
+    expect(getCodexModelRestore()).toMatchObject({ modelId: 'flash', supplierId: 'b' });
+    act(() => vi.advanceTimersByTime(250));
+    expect(sendBridgeEvent).not.toHaveBeenCalledWith('set_model', 'flash');
+    expect(isCodexModelSwitchPending()).toBe(true);
+  });
+
+  it('does not send the previous model during a switch into Codex history', () => {
+    const { result } = renderHook(() => useModelProviderState(options));
+    act(() => result.current.handleProviderSelect('codex', true));
+    expect(sendBridgeEvent).not.toHaveBeenCalledWith('set_model', expect.anything());
   });
 });

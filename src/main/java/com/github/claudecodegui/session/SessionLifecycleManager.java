@@ -4,6 +4,7 @@ import com.github.claudecodegui.bridge.NodeDetector;
 import com.github.claudecodegui.i18n.ClaudeCodeGuiBundle;
 import com.github.claudecodegui.model.SessionTemplate;
 import com.github.claudecodegui.settings.CodemossSettingsService;
+import com.github.claudecodegui.settings.SessionSupplierCatalog;
 import com.github.claudecodegui.handler.UsagePushService;
 import com.github.claudecodegui.handler.core.HandlerContext;
 import com.github.claudecodegui.provider.claude.ClaudeSDKBridge;
@@ -72,8 +73,8 @@ public class SessionLifecycleManager {
 
         void setupSessionCallbacks();
 
-        /** Publish the installed session's settings before accepting a template transition. */
-        default void pushCurrentTabStateToFrontend() { }
+        /** Serialize the installed session's settings with a template transition. */
+        default String currentTabStateJson() { return ""; }
 
         void invalidateSessionCallbacks();
 
@@ -121,6 +122,8 @@ public class SessionLifecycleManager {
         String previousPermissionMode = (oldSession != null) ? oldSession.getPermissionMode() : defaultSession.getPermissionMode();
         String previousProvider = (oldSession != null) ? oldSession.getProvider() : defaultSession.getProvider();
         String previousModel = (oldSession != null) ? oldSession.getModel() : defaultSession.getModel();
+        String previousCodexSupplier = oldSession != null && ("codex".equals(previousProvider)
+                || oldSession.getState().hasExplicitCodexSupplier()) ? oldSession.getState().getSupplierId("codex") : null;
         String previousEffort = oldSession != null ? oldSession.getReasoningEffort() : null;
         boolean previousUltracode = oldSession != null && oldSession.isClaudeUltracode();
         Boolean previousGeminiSandbox = oldSession != null ? oldSession.getGeminiSandbox() : null;
@@ -141,6 +144,9 @@ public class SessionLifecycleManager {
             // on restore, or an explicit custom id via set_model), so re-migrating
             // here could only rewrite a user's custom model behind their back.
             newSession.setModelVerbatim(previousModel);
+            if (previousCodexSupplier != null) {
+                newSession.getState().setSupplierId("codex", previousCodexSupplier, oldSession.getState().hasExplicitCodexSupplier());
+            }
             newSession.setReasoningEffort(previousEffort);
             newSession.setClaudeUltracode(previousUltracode);
             if (previousGeminiSandbox != null) {
@@ -198,6 +204,15 @@ public class SessionLifecycleManager {
                 // so keep it verbatim like any other explicit selection.
                 newSession.setModelVerbatim(template.getModel());
             }
+            boolean codexTemplate = "codex".equals(newSession.getProvider());
+            if (codexTemplate) {
+                String supplier = template.getCodexSupplierId();
+                boolean available = SessionSupplierCatalog.available(
+                        host.getHandlerContext().getSettingsService(), "codex", supplier);
+                newSession.getState().setSupplierId("codex",
+                        available ? supplier : SessionSupplierCatalog.CODEX_CONFIRMATION_REQUIRED,
+                        available && template.isExplicitCodexSupplier());
+            }
             if (template.getReasoningEffort() != null) {
                 newSession.setReasoningEffort(template.getReasoningEffort());
             }
@@ -212,7 +227,7 @@ public class SessionLifecycleManager {
                     ? template.getCwd() : determineWorkingDirectory();
             completeNewSessionBootstrap(newSession, workingDirectory,
                     "New session created from template successfully, working directory: ", transition, clearBarrierSeq,
-                    "gemini".equals(newSession.getProvider()));
+                    codexTemplate || "gemini".equals(newSession.getProvider()));
         })).exceptionally(ex -> {
             LOG.warn("Failed to create new session from template: " + ex.getMessage(), ex);
             reportTransitionFailure(transition, "Failed to create new session from template: " + ex.getMessage());
@@ -685,7 +700,7 @@ public class SessionLifecycleManager {
     }
 
     private void completeNewSessionBootstrap(ClaudeSession newSession, String workingDirectory, String successLogPrefix,
-                                             Transition transition, long clearBarrierSeq, boolean publishGeminiTemplate) {
+                                               Transition transition, long clearBarrierSeq, boolean publishTemplateSettings) {
         host.clearPendingPermissionRequests();
         host.clearPermissionDecisionMemory();
         host.setSession(newSession);
@@ -693,13 +708,15 @@ public class SessionLifecycleManager {
         host.setupSessionCallbacks();
 
         newSession.setSessionInfo(null, workingDirectory);
-        if (publishGeminiTemplate) {
-            // The next Webview send includes its own sandbox flag, which overrides the session default.
+        if (publishTemplateSettings) {
+            // The webview must see the template's settings before it releases queued sends.
             host.getHandlerContext().setCurrentProvider(newSession.getProvider());
             host.getHandlerContext().setCurrentModel(newSession.getModel());
-            host.pushCurrentTabStateToFrontend();
+            host.callJavaScript("clearMessages", String.valueOf(clearBarrierSeq), JsUtils.escapeJs(transition.token()),
+                    JsUtils.escapeJs(host.currentTabStateJson()));
+        } else {
+            acceptTransition(transition, clearBarrierSeq);
         }
-        acceptTransition(transition, clearBarrierSeq);
         host.getHandlerContext().finishSessionTransition(transition.generation());
         LOG.info(successLogPrefix + workingDirectory + ", epoch=" + newSession.getRuntimeSessionEpoch());
         fetchSlashCommandsOnStartup(false);
