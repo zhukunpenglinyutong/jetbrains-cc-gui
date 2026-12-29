@@ -1,10 +1,13 @@
 import type { ClaudeMessage } from '../../../types';
+import { sendBridgeEvent } from '../../../utils/bridge';
+import { getTranscriptIdentity } from '../../../utils/sessionTransitionState';
 import { reconstructTurnMetadata } from '../../../utils/turnMetadataReconstruction';
 import { findStreamingAssistantIndex } from '../../../utils/turnScope';
 import {
   appendOptimisticMessageIfMissing,
   getSteerIdOfMessage,
   hasCompactionInTurn,
+  hasOverlappingUserIdentity,
   isCodexMessageSnapshot,
   preserveLastAssistantIdentity,
   preserveLatestMessagesOnShrink,
@@ -24,6 +27,19 @@ import {
 } from './messageSnapshotContext';
 import { acceptNativeSnapshots, reviseMatchingNativeTail } from './nativeMessageSnapshots';
 
+function requestTranscriptReplay(ctx: SnapshotContext, version: number, transcript: string) {
+  // A deferred updater may run after a full snapshot was dispatched or the
+  // transcript was cleared. Neither case still needs the old tail's replay.
+  const isCurrent = () => ctx.fullSnapshotVersion === version && getTranscriptIdentity() === transcript;
+  if (!isCurrent()) return;
+  ctx.pendingReplayTranscript = transcript;
+  queueMicrotask(() => {
+    if (isCurrent() && !sendBridgeEvent('request_transcript_replay')) {
+      ctx.pendingReplayTranscript = null;
+    }
+  });
+}
+
 function locateTailPrefix(prev: ClaudeMessage[], tail: ClaudeMessage[], baseIndex: number) {
   const prependedCount = getPrependedHistoryMessageCount(prev.length);
   const storedBaseIndex = window.__messageBaseIndex;
@@ -36,6 +52,8 @@ function locateTailPrefix(prev: ClaudeMessage[], tail: ClaudeMessage[], baseInde
     ? sliceBackendPrefix(prev, prependedCount, baseIndex, tail)
     : undefined;
   if (!fullPrefix && currentBaseIndex === 0 && prev.length > 0) return;
+  // Folding assistant rows can shift the cut past a prompt already in the tail.
+  if (fullPrefix && hasOverlappingUserIdentity(fullPrefix, tail)) return;
   const prefix = fullPrefix ?? prev.slice(0, prependedCount);
   window.__messageBaseIndex = fullPrefix ? 0 : baseIndex;
   return { prefix, hasFullPrefix: fullPrefix !== undefined };
@@ -94,9 +112,17 @@ export function applyMessageTail(ctx: SnapshotContext, tail: ClaudeMessage[], ba
   const { options, setMessages, findLastAssistantIndex } = ctx;
   const dispatch = captureSnapshotDispatch(ctx, tail);
   const { streamingAtDispatch, turnAtDispatch } = dispatch;
+  const version = ctx.fullSnapshotVersion;
+  const transcript = getTranscriptIdentity();
   setMessages(prev => {
+    // Java has already advanced past the rejected tail. Even a subsequent
+    // suffix that fits by length would splice into the wrong local rows.
+    if (version === ctx.fullSnapshotVersion && ctx.pendingReplayTranscript === transcript) return prev;
     const splice = locateTailPrefix(prev, tail, baseIndex);
-    if (!splice) return prev;
+    if (!splice) {
+      requestTranscriptReplay(ctx, version, transcript);
+      return prev;
+    }
     const { prefix, hasFullPrefix } = splice;
     const active = isActiveDispatch(ctx, dispatch);
     if (options.currentProviderRef.current === 'codex' && hasFullPrefix && active && turnAtDispatch > 0) {

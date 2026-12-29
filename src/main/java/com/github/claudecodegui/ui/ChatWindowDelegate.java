@@ -175,6 +175,14 @@ public class ChatWindowDelegate {
          * reload is deferred to stream end.</p>
          */
         void reloadActiveSessionMessages();
+
+        /**
+         * Push a full snapshot of the current in-memory transcript to realign a drifted webview.
+         *
+         * @param reason diagnostic label for logging
+         */
+        default void replayCurrentSessionSnapshot(String reason) {
+        }
     }
 
     private final DelegateHost host;
@@ -803,6 +811,9 @@ public class ChatWindowDelegate {
             }
             @Override public void onRefreshSlashCommands() {
                 host.getSessionLifecycleManager().fetchSlashCommandsOnStartup(true);
+            }
+            @Override public void onRequestTranscriptReplay() {
+                ChatWindowDelegate.this.host.replayCurrentSessionSnapshot("tail_misaligned");
             }
         }));
 

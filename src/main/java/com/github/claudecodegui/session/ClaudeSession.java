@@ -190,6 +190,11 @@ public class ClaudeSession {
         default void onUserMessageUuidPatched(String content, String uuid) {
         }
 
+        /** Correlate delayed UUID updates with the original submission when its ID is known. */
+        default void onUserMessageUuidPatched(String content, String uuid, String clientMessageId) {
+            this.onUserMessageUuidPatched(content, uuid);
+        }
+
         /**
          * Called when a Claude Code task_* SDK system event is received
          * (task_started / task_progress / task_notification).
@@ -1112,7 +1117,7 @@ public class ClaudeSession {
                         return sendService.sendMessageToProvider(chId, userMessage.content, attachments, files,
                                 agentPrompt, fileTagPaths, resolvedPrefs, turnOwner);
                     }).thenCompose(v -> sendService.canSend(turnOwner)
-                            ? syncUserMessageUuidsAfterSend() : CompletableFuture.completedFuture(null));
+                            ? this.messageOrchestrator.syncUserMessageUuidsAfterSend(turnOwner) : CompletableFuture.completedFuture(null));
         }).exceptionally(ex -> {
             if (execution != null) {
                 execution.observeFailure(ex);
@@ -1151,8 +1156,44 @@ public class ClaudeSession {
                 });
     }
 
-    private CompletableFuture<Void> syncUserMessageUuidsAfterSend() {
-        return messageOrchestrator.syncUserMessageUuidsAfterSend();
+    static String readClientMessageId(JsonObject raw) {
+        return primitiveField(raw, "clientMessageId");
+    }
+
+    /** Only the current prompt can own a new echo. Callers hold the message-state lock. */
+    static Message pendingUserPrompt(List<Message> messages) {
+        for (int i = messages.size() - 1; i >= 0; i--) {
+            Message message = messages.get(i);
+            if (message.type != Message.Type.USER || "[tool_result]".equals(message.content)
+                    || MessageParser.isCompactSummaryRaw(message.raw)
+                    || (message.raw != null && message.raw.has("steerId"))) {
+                continue;
+            }
+            return message.content != null && !message.content.isEmpty() && rawUuid(message) == null ? message : null;
+        }
+        return null;
+    }
+
+    /** Capture the callback arguments before releasing the message-state lock. */
+    record UserUuidPatch(String content, String uuid, String clientMessageId) { }
+
+    /** Both sources can repeat a previous UUID before the new prompt reaches history. */
+    static UserUuidPatch patchUserPromptUuid(List<Message> messages, String text, String uuid, String clientMessageId) {
+        Message prompt = pendingUserPrompt(messages);
+        if (prompt == null || !prompt.content.equals(text)
+                || (clientMessageId != null && !clientMessageId.equals(readClientMessageId(prompt.raw)))) {
+            return null;
+        }
+        for (Message message : messages) {
+            if (message.type == Message.Type.USER && uuid.equals(primitiveField(message.raw, "uuid"))) {
+                return null;
+            }
+        }
+        if (prompt.raw == null) {
+            prompt.raw = SessionMessageOrchestrator.createDefaultUserRaw(prompt.content);
+        }
+        prompt.raw.addProperty("uuid", uuid);
+        return new UserUuidPatch(prompt.content, uuid, readClientMessageId(prompt.raw));
     }
 
     private void initializeSupplierDefaults() {

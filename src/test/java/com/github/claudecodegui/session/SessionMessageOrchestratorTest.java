@@ -83,13 +83,88 @@ public class SessionMessageOrchestratorTest {
                 0
         );
 
-        orchestrator.updateUserMessageUuids();
+        orchestrator.updateUserMessageUuids(state.getTurnOwner());
 
         assertEquals(1, historyAccess.latestClaudeUserMessageRequests.get());
         assertTrue(localUserMessage.raw.has("uuid"));
         assertEquals("uuid-123", localUserMessage.raw.get("uuid").getAsString());
         assertEquals(0, callback.messageUpdates.size());
         assertEquals(List.of("Explain this diff|uuid-123"), callback.messageUuidPatches);
+    }
+
+    /** Delayed UUID synchronization belongs to the turn and submission that requested it. */
+    @Test
+    public void updateUserMessageUuidsForwardsClientMessageIdAndStopsAfterTurnAdvances() {
+        SessionState state = new SessionState();
+        state.setSessionId("session-1");
+        RecordingCallback callback = new RecordingCallback();
+        RecordingHistoryAccess history = new RecordingHistoryAccess();
+        SessionMessageOrchestrator orchestrator = this.uuidOrchestrator(state, callback, history);
+
+        Object turn1 = state.beginTurn("continue");
+        JsonObject first = this.addContinuePrompt(state, "cm-1");
+        Object turn2 = state.beginTurn("continue");
+        JsonObject second = this.addContinuePrompt(state, "cm-2");
+        history.latestClaudeUserMessage = this.createHistoryUserMessage("uuid-1", "continue");
+        orchestrator.updateUserMessageUuids(turn1);
+        assertEquals(0, history.latestClaudeUserMessageRequests.get());
+        assertFalse(second.has("uuid"));
+        assertTrue(callback.messageUuidPatches.isEmpty());
+
+        history.latestClaudeUserMessage = this.createHistoryUserMessage("uuid-2", "continue");
+        orchestrator.updateUserMessageUuids(turn2);
+        assertEquals("uuid-2", second.get("uuid").getAsString());
+        assertEquals(List.of("continue|uuid-2|cm-2"), callback.messageUuidPatches);
+
+        // Reloading the latest history row cannot resolve an older failed submission.
+        orchestrator.updateUserMessageUuids(turn2);
+        assertEquals(1, history.latestClaudeUserMessageRequests.get());
+        assertFalse(first.has("uuid"));
+    }
+
+    /** A lagging history row must not lend its UUID to the next identical prompt. */
+    @Test
+    public void updateUserMessageUuidsRetriesWhenHistoryStillReturnsAnEarlierSubmission() {
+        SessionState state = new SessionState();
+        state.setSessionId("session-1");
+        this.addContinuePrompt(state, "cm-1").addProperty("uuid", "uuid-1");
+        Object turn = state.beginTurn("continue");
+        JsonObject pending = this.addContinuePrompt(state, "cm-2");
+        RecordingCallback callback = new RecordingCallback();
+        AtomicInteger lookups = new AtomicInteger();
+        SessionMessageOrchestrator.SessionHistoryAccess history = new SessionMessageOrchestrator.SessionHistoryAccess() {
+            @Override
+            public List<JsonObject> getProviderSessionMessages(String provider, String sessionId, String cwd) {
+                return List.of();
+            }
+
+            @Override
+            public JsonObject getLatestClaudeUserMessage(String sessionId, String cwd) {
+                assertFalse(pending.has("uuid"));
+                assertTrue(callback.messageUuidPatches.isEmpty());
+                return createHistoryUserMessage("uuid-" + lookups.incrementAndGet(), "continue");
+            }
+        };
+
+        this.uuidOrchestrator(state, callback, history).updateUserMessageUuids(turn);
+
+        assertEquals(2, lookups.get());
+        assertEquals("uuid-2", pending.get("uuid").getAsString());
+        assertEquals(List.of("continue|uuid-2|cm-2"), callback.messageUuidPatches);
+    }
+
+    private JsonObject addContinuePrompt(SessionState state, String clientMessageId) {
+        JsonObject raw = new JsonObject();
+        raw.addProperty("clientMessageId", clientMessageId);
+        state.addMessage(new ClaudeSession.Message(ClaudeSession.Message.Type.USER, "continue", raw));
+        return raw;
+    }
+
+    private SessionMessageOrchestrator uuidOrchestrator(SessionState state, RecordingCallback callback,
+                                                        SessionMessageOrchestrator.SessionHistoryAccess history) {
+        SessionCallbackFacade facade = new SessionCallbackFacade(null);
+        facade.setCallback(callback);
+        return new SessionMessageOrchestrator(state, new MessageParser(), facade, history, (used, max) -> { }, 0, 0);
     }
 
     @Test
@@ -117,7 +192,7 @@ public class SessionMessageOrchestratorTest {
                 0
         );
 
-        orchestrator.updateUserMessageUuids();
+        orchestrator.updateUserMessageUuids(state.getTurnOwner());
 
         assertEquals(0, historyAccess.latestClaudeUserMessageRequests.get());
     }
@@ -3324,8 +3399,8 @@ public class SessionMessageOrchestratorTest {
         }
 
         @Override
-        public void onUserMessageUuidPatched(String content, String uuid) {
-            messageUuidPatches.add(content + "|" + uuid);
+        public void onUserMessageUuidPatched(String content, String uuid, String clientMessageId) {
+            this.messageUuidPatches.add(content + "|" + uuid + (clientMessageId == null ? "" : "|" + clientMessageId));
         }
 
         @Override

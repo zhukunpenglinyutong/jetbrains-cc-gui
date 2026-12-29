@@ -2659,6 +2659,25 @@ describe('useWindowCallbacks integration', () => {
     return messages;
   });
 
+  it('commits the full prefix when stream end follows a requested replay in the same batch', async () => {
+    const { result } = renderStreamingCallbacks();
+    const question = { type: 'user', content: 'question', raw: { clientMessageId: 'cm' } };
+    const reply = { type: 'assistant', content: 'done' };
+    const earlier = [{ type: 'user', content: 'earlier' }, { type: 'assistant', content: 'ok' }];
+    act(() => window.updateMessages?.(JSON.stringify([question]), 1));
+    act(() => window.onStreamStart?.());
+    act(() => window.updateMessageTail?.(JSON.stringify([reply]), 3, 2));
+    await Promise.resolve();
+    expect(window.sendToJava).toHaveBeenCalledWith('request_transcript_replay:');
+    act(() => {
+      window.updateMessages?.(JSON.stringify([...earlier, question, reply]), 3);
+      window.onStreamEnd?.('3');
+    });
+    expect(result.current.map(row => row.content)).toEqual(['earlier', 'ok', 'question', 'done']);
+    act(() => window.updateMessageTail?.(JSON.stringify([reply, { type: 'user', content: 'next' }]), 3, 4));
+    expect(result.current).toHaveLength(5);
+  });
+
   describe.each(['rendered', 'pending'])('stream end with a %s snapshot', stage => {
     const question = { type: 'user', content: 'question' };
     const tool = (id: string) => ({ type: 'tool_use', id, name: 'bash', input: {} });

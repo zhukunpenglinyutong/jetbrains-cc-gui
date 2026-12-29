@@ -64,6 +64,22 @@ public class WindowEventHandlerTest {
         assertEquals("4:5:6:7:B:true", observed.get());
     }
 
+    /** Verifies that request_transcript_replay dispatches the replay callback. */
+    @Test
+    public void dispatchesRequestTranscriptReplayCallback() {
+        AtomicReference<Boolean> replayed = new AtomicReference<>(false);
+        HandlerContext context = new HandlerContext(null, null, null, null, new NoOpJsCallback());
+        WindowEventHandler handler = new WindowEventHandler(context, new NoOpCallback() {
+            @Override
+            public void onRequestTranscriptReplay() {
+                replayed.set(true);
+            }
+        });
+
+        assertTrue(handler.handle("request_transcript_replay", ""));
+        assertTrue(replayed.get());
+    }
+
     /** No-op JavaScript collaborator used by the handler context in this isolated dispatch test. */
     private static final class NoOpJsCallback implements HandlerContext.JsCallback {
         @Override

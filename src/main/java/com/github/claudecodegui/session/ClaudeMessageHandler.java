@@ -639,26 +639,10 @@ public class ClaudeMessageHandler implements MessageCallback {
                 return;
             }
 
-            // Find the latest unresolved matching user message and patch its uuid.
-            List<Message> messages = state.getMessagesReference();
-            for (int i = messages.size() - 1; i >= 0; i--) {
-                Message msg = messages.get(i);
-                if (msg.type != Message.Type.USER) {
-                    continue;
-                }
-                if (!userText.equals(msg.content)) {
-                    continue;
-                }
-                if (msg.raw == null) {
-                    msg.raw = new JsonObject();
-                }
-                if (msg.raw.has("uuid") && !msg.raw.get("uuid").isJsonNull()) {
-                    continue;
-                }
-                msg.raw.addProperty("uuid", uuid);
-                LOG.info("Updated user message with uuid: " + uuid);
-                callbackHandler.notifyUserMessageUuidPatched(msg.content != null ? msg.content : "", uuid);
-                break;
+            ClaudeSession.UserUuidPatch patch = ClaudeSession.patchUserPromptUuid(
+                    this.state.getMessagesReference(), userText, uuid, this.clientMessageId);
+            if (patch != null) {
+                this.callbackHandler.notifyUserMessageUuidPatched(patch.content(), patch.uuid(), patch.clientMessageId());
             }
         } catch (Exception e) {
             LOG.warn("Failed to parse user message from SDK: " + e.getMessage());

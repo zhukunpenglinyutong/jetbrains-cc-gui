@@ -4128,6 +4128,11 @@ public class ClaudeChatWindow {
             public void reloadActiveSessionMessages() {
                 ClaudeChatWindow.this.reloadActiveSessionMessages();
             }
+
+            @Override
+            public void replayCurrentSessionSnapshot(String reason) {
+                ClaudeChatWindow.this.replayCurrentSessionSnapshot(reason);
+            }
         };
     }
 }

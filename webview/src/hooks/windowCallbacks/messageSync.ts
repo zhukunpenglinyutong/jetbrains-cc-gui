@@ -498,17 +498,38 @@ const sameConfirmedPrompt = (previous: ClaudeMessage, next: ClaudeMessage): bool
     && getUserMessageComparableContent(previous) === getUserMessageComparableContent(next);
 };
 
-function indexUserMessages(messages: ClaudeMessage[]): Map<string, number> {
+const isPlainUserRow = (msg: ClaudeMessage): boolean =>
+  getStreamingTurnRole(msg) === 'user' && !getSteerIdOfMessage(msg);
+
+function indexUserMessages(messages: ClaudeMessage[], promptsOnly = false): Map<string, number> {
   const positions = new Map<string, number>();
   for (const [i, row] of messages.entries()) {
-    if (row.type !== 'user') continue;
+    if (promptsOnly ? !isPlainUserRow(row) : row.type !== 'user') continue;
     const raw = parseRawMessage(row.raw);
     const pair = userIdentityPair(raw);
     if (pair) positions.set(pair, i);
+    else if (promptsOnly) {
+      // A full pair may match a partial row, but never a different full pair.
+      if (raw?.clientMessageId) positions.set(`clientOnly:${raw.clientMessageId}`, i);
+      if (raw?.uuid) positions.set(`uuidOnly:${raw.uuid}`, i);
+    }
     if (raw?.clientMessageId) positions.set(`client:${raw.clientMessageId}`, i);
     if (raw?.uuid) positions.set(`uuid:${raw.uuid}`, i);
   }
   return positions;
+}
+
+function hasPromptIdentity(positions: Map<string, number>, raw: Record<string, unknown> | null): boolean {
+  const pair = userIdentityPair(raw);
+  if (pair && positions.has(pair)) return true;
+  return !!(raw?.clientMessageId && positions.has(`${pair ? 'clientOnly' : 'client'}:${raw.clientMessageId}`))
+    || !!(raw?.uuid && positions.has(`${pair ? 'uuidOnly' : 'uuid'}:${raw.uuid}`));
+}
+
+export function hasOverlappingUserIdentity(prefix: ClaudeMessage[], tail: ClaudeMessage[]): boolean {
+  if (!prefix.length || !tail.length) return false;
+  const positions = indexUserMessages(tail, true);
+  return positions.size > 0 && prefix.some(row => isPlainUserRow(row) && hasPromptIdentity(positions, parseRawMessage(row.raw)));
 }
 
 /** Keep local filenames on their own row when the backend repeats a text-only snapshot. */
@@ -1057,7 +1078,7 @@ const countUserTexts = (list: ClaudeMessage[]): Map<string, number> => {
   for (const msg of list) {
     if (msg.type !== 'user') continue;
     const text = getUserMessageComparableContent(msg);
-    if (text) counts.set(text, (counts.get(text) ?? 0) + 1);
+    if (text || isPlainUserRow(msg)) counts.set(text, (counts.get(text) ?? 0) + 1);
   }
   return counts;
 };
@@ -1077,11 +1098,11 @@ const findLocalPrompt = (
   if (latest < 0) return -1;
   if (sameUserIdentity(raw, parseRawMessage(previous[latest].raw))) return latest;
   const text = getUserMessageComparableContent(prompt);
-  let remaining = text ? countPromptTextsMatching(snapshot, text, raw, false) : 0;
+  let remaining = countPromptTextsMatching(snapshot, text, raw, false);
   let byOccurrence = -1;
   for (let i = 0; i <= latest; i++) {
     const candidate = previous[i];
-    if (getStreamingTurnRole(candidate) !== 'user' || getSteerIdOfMessage(candidate)) continue;
+    if (!isPlainUserRow(candidate)) continue;
     const identity = sameUserIdentity(raw, parseRawMessage(candidate.raw));
     if (identity) return i;
     if (remaining === 0 || getUserMessageComparableContent(candidate) !== text) continue;
@@ -1304,6 +1325,8 @@ export const preserveLatestMessagesOnShrink = (
   // reload) still carries its own copy of the tail turn.
   const resultUserTextCounts = countUserTexts(nextList);
   const prevUserTextCounts = countUserTexts(prevList);
+  const snapshotPrompts = localPromptIndex < 0 && hasUserTail ? indexUserMessages(nextList, true) : undefined;
+  const nextListUsersByText = new Map<string, ReturnType<typeof parseRawMessage>[]>();
   const nextListAssistantTurnIds = new Set<number>();
   const nextListAssistantTexts = new Set<string>();
   // Closed rows never match the live continuation they split from.
@@ -1325,6 +1348,13 @@ export const preserveLatestMessagesOnShrink = (
   );
   for (let i = 0; i < nextList.length; i++) {
     const msg = nextList[i];
+    if (snapshotPrompts && isPlainUserRow(msg)) {
+      const raw = parseRawMessage(msg.raw);
+      const text = getUserMessageComparableContent(msg);
+      const matchingText = nextListUsersByText.get(text);
+      if (matchingText) matchingText.push(raw);
+      else nextListUsersByText.set(text, [raw]);
+    }
     // A repeated answer after a steer or compaction is a separate segment even
     // though both segments share the same conversation turn.
     if (isCompactionRow(msg) || getSteerIdOfMessage(msg) || isSteeredUserMessage(msg)) {
@@ -1376,13 +1406,22 @@ export const preserveLatestMessagesOnShrink = (
         return false;
       }
     }
-    // The tail is sliced by position, so it can hold a user row (optimistic or
-    // already confirmed) that the snapshot also carries. Keep it only while the
-    // result has fewer copies of that text than prev did, so a repeated text
-    // ("continue") from a newer turn survives but a re-appended copy does not.
+    // A matched snapshot prompt already accounts for every earlier send.
+    // Only an unanchored slice can still contain the snapshot's own prompt.
     if (msg.type === 'user') {
+      const plainUser = isPlainUserRow(msg);
       const text = getUserMessageComparableContent(msg);
-      if (text) {
+      let useOccurrenceCounts = plainUser ? localPromptIndex < 0 : !!text;
+      if (plainUser && snapshotPrompts) {
+        const raw = parseRawMessage(msg.raw);
+        if (hasPromptIdentity(snapshotPrompts, raw)) return false;
+        if (raw?.clientMessageId || raw?.uuid) {
+          useOccurrenceCounts = nextListUsersByText.get(text)?.some(
+            candidate => sameUserIdentity(raw, candidate) === undefined,
+          ) ?? false;
+        }
+      }
+      if (useOccurrenceCounts) {
         const kept = resultUserTextCounts.get(text) ?? 0;
         if (kept >= (prevUserTextCounts.get(text) ?? 0)) return false;
         resultUserTextCounts.set(text, kept + 1);

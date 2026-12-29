@@ -12,6 +12,7 @@ import java.util.ArrayList;
 import java.util.List;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
 /**
@@ -60,6 +61,51 @@ public class ClaudeMessageHandlerDedupTest {
         assertEquals("native-user-uuid", optimistic.raw.get("uuid").getAsString());
         assertEquals("Explain <skill>this diff</skill>", optimistic.content);
         assertEquals(1, state.getMessages().size());
+    }
+
+    /** The first echo identifies its send and a repeat must not identify the next one. */
+    @Test
+    public void repeatedUserEchoDoesNotPatchANewerSameTextSubmission() {
+        SessionState state = new SessionState();
+        ClaudeMessageHandler userHandler = new ClaudeMessageHandler(null, state, this.callbackHandler,
+                new MessageParser(), new MessageMerger(), new Gson());
+        String echo = """
+                {"type":"user","uuid":"native-uuid-1","message":{"content":[{"type":"text","text":"continue"}]}}
+                """;
+        state.addMessage(this.userPrompt("continue", "cm-1"));
+        userHandler.onMessage("user", echo);
+        assertEquals(List.of("continue|native-uuid-1|cm-1"), this.callbackHandler.uuidPatches);
+
+        ClaudeSession.Message pending = this.userPrompt("continue", "cm-2");
+        state.addMessage(pending);
+        userHandler.onMessage("user", echo);
+
+        assertFalse(pending.raw.has("uuid"));
+        assertEquals(1, this.callbackHandler.uuidPatches.size());
+    }
+
+    private ClaudeSession.Message userPrompt(String text, String clientMessageId) {
+        JsonObject raw = new JsonObject();
+        raw.addProperty("clientMessageId", clientMessageId);
+        return new ClaudeSession.Message(ClaudeSession.Message.Type.USER, text, raw);
+    }
+
+    /** An echo during a later turn cannot claim an older unresolved prompt by text. */
+    @Test
+    public void ignoresEchoMatchingOnlyAnEarlierUnresolvedPrompt() {
+        SessionState state = new SessionState();
+        ClaudeSession.Message earlier = this.userPrompt("earlier", "cm-1");
+        state.addMessage(earlier);
+        state.addMessage(this.userPrompt("latest", "cm-2"));
+        ClaudeMessageHandler userHandler = new ClaudeMessageHandler(null, state, this.callbackHandler,
+                new MessageParser(), new MessageMerger(), new Gson(), null, state.getTurnOwner(), "cm-2");
+
+        userHandler.onMessage("user", """
+                {"type":"user","uuid":"echo","message":{"content":"earlier"}}
+                """);
+
+        assertFalse(earlier.raw.has("uuid"));
+        assertTrue(this.callbackHandler.uuidPatches.isEmpty());
     }
 
     @Test
@@ -523,6 +569,7 @@ public class ClaudeMessageHandlerDedupTest {
         final List<String> contentDeltas = new ArrayList<>();
         final List<String> thinkingDeltas = new ArrayList<>();
         final List<List<ClaudeSession.Message>> messageUpdates = new ArrayList<>();
+        final List<String> uuidPatches = new ArrayList<>();
         int streamStartCount = 0;
         int streamEndCount = 0;
         int compactionBoundaryCount = 0;
@@ -565,6 +612,11 @@ public class ClaudeMessageHandlerDedupTest {
         @Override
         public void notifyCompactionBoundary() {
             this.compactionBoundaryCount++;
+        }
+
+        @Override
+        public void notifyUserMessageUuidPatched(String content, String uuid, String clientMessageId) {
+            this.uuidPatches.add(content + "|" + uuid + "|" + clientMessageId);
         }
     }
 }
