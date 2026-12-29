@@ -1,5 +1,6 @@
 import type { TFunction } from 'i18next';
 import { readCodexApprovalPermissions } from '../hooks/codexDialogResults';
+import { BASH_TOOL_NAMES, FILE_MODIFY_TOOL_NAMES, READ_TOOL_NAMES } from '../utils/toolConstants';
 import type { PermissionRequest } from './PermissionDialog';
 
 const CODEX_METHOD_TOOL_KEYS = new Map<string, string>([
@@ -8,7 +9,10 @@ const CODEX_METHOD_TOOL_KEYS = new Map<string, string>([
   ['item/permissions/requestApproval', 'permission.tools.codexPermissions'],
 ]);
 
-const SAFE_EXECUTABLE_PATTERN = /^[\w.-]{1,40}$/;
+// Check the complete tool name. Stripping an MCP prefix would trust an arbitrary server's input schema.
+const FILE_TOOLS = new Set([...READ_TOOL_NAMES, ...FILE_MODIFY_TOOL_NAMES, 'readbatch', 'item/filechange/requestapproval']);
+const COMMAND_TOOLS = new Set([...BASH_TOOL_NAMES, 'shell', 'exec', 'item/commandexecution/requestapproval']);
+const SAFE_EXECUTABLE_PATTERN = /^[\w.][\w.-]{0,39}$/;
 const MAX_INLINE_PATH_CHARS = 72;
 
 function truncatePathMiddle(path: string, maxChars: number): string {
@@ -32,15 +36,21 @@ interface ProposedFileEntry {
   full: string;
 }
 
+function localPath(value: unknown): string | undefined {
+  if (typeof value !== 'string') return;
+  const path = value.trim();
+  if (!path || /[?\r\n]/.test(path) || path.startsWith('//')) return;
+  if (/^[a-z][\w+.-]*:/i.test(path) && !/^[a-z]:[\\/]/i.test(path)) return;
+  return path;
+}
+
 function readMovePath(entry: Record<string, unknown>): string | undefined {
   const kind = entry.kind && typeof entry.kind === 'object' && !Array.isArray(entry.kind)
     ? entry.kind as Record<string, unknown>
     : null;
   const candidate = kind?.movePath ?? kind?.move_path
     ?? entry.movePath ?? entry.move_path ?? entry.newPath ?? entry.new_path;
-  if (typeof candidate !== 'string') return undefined;
-  const trimmed = candidate.trim();
-  return trimmed || undefined;
+  return localPath(candidate);
 }
 
 function extractProposedFileEntries(inputs: Record<string, unknown>): ProposedFileEntry[] {
@@ -49,8 +59,7 @@ function extractProposedFileEntries(inputs: Record<string, unknown>): ProposedFi
   const seen = new Set<string>();
   const entries: ProposedFileEntry[] = [];
   const pushEntry = (rawPath: unknown, rawMovePath?: string) => {
-    if (typeof rawPath !== 'string') return;
-    const path = rawPath.trim();
+    const path = localPath(rawPath);
     if (!path) return;
     const movePath = rawMovePath && rawMovePath !== path ? rawMovePath : undefined;
     const full = movePath ? `${path} → ${movePath}` : path;
@@ -75,6 +84,7 @@ function extractProposedFileEntries(inputs: Record<string, unknown>): ProposedFi
       pushEntry(key, movePath);
     }
   }
+  if (!entries.length) pushEntry(inputs.file_path ?? inputs.filePath ?? inputs.path);
   return entries;
 }
 
@@ -82,27 +92,35 @@ function extractProposedFileEntries(inputs: Record<string, unknown>): ProposedFi
  * Extract only a bare executable name from a command without copying arguments,
  * flags, URLs, paths, or inline environment variable assignments (which may hold secrets).
  */
-export function extractSafeExecutable(command: unknown): string {
-  if (typeof command === 'string') {
-    const first = command.trim().match(/^([\w.-]{1,40})(?:\s|$)/)?.[1];
-    return first && SAFE_EXECUTABLE_PATTERN.test(first) ? first : '';
-  }
-  if (Array.isArray(command)) {
-    const first = command[0];
-    if (typeof first !== 'string') return '';
-    const trimmed = first.trim();
-    if (!trimmed || trimmed.includes('=')) return '';
-    const base = trimmed.split(/[\\/]/).pop() ?? '';
-    return SAFE_EXECUTABLE_PATTERN.test(base) ? base : '';
-  }
-  return '';
+export function extractSafeExecutable(command: unknown, toolName: string): string {
+  if (typeof toolName !== 'string' || !COMMAND_TOOLS.has(toolName.toLowerCase())) return '';
+  const first = Array.isArray(command) ? command[0]
+    : typeof command === 'string' ? command.trim().split(/\s+/, 1)[0] : undefined;
+  return typeof first === 'string' && SAFE_EXECUTABLE_PATTERN.test(first) ? first : '';
 }
 
-function extractEnabledScopeNames(permissions: Record<string, unknown> | null): string[] {
-  if (!permissions) return [];
-  return Object.entries(permissions)
-    .filter(([, value]) => Boolean(value))
-    .map(([key]) => key);
+function hasStrings(value: unknown): boolean {
+  return Array.isArray(value) && value.some(item => typeof item === 'string' && item.trim());
+}
+
+function extractEnabledScopeNames(permissions: Record<string, unknown>, t: TFunction): string[] {
+  const scopes: string[] = [];
+  const network = permissions.network;
+  if (network === true || (network && typeof network === 'object' &&
+      ('enabled' in network ? network.enabled === true : 'hosts' in network && hasStrings(network.hosts)))) {
+    scopes.push(t('permission.scopeNetwork'));
+  }
+  const fileSystem = permissions.fileSystem ?? permissions.filesystem ?? permissions.file_system;
+  if (fileSystem && typeof fileSystem === 'object') {
+    const files = fileSystem as Record<string, unknown>;
+    const hasAccess = (mode: 'read' | 'write') =>
+      hasStrings(files[mode])
+      || (Array.isArray(files.entries) && files.entries.some(entry => entry?.path && entry.access === mode))
+      || (hasStrings(files.roots) && Array.isArray(files.access) && files.access.includes(mode));
+    if (hasAccess('read')) scopes.push(t('permission.scopeRead'));
+    if (hasAccess('write')) scopes.push(t('permission.scopeWrite'));
+  }
+  return scopes;
 }
 
 /**
@@ -114,7 +132,7 @@ export function formatPermissionToolName(toolName: string, t: TFunction): string
   const codexKey = CODEX_METHOD_TOOL_KEYS.get(safeName);
   if (codexKey) {
     const translated = t(codexKey);
-    return typeof translated === 'string' && translated !== codexKey ? translated : (typeof translated === 'string' ? translated : safeName);
+    return typeof translated === 'string' ? translated : safeName;
   }
   if (!safeName || safeName in Object.prototype) {
     return safeName;
@@ -138,77 +156,38 @@ export function buildPermissionReceipt(
   t: TFunction,
   options: { granted?: boolean } = {},
 ): FormattedPermissionReceipt {
-  const granted = options.granted !== false;
-  const tool = formatPermissionToolName(request.codexMethod || request.toolName, t);
+  const method = request.codexMethod || request.toolName;
+  const tool = formatPermissionToolName(method, t);
   const inputs = request.inputs ?? {};
+  const label = `${tool} · ${decisionLabel}`;
+  const describe = (subject: string) => [t('permission.dialogTitle'), subject, decisionLabel].join(' · ');
+  const name = typeof method === 'string' ? method.toLowerCase() : '';
 
-  const proposedFiles = extractProposedFileEntries(inputs);
-  if (proposedFiles.length > 0) {
-    const fullPaths = proposedFiles.map((entry) => entry.full);
-    const inline = proposedFiles.length === 1
-      ? formatInlinePathEntry(proposedFiles[0])
-      : `${formatInlinePathEntry(proposedFiles[0])} (+${proposedFiles.length - 1})`;
-    const detail = [t('permission.dialogTitle'), fullPaths.join(', '), decisionLabel].join(' · ');
-    return {
-      label: `${tool} · ${decisionLabel}`,
-      detail,
-      tool,
-      target: inline,
-      detailItems: fullPaths,
-    };
-  }
-
-  const singleFilePath = [inputs.file_path, inputs.filePath, inputs.path]
-    .find((value): value is string => typeof value === 'string' && value.trim().length > 0)
-    ?.trim();
-  if (singleFilePath) {
-    const inline = truncatePathMiddle(singleFilePath, MAX_INLINE_PATH_CHARS);
-    const detail = [t('permission.dialogTitle'), singleFilePath, decisionLabel].join(' · ');
-    return {
-      label: `${tool} · ${decisionLabel}`,
-      detail,
-      tool,
-      target: inline,
-      detailItems: [singleFilePath],
-    };
-  }
-
-  const safeExec = extractSafeExecutable(inputs.command);
-  if (safeExec) {
-    const detail = [t('permission.dialogTitle'), safeExec, decisionLabel].join(' · ');
-    return {
-      label: `${tool} · ${decisionLabel}`,
-      detail,
-      tool,
-      target: safeExec,
-    };
-  }
-
-  if (request.codexMethod === 'item/permissions/requestApproval') {
-    const approvalPermissions = readCodexApprovalPermissions(inputs);
-    const requestedScopes = extractEnabledScopeNames(approvalPermissions);
-    if (requestedScopes.length > 0) {
-      const scopeList = requestedScopes.join(', ');
-      // Distinguish requested scopes from actually submitted/granted scopes.
-      const scopeText = granted
-        ? scopeList
-        : `${t('permission.requestedPermissions', { defaultValue: 'Requested Permissions' })}: ${scopeList}`;
-      const detail = [t('permission.dialogTitle'), scopeText, decisionLabel].join(' · ');
+  if (FILE_TOOLS.has(name)) {
+    const files = extractProposedFileEntries(inputs);
+    if (files.length) {
+      const target = formatInlinePathEntry(files[0]) + (files.length > 1 ? ` (+${files.length - 1})` : '');
+      // The standalone row renders its own list for multi-file decisions.
       return {
-        label: `${tool} · ${decisionLabel}`,
-        detail,
-        tool,
-        target: scopeText,
-        detailItems: [scopeText],
+        label, tool, target,
+        detail: describe(files.length === 1 ? files[0].full : tool),
+        detailItems: files.map(entry => entry.full),
       };
     }
   }
 
-  return {
-    label: `${tool} · ${decisionLabel}`,
-    detail: [t('permission.dialogTitle'), tool, decisionLabel].join(' · '),
-    tool,
-  };
+  if (method === 'item/permissions/requestApproval') {
+    const permissions = readCodexApprovalPermissions(inputs);
+    if (permissions && ['network', 'fileSystem', 'filesystem', 'file_system'].some(key => key in permissions)) {
+      const scopes = extractEnabledScopeNames(permissions, t);
+      const summary = scopes.join(', ') || t('permission.scopeNone');
+      const target = options.granted === false ? `${t('permission.requestedPermissions')}: ${summary}` : summary;
+      return { label, tool, target, detail: describe(target) };
+    }
+  }
+
+  const executable = extractSafeExecutable(inputs.command, name);
+  return { label, tool, target: executable || undefined, detail: describe(executable || tool) };
 }
 
 /**
@@ -227,11 +206,11 @@ export function resolveNativeDecisionReceipt(
     const payload = decisionObj.applyNetworkPolicyAmendment as Record<string, unknown> | undefined;
     const rule = payload?.network_policy_amendment as Record<string, unknown> | undefined;
     if (rule?.action === 'deny') {
-      return { label: t('permission.deny'), granted: false };
+      return { label: t('permission.denyWithNetworkRule', 'Deny with this network rule'), granted: false };
     }
-    return { label: t('permission.allowWithNetworkRule'), granted: true };
+    return { label: t('permission.allowWithNetworkRule', 'Allow with this network rule'), granted: true };
   }
-  return { label: t('permission.allowWithRule'), granted: true };
+  return { label: t('permission.allowWithRule', 'Allow with this command rule'), granted: true };
 }
 
 /**

@@ -1,17 +1,25 @@
 import { createContext, memo, useContext, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode, type Dispatch, type SetStateAction } from 'react';
 import { useTranslation } from 'react-i18next';
 import { DialogContext } from '../contexts/DialogContext';
+import type { ClaudeMessage, CodexRequestOrigin } from '../types';
 import type { MessageKeySnapshot } from '../utils/messageUtils';
 import { getTranscriptIdentity, subscribeTranscript } from '../utils/sessionTransitionState';
 import { deepEqual } from '../utils/deepEqual';
 import { FILE_MODIFY_TOOL_NAMES, normalizeToolName } from '../utils/toolConstants';
 import type { AssistantLayout } from './MessageItem/activityTimeline';
-import { activityKind, groupSlotIndex, groupToolBlocks } from './MessageItem/groupBlocks';
+import { activityKind, groupSlotIndex, groupToolBlocks, type GroupedBlock } from './MessageItem/groupBlocks';
 import { buildPermissionGroupBreakdown, extractSafeExecutable } from './permissionReceipt';
 
 export type Kind = 'permission' | 'question' | 'plan';
-interface RequestIdentity { id: string; kind: Kind; toolName: string; toolUseId?: string }
+interface RequestIdentity {
+  id: string;
+  kind: Kind;
+  toolName: string;
+  toolUseId?: string;
+  codexOrigin?: CodexRequestOrigin;
+}
 export interface ReceiptMeta {
+  outcome?: 'denied' | 'timedOut' | 'cancelled';
   tool?: string;
   target?: string;
   detailItems?: string[];
@@ -21,10 +29,16 @@ export interface Receipt extends RequestIdentity, ReceiptMeta {
   detail?: string;
   callHint?: string;
 }
-interface Position { anchor?: string; turn?: string; matched?: boolean }
+interface Position {
+  anchor?: string;
+  turn?: string;
+  matched?: boolean;
+  // Codex may append more tools and paragraphs to the same assistant row.
+  after?: string;
+}
 type RecordedRequest = Receipt & Position;
-interface AbsorbedRowOwner {
-  sourceRow: string;
+interface FallbackSlot {
+  requestId: string;
   ownerRow: string;
   blockIndex: number;
 }
@@ -35,7 +49,7 @@ interface RecordState {
   detached: boolean;
   records: RecordedRequest[];
   slots: CallSlot[];
-  absorbedOwners: AbsorbedRowOwner[];
+  fallbacks: FallbackSlot[];
   position: Position;
 }
 
@@ -50,6 +64,7 @@ export const PERMISSION_GROUP_THRESHOLD = 3;
 // Settings unmounts the message list. Keep its committed snapshot only for
 // the lifetime of this transcript, never in persistent history.
 interface JournalCache {
+  expanded: Set<string>;
   keys: { current: MessageKeySnapshot | undefined };
   state?: RecordState;
 }
@@ -89,7 +104,7 @@ export function useSheetControl(open: boolean, collapsed: boolean, setCollapsed:
 // head here so two mounted key listeners can never answer the same keystroke.
 export function RequestJournalProvider({ children, provider }: { children: ReactNode; provider?: string }) {
   const identity = useSyncExternalStore(subscribeTranscript, getTranscriptIdentity);
-  const cache = useMemo<JournalCache>(() => ({ keys: { current: undefined } }), [identity, provider]);
+  const cache = useMemo<JournalCache>(() => ({ keys: { current: undefined }, expanded: new Set() }), [identity, provider]);
   const dialogs = useContext(DialogContext);
   const permission = dialogs?.currentPermissionRequest;
   const question = dialogs?.currentAskUserQuestionRequest;
@@ -98,7 +113,7 @@ export function RequestJournalProvider({ children, provider }: { children: React
     const entries: RequestIdentity[] = [];
     if (permission) entries.push({
       kind: 'permission', id: 'permission:' + (permission.dialogToken ?? permission.channelId),
-      toolName: permission.toolName, toolUseId: permission.toolUseId,
+      toolName: permission.toolName, toolUseId: permission.toolUseId, codexOrigin: permission.codexOrigin,
     });
     if (plan) entries.push({
       kind: 'plan', id: 'plan:' + (plan.dialogToken ?? plan.requestId),
@@ -106,7 +121,7 @@ export function RequestJournalProvider({ children, provider }: { children: React
     });
     if (question) entries.push({
       kind: 'question', id: 'question:' + (question.dialogToken ?? question.requestId),
-      toolName: question.toolName, toolUseId: question.toolUseId,
+      toolName: question.toolName, toolUseId: question.toolUseId, codexOrigin: question.codexOrigin,
     });
     return entries;
   }, [permission, plan, question]);
@@ -130,6 +145,7 @@ export function RequestJournalProvider({ children, provider }: { children: React
 }
 
 interface CallSlot {
+  origin?: CodexRequestOrigin;
   turn?: string;
   toolUseId: string;
   toolName: string;
@@ -146,7 +162,8 @@ export interface RequestSlot {
 export const FALLBACK_SLOT = 'fallback';
 export type RowRequests = Map<number | typeof FALLBACK_SLOT, RequestSlot>;
 const emptySlots: CallSlot[] = [];
-const emptyAbsorbedOwners: AbsorbedRowOwner[] = [];
+const emptyFallbacks: FallbackSlot[] = [];
+const emptyMessages: ClaudeMessage[] = [];
 const emptyEntries: RecordedRequest[] = [];
 const emptyRows = new Map<string, RowRequests>();
 
@@ -165,6 +182,26 @@ function matchesCallTool(requestToolName: string, blockToolName: string): boolea
   return false;
 }
 
+function nativeOrigin(message?: ClaudeMessage): CodexRequestOrigin | undefined {
+  const raw = message?.raw;
+  if (!raw || typeof raw !== 'object') return;
+  return {
+    threadId: typeof raw.codexThreadId === 'string' ? raw.codexThreadId : undefined,
+    turnId: typeof raw.codexTurnId === 'string' ? raw.codexTurnId : undefined,
+  };
+}
+
+function matchesOrigin(request: RequestIdentity, origin?: CodexRequestOrigin) {
+  const scope = request.codexOrigin;
+  return (!scope?.threadId || scope.threadId === origin?.threadId)
+    && (!scope?.turnId || scope.turnId === origin?.turnId);
+}
+
+function matchesCall(request: RequestIdentity, slot: CallSlot) {
+  return request.toolUseId === slot.toolUseId && matchesOrigin(request, slot.origin)
+    && matchesCallTool(request.toolName, slot.toolName);
+}
+
 function callIdKey(turn: string | undefined, toolUseId: string) {
   return JSON.stringify([turn, toolUseId]);
 }
@@ -172,7 +209,7 @@ function callIdKey(turn: string | undefined, toolUseId: string) {
 // Read the final groups so calls spanning multiple rows use their visible owner.
 function collectSlots(
   layouts: ReadonlyMap<number, AssistantLayout>, keys: readonly string[], turns: readonly number[],
-  tracked: ReadonlySet<string>,
+  tracked: ReadonlySet<string>, messages: readonly ClaudeMessage[],
 ): CallSlot[] {
   if (!tracked.size) return emptySlots;
   const slots: CallSlot[] = [];
@@ -187,10 +224,10 @@ function collectSlots(
         if (!block.id || !tracked.has(block.id) || !block.name) continue;
         // The ordinal disambiguates even identical commands. Do not copy
         // arguments, paths or environment assignments into the receipt.
-        const executable = extractSafeExecutable(block.input?.command);
+        const executable = extractSafeExecutable(block.input?.command, block.name);
         const callHint = blocks.length > 1 ? '#' + (index + 1) + (executable ? ' · ' + executable : '') : undefined;
         slots.push({
-          callHint,
+          callHint, origin: nativeOrigin(messages[row]),
           toolUseId: block.id, toolName: block.name, row: rowKey, turn: rowTurn,
           blockIndex: groupSlotIndex(group),
         });
@@ -200,34 +237,63 @@ function collectSlots(
   return slots;
 }
 
-// Track only rows explicitly absorbed into a same-turn activityTimeline group via `sourceIndexes`.
-// A hidden row that starts a new turn (e.g. a new codexTurnId beginning with `write_stdin`
-// and no intervening visible user row) is never listed in an earlier turn's `sourceIndexes`,
-// so its pending and completed requests remain in their own turn.
-function collectAbsorbedOwners(
-  layouts: ReadonlyMap<number, AssistantLayout>,
-  keys: readonly string[],
-): AbsorbedRowOwner[] {
-  const owners: AbsorbedRowOwner[] = [];
-  for (const [ownerRowIndex, { groups }] of layouts) {
-    const ownerRow = keys[ownerRowIndex];
-    if (!ownerRow) continue;
+// Use the leading call when available so adding calls to a group keeps its identity.
+// Text is not stored in the journal. Its visible index separates successive paragraphs.
+function boundaryKey(group: GroupedBlock): string {
+  const id = groupToolBlocks(group)[0]?.id;
+  return id ? 'tool:' + id : group.type + ':' + groupSlotIndex(group);
+}
+
+function collectFallbacks(
+  layouts: ReadonlyMap<number, AssistantLayout>, keys: readonly string[], messages: readonly ClaudeMessage[],
+  entries: readonly RecordedRequest[], active: RequestIdentity | undefined, position: Position,
+): FallbackSlot[] {
+  const waiting = new Map<string, Array<{ request: RequestIdentity; after?: string }>>();
+  function track(request: RequestIdentity, { anchor, after, matched }: Position) {
+    if (!anchor || matched) return;
+    const list = waiting.get(anchor) ?? [];
+    list.push({ request, after });
+    waiting.set(anchor, list);
+  }
+  for (const entry of entries) track(entry, entry);
+  if (active) track(active, position);
+  if (!waiting.size) return emptyFallbacks;
+
+  const fallbacks: FallbackSlot[] = [];
+  for (const [row, { groups }] of layouts) {
+    const ownerRow = keys[row];
+    const local = waiting.get(ownerRow);
+    const origin = nativeOrigin(messages[row]);
+    if (local) {
+      const boundaries = new Map(groups.map(group => [boundaryKey(group), groupSlotIndex(group)]));
+      for (const { request, after } of local) {
+        const blockIndex = after === undefined ? undefined : boundaries.get(after);
+        if (blockIndex !== undefined && matchesOrigin(request, origin)) {
+          fallbacks.push({ requestId: request.id, ownerRow, blockIndex });
+        }
+      }
+    }
     for (const group of groups) {
-      if ((group.type !== 'activity' && group.type !== 'edit_group') || !group.sourceIndexes) continue;
-      const blockIndex = groupSlotIndex(group);
-      for (const sourceRowIndex of group.sourceIndexes) {
-        if (sourceRowIndex === ownerRowIndex) continue;
-        const sourceRow = keys[sourceRowIndex];
-        if (sourceRow) owners.push({ sourceRow, ownerRow, blockIndex });
+      if (group.type !== 'activity' && group.type !== 'edit_group') continue;
+      // sourceIndexes is per tool. Only a fully hidden row can move to its owner.
+      if (!group.sourceIndexes) continue;
+      for (const source of new Set(group.sourceIndexes)) {
+        if (source === row || layouts.get(source)?.groups.length !== 0
+            || typeof messages[source]?.durationMs === 'number') continue;
+        for (const { request } of waiting.get(keys[source]) ?? []) {
+          if (matchesOrigin(request, origin)) {
+            fallbacks.push({ requestId: request.id, ownerRow, blockIndex: groupSlotIndex(group) });
+          }
+        }
       }
     }
   }
-  return owners.length ? owners : emptyAbsorbedOwners;
+  return fallbacks;
 }
 
 function buildRecordViews(
   entries: readonly RecordedRequest[], callSlots: readonly CallSlot[], keys: readonly string[],
-  position: Position, active: RequestIdentity | undefined, absorbedOwners: readonly AbsorbedRowOwner[],
+  position: Position, active: RequestIdentity | undefined, fallbacks: readonly FallbackSlot[],
 ) {
   if (!entries.length && !active) return emptyRows;
   const rows = new Map<string, RowRequests>();
@@ -240,16 +306,16 @@ function buildRecordViews(
     list.push(slot);
     slots.set(key, list);
   }
-  const ownerByRow = absorbedOwners.length
-    ? new Map(absorbedOwners.map((item) => [item.sourceRow, item]))
-    : null;
+  const fallbackById = new Map(fallbacks.map(slot => [slot.requestId, slot]));
 
   function takeMatchingCall(turn: string | undefined, request: RequestIdentity): CallSlot | undefined {
     if (!request.toolUseId) return undefined;
     const list = slots.get(callIdKey(turn, request.toolUseId));
     if (!list || list.length === 0) return undefined;
     for (let i = list.length - 1; i >= 0; i--) {
-      if (matchesCallTool(request.toolName, list[i].toolName)) {
+      if (matchesCall(request, list[i])) {
+        // Sandbox retries and subcommand approvals have distinct callbacks for one item.
+        if (request.toolName === 'item/commandExecution/requestApproval') return list[i];
         return list.splice(i, 1)[0];
       }
     }
@@ -260,12 +326,12 @@ function buildRecordViews(
     const call = takeMatchingCall(turn, request);
     // A streaming placeholder can disappear before its tool arrives.
     if (!call && anchor && turn && anchor !== turn && !keys.includes(anchor)) anchor = turn;
-    const absorbed = !call && anchor ? ownerByRow?.get(anchor) : undefined;
-    const row = call?.row ?? absorbed?.ownerRow ?? anchor;
+    const fallback = fallbackById.get(request.id);
+    const row = call?.row ?? fallback?.ownerRow ?? anchor;
     if (!row) return;
     const groups: RowRequests = rows.get(row) ?? new Map();
     rows.set(row, groups);
-    const index = call?.blockIndex ?? absorbed?.blockIndex ?? FALLBACK_SLOT;
+    const index = call?.blockIndex ?? fallback?.blockIndex ?? FALLBACK_SLOT;
     const slot = groups.get(index) ?? { records: [], pending: false };
     groups.set(index, slot);
     return { slot, callHint: call?.callHint };
@@ -281,9 +347,29 @@ function buildRecordViews(
   return rows.size ? rows : emptyRows;
 }
 
-function tailPosition(keys: readonly string[], turns: readonly number[]): Position {
+function tailPosition(
+  keys: readonly string[], turns: readonly number[], layouts: ReadonlyMap<number, AssistantLayout>,
+  messages: readonly ClaudeMessage[], request?: RequestIdentity,
+): Position {
   const lastTurn = turns.at(-1);
-  return { anchor: keys.at(-1), turn: lastTurn === undefined ? undefined : keys[lastTurn] };
+  const tail: Position = { anchor: keys.at(-1), turn: lastTurn === undefined ? undefined : keys[lastTurn] };
+  const row = keys.length - 1;
+  const layout = layouts.get(row);
+  if (!request?.codexOrigin || !layout || typeof messages[row]?.durationMs === 'number'
+      || !matchesOrigin(request, nativeOrigin(messages[row]))) return tail;
+  const group = layout.groups.at(-1);
+  if (group) return { ...tail, after: boundaryKey(group) };
+
+  // Capture the visible group now. A later paragraph can make the source row visible again.
+  for (const [owner, { groups }] of layouts) {
+    if (owner >= row || !matchesOrigin(request, nativeOrigin(messages[owner]))) continue;
+    for (const candidate of groups) {
+      if ((candidate.type === 'activity' || candidate.type === 'edit_group') && candidate.sourceIndexes?.includes(row)) {
+        return { ...tail, anchor: keys[owner], after: boundaryKey(candidate) };
+      }
+    }
+  }
+  return tail;
 }
 
 // Only recovery may look beyond the current turn. A live request keeps its
@@ -291,7 +377,7 @@ function tailPosition(keys: readonly string[], turns: readonly number[]): Positi
 function restoredPosition(slots: readonly CallSlot[], request: RequestIdentity, tail: Position): Position {
   for (let i = slots.length - 1; i >= 0; i--) {
     const slot = slots[i];
-    if (slot.toolUseId === request.toolUseId && matchesCallTool(request.toolName, slot.toolName)) {
+    if (matchesCall(request, slot)) {
       return { anchor: slot.row, turn: slot.turn, matched: true };
     }
   }
@@ -304,7 +390,7 @@ function resolvePosition<T extends Position>(
   position: T, request: RequestIdentity, slots: readonly CallSlot[], keys: readonly string[],
 ): T {
   if (position.matched || !request.toolUseId) return position;
-  const matches = slots.filter(slot => slot.toolUseId === request.toolUseId && matchesCallTool(request.toolName, slot.toolName));
+  const matches = slots.filter(slot => matchesCall(request, slot));
   if (matches.some(slot => slot.turn === position.turn)) return { ...position, matched: true };
   if (matches.length !== 1) return position;
   const call = matches[0];
@@ -318,22 +404,25 @@ function resolvePosition<T extends Position>(
 // write them into provider messages, history, export or model context.
 export function useRequestRecords(
   session: string, keys: readonly string[], turns: readonly number[], layouts: ReadonlyMap<number, AssistantLayout>,
+  messages: readonly ClaudeMessage[] = emptyMessages,
 ) {
   const { active, last } = useRequestJournal();
   const cache = useContext(JournalCacheContext);
   const [state, setState] = useState<RecordState>(() => {
     if (cache?.state?.session === session) return cache.state;
-    const tail = tailPosition(keys, turns);
+    const tail = tailPosition(keys, turns, layouts, messages, active);
     const tracked = new Set(active?.toolUseId ? [active.toolUseId] : []);
-    const slots = collectSlots(layouts, keys, turns, tracked);
-    const absorbedOwners = collectAbsorbedOwners(layouts, keys);
+    const slots = collectSlots(layouts, keys, turns, tracked, messages);
+    const position = active ? restoredPosition(slots, active, tail) : tail;
     return {
-      session, active, last, detached: false, records: emptyEntries, slots, absorbedOwners,
-      position: active ? restoredPosition(slots, active, tail) : tail,
+      session, active, last, detached: false, records: emptyEntries, slots, position,
+      fallbacks: collectFallbacks(layouts, keys, messages, emptyEntries, active, position),
     };
   });
   useLayoutEffect(() => {
-    if (cache) cache.state = state;
+    if (!cache) return;
+    if (cache.state && cache.state.session !== state.session) cache.expanded.clear();
+    cache.state = state;
   }, [cache, state]);
   const restored = Boolean(!state.position.anchor && keys.length && session === state.session);
   const eventChanged = session !== state.session || active !== state.active || last !== state.last || restored;
@@ -357,16 +446,16 @@ export function useRequestRecords(
     if (active?.toolUseId) ids.add(active.toolUseId);
     return ids;
   }, [nextRecords, active]);
-  const slots = useMemo(() => collectSlots(layouts, keys, turns, trackedIds), [layouts, keys, turns, trackedIds]);
-  const absorbedOwners = useMemo(() => collectAbsorbedOwners(layouts, keys), [layouts, keys]);
-  if (eventChanged || !deepEqual(state.slots, slots) || !deepEqual(state.absorbedOwners, absorbedOwners)) {
-    const detached = Boolean(active && active === state.active && (session !== state.session || state.detached));
-    const tail = tailPosition(keys, turns);
+  const slots = useMemo(() => collectSlots(layouts, keys, turns, trackedIds, messages),
+    [layouts, keys, turns, trackedIds, messages]);
+  const moved = !deepEqual(state.slots, slots);
+  let position = state.position;
+  if (eventChanged || moved) {
+    const tail = tailPosition(keys, turns, layouts, messages, active);
     if (restored && nextRecords.length) {
       nextRecords = nextRecords.map(entry => entry.anchor
-        ? entry : { ...entry, ...restoredPosition(slots, entry, tail) });
+        ? entry : { ...entry, ...restoredPosition(slots, entry, tailPosition(keys, turns, layouts, messages, entry)) });
     }
-    let position = state.position;
     if (restored || session !== state.session) {
       position = active ? restoredPosition(slots, active, tail) : tail;
     } else if (active !== state.active) {
@@ -376,11 +465,16 @@ export function useRequestRecords(
     if (nextRecords.some(entry => !entry.matched && entry.toolUseId)) {
       nextRecords = nextRecords.map(entry => resolvePosition(entry, entry, slots, keys));
     }
-    setState({ session, active, position, last, detached, records: nextRecords, slots, absorbedOwners });
+  }
+  const fallbacks = useMemo(() => collectFallbacks(layouts, keys, messages, nextRecords, active, position),
+    [layouts, keys, messages, nextRecords, active, position]);
+  if (eventChanged || moved || !deepEqual(state.fallbacks, fallbacks)) {
+    const detached = Boolean(active && active === state.active && (session !== state.session || state.detached));
+    setState({ session, active, position, last, detached, records: nextRecords, slots, fallbacks });
   }
   return useMemo(() => buildRecordViews(
     state.records, state.slots, keys, state.position,
-    state.detached ? undefined : state.active, state.absorbedOwners,
+    state.detached ? undefined : state.active, state.fallbacks,
   ), [state, keys]);
 }
 
@@ -443,8 +537,21 @@ const RequestRecord = memo(function RequestRecord({ entry }: { entry: Receipt })
   </details>;
 });
 
+// A late tool can reparent an open group. Keep only recently opened IDs in this transcript.
+function rememberExpansion(choices: Set<string> | undefined, key: string, open: boolean) {
+  if (!choices) return;
+  if (!open) {
+    choices.delete(key);
+    return;
+  }
+  choices.add(key);
+  if (choices.size > 128) choices.delete(choices.values().next().value!);
+}
+
 const RequestGroupItem = memo(function RequestGroupItem({ entry, ordinal }: { entry: Receipt; ordinal: number }) {
-  const [expanded, setExpanded] = useState(false);
+  const choices = useContext(JournalCacheContext)?.expanded;
+  const key = 'files:' + entry.id;
+  const [expanded, setExpanded] = useState(() => choices?.has(key) ?? false);
   const fullItems = entry.detailItems && entry.detailItems.length > 0 ? entry.detailItems : undefined;
   const primaryText = entry.target || (entry.detail && entry.detail !== entry.label ? entry.detail : '');
   const hasExpandableDetails = Boolean(
@@ -464,7 +571,10 @@ const RequestGroupItem = memo(function RequestGroupItem({ entry, ordinal }: { en
             type="button"
             className="request-record-item-toggle"
             aria-expanded={expanded}
-            onClick={() => setExpanded((value) => !value)}
+            onClick={() => {
+              rememberExpansion(choices, key, !expanded);
+              setExpanded(!expanded);
+            }}
           >
             <span className="request-record-item-target">{primaryText}</span>
             <span className={`codicon codicon-chevron-${expanded ? 'down' : 'right'}`} aria-hidden="true" />
@@ -495,6 +605,7 @@ const RequestPendingButton = memo(function RequestPendingButton() {
 
 export const RequestRecords = memo(function RequestRecords({ records, pending }: RequestSlot) {
   const { t } = useTranslation();
+  const choices = useContext(JournalCacheContext)?.expanded;
   const segments = useMemo(() => segmentReceipts(records), [records]);
   return <div className="request-records inline-activity">
     {segments.map((segment) => {
@@ -502,12 +613,24 @@ export const RequestRecords = memo(function RequestRecords({ records, pending }:
         return <RequestRecord key={segment.entry.id} entry={segment.entry} />;
       }
       const breakdown = buildPermissionGroupBreakdown(segment.entries);
+      const counts = { denied: 0, timedOut: 0, cancelled: 0 };
+      for (const { outcome } of segment.entries) {
+        if (outcome) counts[outcome]++;
+      }
       const groupTitle = t('permission.receiptGroup', {
         count: segment.entries.length,
         defaultValue: '{{count}} permission decisions',
       });
-      const summaryLabel = breakdown ? `${groupTitle} · ${breakdown}` : groupTitle;
-      return <details key={segment.key} className="request-record request-record-group">
+      const summaryLabel = [
+        groupTitle,
+        counts.denied && `${t('permission.deny')} ×${counts.denied}`,
+        counts.timedOut && `${t('permission.timedOut')} ×${counts.timedOut}`,
+        counts.cancelled && `${t('common.cancel')} ×${counts.cancelled}`,
+        breakdown,
+      ].filter(Boolean).join(' · ');
+      return <details key={segment.key} className="request-record request-record-group"
+        open={choices?.has(segment.key)}
+        onToggle={event => rememberExpansion(choices, segment.key, event.currentTarget.open)}>
         <summary className="activity-summary">
           <span className="codicon codicon-shield" />
           <span className="activity-label">{summaryLabel}</span>

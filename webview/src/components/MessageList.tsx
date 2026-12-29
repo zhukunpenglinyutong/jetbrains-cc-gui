@@ -379,7 +379,7 @@ export const MessageList = memo(forwardRef<MessageListRevealHandle, MessageListP
     [getContentBlocks, findToolResult, currentSessionId],
   );
   const requests = useRequestRecords(
-    sessionIdentity, messageKeys, userTurnStartIndexes, timeline.layouts,
+    sessionIdentity, messageKeys, userTurnStartIndexes, timeline.layouts, messages,
   );
   let turnAnchor = '';
   return (

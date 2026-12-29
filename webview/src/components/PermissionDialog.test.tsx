@@ -296,6 +296,21 @@ describe('PermissionDialog', () => {
     expect(within(networkRule).getByText('example.com')).toBeTruthy();
   });
 
+  it('distinguishes opposite rules for one host from denying once before submission', () => {
+    const onDecision = vi.fn();
+    const suggestions = ['allow', 'deny'].map(action => ({
+      applyNetworkPolicyAmendment: { network_policy_amendment: { host: 'example.com', action } },
+    }));
+    render(<PermissionDialog isOpen request={buildRequest({
+      provider: 'codex', codexMethod: 'item/commandExecution/requestApproval', suggestions,
+    })} onApprove={vi.fn()} onSkip={vi.fn()} onApproveAlways={vi.fn()} onDecision={onDecision} />);
+
+    expect(screen.getByRole('button', { name: /permission.deny / })).toBeTruthy();
+    expect(screen.getByRole('button', { name: /Allow with this network rule example.com/ })).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: /Deny with this network rule example.com/ }));
+    expect(onDecision).toHaveBeenCalledWith('perm-1', { decision: suggestions[1] });
+  });
+
   it('auto-denies with the original channelId after timeoutSeconds elapses', () => {
     vi.useFakeTimers();
     const onApprove = vi.fn();

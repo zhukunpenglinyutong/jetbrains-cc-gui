@@ -2136,6 +2136,11 @@
     "requestedPermissions": "請求的原生權限",
     "allowWithRule": "允許並加入此命令規則",
     "allowWithNetworkRule": "允許並加入此網路規則",
+    "denyWithNetworkRule": "拒絕並加入此網路規則",
+    "scopeNetwork": "網路",
+    "scopeRead": "檔案系統（讀取）",
+    "scopeWrite": "檔案系統（寫入）",
+    "scopeNone": "無額外權限",
     "codexDeliveryRetry": "Codex 沒有收到你的選擇（{{error}}），請重新選擇。",
     "codexDeliveryFailed": "Codex 沒有收到你的選擇（{{error}}）。如果對話沒有繼續，請點擊停止後重新傳送。",
     "codexDeliveryUnconfirmed": "Codex 尚未確認收到你的選擇（{{error}}）。它可能仍會生效，請不要重複作答；如果對話沒有繼續，請點擊停止後重新傳送。"

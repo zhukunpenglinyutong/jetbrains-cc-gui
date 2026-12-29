@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type { CodexRequestOrigin } from '../types';
 import { useTranslation } from 'react-i18next';
 import { formatCountdown } from '../utils/helpers';
 import { useDialogCountdownTimeout } from '../hooks/useDialogCountdownTimeout';
 import { DEFAULT_PERMISSION_DIALOG_TIMEOUT_SECONDS } from '../utils/permissionDialogTimeout';
 import MarkdownBlock from './MarkdownBlock';
 import { useSheetControl } from './RequestJournal';
-import { formatPermissionToolName } from './permissionReceipt';
+import { formatPermissionToolName, resolveNativeDecisionReceipt } from './permissionReceipt';
 import { readCodexApprovalPermissions } from '../hooks/codexDialogResults';
 import { useDialogResize } from '../hooks/useDialogResize';
 import { useRequestKeyGuard } from '../hooks/useRequestKeyGuard';
@@ -18,8 +19,9 @@ import EditDiffView, { computeTextDiff } from './toolBlocks/EditDiffView';
 export interface PermissionRequest {
   channelId: string;
   toolName: string;
-  /** Claude's transcript call ID survives regrouping of assistant messages. */
+  /** Provider call ID survives regrouping of assistant messages. */
   toolUseId?: string;
+  codexOrigin?: CodexRequestOrigin;
   inputs: Record<string, unknown>;
   suggestions?: unknown;
   deadlineMs?: number;
@@ -208,7 +210,7 @@ const PermissionDialog = ({
       const record = entry as Record<string, unknown>;
       const kind = Object.keys(record)[0] as NativeDecision | undefined;
       return kind && (kind === 'acceptWithExecpolicyAmendment' || kind === 'applyNetworkPolicyAmendment')
-        ? [{ kind, decision: { decision: { [kind]: record[kind] } }, detail: describeRuleAmendment(kind, record[kind]) }]
+        ? [{ decision: { decision: { [kind]: record[kind] } }, detail: describeRuleAmendment(kind, record[kind]) }]
         : [];
     });
   }, [request]);
@@ -263,9 +265,7 @@ const PermissionDialog = ({
         action: 'native',
         decision: suggestion.decision,
         detail: suggestion.detail,
-        label: suggestion.kind === 'acceptWithExecpolicyAmendment'
-          ? t('permission.allowWithRule', 'Allow with this command rule')
-          : t('permission.allowWithNetworkRule', 'Allow with this network rule'),
+        label: resolveNativeDecisionReceipt(suggestion.decision, t).label,
       });
     }
     return options;

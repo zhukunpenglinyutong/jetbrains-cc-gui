@@ -2542,6 +2542,11 @@
     "requestedPermissions": "Requested native permissions",
     "allowWithRule": "Allow with this command rule",
     "allowWithNetworkRule": "Allow with this network rule",
+    "denyWithNetworkRule": "Deny with this network rule",
+    "scopeNetwork": "Network",
+    "scopeRead": "File system (read)",
+    "scopeWrite": "File system (write)",
+    "scopeNone": "No additional access",
     "codexDeliveryRetry": "Codex did not receive your choice ({{error}}). Please choose again.",
     "codexDeliveryFailed": "Codex did not receive your choice ({{error}}). If the conversation does not continue, click Stop and send your message again.",
     "codexDeliveryUnconfirmed": "Codex has not confirmed your choice yet ({{error}}). It may still take effect, so do not answer again; if the conversation does not continue, click Stop and send your message again."

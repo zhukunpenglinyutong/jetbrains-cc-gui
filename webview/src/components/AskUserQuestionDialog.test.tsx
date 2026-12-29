@@ -363,6 +363,18 @@ describe('AskUserQuestionDialog keyboard guards', () => {
     expect(onSubmit).not.toHaveBeenCalled();
   });
 
+  it('leaves a question open when Escape comes from the transcript', () => {
+    const onCancel = vi.fn();
+    const { container } = render(<>
+      <details><summary>Earlier decisions</summary></details>
+      <AskUserQuestionDialog isOpen request={buildRequest()} onSubmit={vi.fn()} onCancel={onCancel} />
+    </>);
+
+    fireEvent.pointerDown(container.querySelector('.ask-user-question-dialog')!);
+    fireEvent.keyDown(container.querySelector('summary')!, { key: 'Escape' });
+    expect(onCancel).not.toHaveBeenCalled();
+  });
+
   it('still honors Escape when no editable element has focus', () => {
     const onCancel = vi.fn();
     const onSubmit = vi.fn();

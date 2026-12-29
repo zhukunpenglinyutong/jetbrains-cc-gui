@@ -7,6 +7,7 @@ import type { ClaudeMessage } from '../types';
 import { buildCodexPermissionApprovalResult } from '../hooks/codexDialogResults';
 import enLocale from '../i18n/locales/en.json';
 import { activityTimeline, assistantLayout, type AssistantLayout } from './MessageItem/activityTimeline';
+import type { PermissionRequest } from './PermissionDialog';
 import {
   FALLBACK_SLOT,
   PERMISSION_GROUP_THRESHOLD,
@@ -28,6 +29,7 @@ interface Rows {
   keys: string[];
   turns: number[];
   layouts: Map<number, AssistantLayout>;
+  messages?: ClaudeMessage[];
 }
 
 const call = (name = 'AskUserQuestion', id = 'call') => ({ type: 'tool_use' as const, name, id });
@@ -42,19 +44,22 @@ const snapshot: Rows = {
 };
 const empty: Rows = { ...snapshot, keys: [], turns: [], layouts: new Map() };
 
-function renderRecords(initialProps: Rows = empty, kind: 'question' | 'permission' | 'plan' = 'question') {
+function renderRecords(
+  initialProps: Rows = empty, kind: 'question' | 'permission' | 'plan' = 'question',
+  permission: Partial<PermissionRequest> = {},
+) {
   const dialogs = {
     currentAskUserQuestionRequest: kind === 'question'
       ? { requestId: 'request', toolUseId: 'call', toolName: 'AskUserQuestion', questions: [] }
       : null,
     currentPermissionRequest: kind === 'permission'
-      ? { channelId: 'p1', toolName: 'Bash', toolUseId: 'call', dialogToken: 'token', inputs: {} } : null,
+      ? { channelId: 'p1', toolName: 'Bash', toolUseId: 'call', dialogToken: 'token', inputs: {}, ...permission } : null,
     currentPlanApprovalRequest: kind === 'plan'
       ? { requestId: 'p1', toolName: 'ExitPlanMode', toolUseId: 'call', dialogToken: 'token' } : null,
   };
-  const { result, rerender } = renderHook(({ session, keys, turns, layouts }) => ({
+  const { result, rerender } = renderHook(({ session, keys, turns, layouts, messages }) => ({
     journal: useRequestJournal(),
-    records: useRequestRecords(session, keys, turns, layouts),
+    records: useRequestRecords(session, keys, turns, layouts, messages),
   }), {
     initialProps,
     wrapper: ({ children }: { children: ReactNode }) => (
@@ -355,6 +360,35 @@ describe('useRequestRecords', () => {
     expect(slot('a1', 0)).toBeUndefined();
   });
 
+  it.each([undefined, 0])('preserves the visible boundary of a folded command with duration %s', durationMs => {
+    const raw = { codexThreadId: 'thread', codexTurnId: 'turn' };
+    const messages: ClaudeMessage[] = [
+      { type: 'user', content: 'run commands' },
+      { type: 'assistant', content: '', raw },
+      { type: 'assistant', content: '', raw, durationMs },
+    ];
+    function rows(streamed: boolean): Rows {
+      const { layouts } = activityTimeline(messages, 0, (_, index) => assistantLayout([
+        call('bash', 'cmd-' + index),
+        ...(streamed && index === 2 ? [{ type: 'text' as const, text: 'Later' }, call('bash', 'cmd-3')] : []),
+      ], false));
+      return { session: 's1', keys: ['u1', 'a1', 'a2'], turns: [0], layouts, messages };
+    }
+    const first = rows(false);
+    const { slot, labels, decide, rerender } = renderRecords(first, 'permission', {
+      toolName: 'item/permissions/requestApproval',
+      codexOrigin: { threadId: 'thread', turnId: 'turn' },
+    });
+    expect(first.layouts.get(2)?.groups).toEqual([]);
+    const owner = durationMs === undefined ? 'a1' : 'a2';
+    const index = durationMs === undefined ? 0 : undefined;
+    expect(slot(owner, index)?.pending).toBe(true);
+    decide('Denied', first);
+    rerender(rows(true));
+    expect(labels(owner, index)).toEqual(['Denied']);
+    expect(slot('a2', 2)).toBeUndefined();
+  });
+
   it('projects fallback receipts from same-turn absorbed rows onto their owning group via sourceIndexes', () => {
     const messages: ClaudeMessage[] = [
       { type: 'user', content: 'run two commands' },
@@ -526,7 +560,7 @@ describe('permissionReceipt security, scopes, i18n, and file details', () => {
       t,
       { granted: true },
     );
-    expect(approvedReceipt.target).toBe('fileSystem');
+    expect(approvedReceipt.target).toBe('File system (write)');
 
     // Denied request distinguishes requested scopes from submitted grants.
     const deniedReceipt = buildPermissionReceipt(
@@ -539,7 +573,7 @@ describe('permissionReceipt security, scopes, i18n, and file details', () => {
       t,
       { granted: false },
     );
-    expect(deniedReceipt.target).toBe('Requested native permissions: fileSystem');
+    expect(deniedReceipt.target).toBe('Requested native permissions: File system (write)');
   });
 
   it('preserves rename destinations, distinguishing path tails, and keyboard-accessible file details', async () => {
@@ -628,7 +662,7 @@ describe('permissionReceipt security, scopes, i18n, and file details', () => {
           network_policy_amendment: { host: 'api.example.com', action: 'deny' },
         },
       },
-    }, t)).toEqual({ label: 'Deny', granted: false });
+    }, t)).toEqual({ label: 'Deny with this network rule', granted: false });
 
     expect(resolveNativeDecisionReceipt({
       decision: {
