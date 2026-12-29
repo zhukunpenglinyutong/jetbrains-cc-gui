@@ -3,7 +3,7 @@ import { publishNativeCodexSkills, rememberNativeCodexSkill, selectedCodexSkillI
 import { act, renderHook } from '@testing-library/react';
 import { useLayoutEffect, useState } from 'react';
 import { isLocalContextCommand, useMessageSender } from './useMessageSender';
-import type { UseMessageSenderOptions } from './useMessageSender';
+import { createOptions, getBridgePayload } from './useMessageSender.fixture';
 import { setSessionClaudeModelMappingPending, writeClaudeModelMapping } from '../utils/claudeModelMapping';
 import { updateCodexReasoningCapabilities } from '../utils/codexReasoningCapabilities';
 import { useMessageQueue } from './useMessageQueue';
@@ -15,48 +15,6 @@ import {
 } from '../components/ChatInputBox/utils/quoteRegistry';
 
 describe('useMessageSender - /context command', () => {
-  const t = ((key: string, opts?: any) => opts?.defaultValue ?? key) as any;
-
-  const createOptions = (overrides: Partial<UseMessageSenderOptions> = {}): UseMessageSenderOptions => ({
-    t,
-    addToast: vi.fn(),
-    currentProvider: 'claude',
-    selectedModel: 'claude-opus-4-8',
-    permissionMode: 'default',
-    reasoningEffort: 'high',
-    codexFastMode: 'normal',
-    codexNativeAutoReviewAvailable: true,
-    selectedAgent: null,
-    sdkStatusLoading: false,
-    currentSdkInstalled: true,
-    chatInputRef: { current: null },
-    messagesContainerRef: { current: null },
-    isUserAtBottomRef: { current: true },
-    userPausedRef: { current: false },
-    isStreamingRef: { current: false },
-    setMessages: vi.fn(),
-    setLoading: vi.fn(),
-    setLoadingStartTime: vi.fn(),
-    setStreamingActive: vi.fn(),
-    setSettingsInitialTab: vi.fn(),
-    setCurrentView: vi.fn(),
-    forceCreateNewSession: vi.fn(),
-    handleModeSelect: vi.fn(),
-    longContextEnabled: false,
-    openContextUsageDialog: vi.fn(),
-    closeContextUsageDialog: vi.fn().mockReturnValue(true),
-    startCodexCompaction: vi.fn(),
-    ...overrides,
-  });
-
-  const getBridgePayload = (eventName: string) => {
-    const calls = (window.sendToJava as any).mock.calls.map((call: [string]) => call[0]);
-    const prefix = `${eventName}:`;
-    const sendCall = calls.find((call: string) => call.startsWith(prefix));
-    expect(sendCall).toBeTruthy();
-    return JSON.parse(sendCall!.substring(prefix.length));
-  };
-
   beforeEach(() => {
     updateClaudeModelCapabilities([]);
     updateCodexReasoningCapabilities([], true);
@@ -851,48 +809,6 @@ describe('useMessageSender - /context command', () => {
 });
 
 describe('useMessageSender - steerMessage', () => {
-  const t = ((key: string, opts?: any) => opts?.defaultValue ?? key) as any;
-
-  const createOptions = (overrides: Partial<UseMessageSenderOptions> = {}): UseMessageSenderOptions => ({
-    t,
-    addToast: vi.fn(),
-    currentProvider: 'claude',
-    selectedModel: 'claude-opus-4-8',
-    permissionMode: 'default',
-    reasoningEffort: 'high',
-    codexFastMode: 'normal',
-    codexNativeAutoReviewAvailable: true,
-    selectedAgent: null,
-    sdkStatusLoading: false,
-    currentSdkInstalled: true,
-    chatInputRef: { current: null },
-    messagesContainerRef: { current: null },
-    isUserAtBottomRef: { current: true },
-    userPausedRef: { current: false },
-    isStreamingRef: { current: false },
-    setMessages: vi.fn(),
-    setLoading: vi.fn(),
-    setLoadingStartTime: vi.fn(),
-    setStreamingActive: vi.fn(),
-    setSettingsInitialTab: vi.fn(),
-    setCurrentView: vi.fn(),
-    forceCreateNewSession: vi.fn(),
-    handleModeSelect: vi.fn(),
-    longContextEnabled: false,
-    openContextUsageDialog: vi.fn(),
-    closeContextUsageDialog: vi.fn().mockReturnValue(true),
-    startCodexCompaction: vi.fn(),
-    ...overrides,
-  });
-
-  const getBridgePayload = (eventName: string) => {
-    const calls = (window.sendToJava as any).mock.calls.map((call: [string]) => call[0]);
-    const prefix = `${eventName}:`;
-    const sendCall = calls.find((call: string) => call.startsWith(prefix));
-    expect(sendCall).toBeTruthy();
-    return JSON.parse(sendCall!.substring(prefix.length));
-  };
-
   beforeEach(() => {
     updateClaudeModelCapabilities([]);
     updateCodexReasoningCapabilities([], true);

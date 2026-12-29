@@ -50,7 +50,7 @@ export function parseServerInfo(stdout) {
       }
     }
   } catch (e) {
-    log('debug', 'Failed to parse server info:', e.message);
+    log('debug', 'Failed to parse server info:', e.name);
   }
   return null;
 }

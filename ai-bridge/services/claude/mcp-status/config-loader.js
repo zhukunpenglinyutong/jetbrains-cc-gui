@@ -78,7 +78,7 @@ async function loadEnvExpansionSources(cwd, projectTrusted) {
         Object.assign(source.into, parsed.env);
       }
     } catch (e) {
-      log('warn', `[MCP Config] Failed to read ${source.label} for env expansion:`, e.message);
+      log('warn', `[MCP Config] Failed to read ${source.label} for env expansion:`, e.name);
     }
   }
 
@@ -171,7 +171,7 @@ function validateConfigStructure(config) {
  * Extracts shared logic used by both loadMcpServersConfig and loadAllMcpServersInfo
  * @param {string} cwd - Current working directory (used for project detection)
  * @param {boolean} projectTrusted - Whether the IDE trusts the project (gates repo-local env)
- * @returns {Promise<{mcpServers: Object, disabledServers: Set<string>} | null>} Parse result, or null on failure
+ * @returns {Promise<{mcpServers: Object, globalServers: Object, disabledServers: Set<string>} | null>} Parse result, or null on failure
  */
 async function parseMcpConfig(cwd = null, projectTrusted = false) {
   const claudeJsonPath = getClaudeJsonPath();
@@ -226,17 +226,16 @@ async function parseMcpConfig(cwd = null, projectTrusted = false) {
     ...(config.disabledMcpServers || []),
     ...(projectConfig?.disabledMcpServers || []),
   ]);
-  let mcpServers = Object.keys(projectConfig?.mcpServers || {}).length > 0
-    ? projectConfig.mcpServers
-    : config.mcpServers || {};
-
   // Expand ${VAR} placeholders in server env values (e.g. from
   // .claude/settings.local.json) so spawned servers receive real values,
   // matching Claude Code's behaviour for the same config (#1722).
   const { projectEnv, userEnv } = await loadEnvExpansionSources(cwd, projectTrusted);
-  mcpServers = expandMcpServersEnv(mcpServers, projectEnv, userEnv);
+  const globalServers = expandMcpServersEnv(config.mcpServers || {}, projectEnv, userEnv);
+  const mcpServers = Object.keys(projectConfig?.mcpServers || {}).length > 0
+    ? expandMcpServersEnv(projectConfig.mcpServers, projectEnv, userEnv)
+    : globalServers;
 
-  return { mcpServers, disabledServers };
+  return { mcpServers, globalServers, disabledServers };
 }
 
 /**
@@ -270,7 +269,7 @@ export async function loadMcpServersConfig(cwd = null, projectTrusted = false) {
     log('info', '[MCP Config] Loaded', enabledServers.length, 'enabled MCP servers');
     return enabledServers;
   } catch (error) {
-    log('error', 'Failed to load MCP servers config:', error.message);
+    log('error', 'Failed to load MCP servers config:', error.name);
     return [];
   }
 }
@@ -298,7 +297,7 @@ export async function loadMcpServersConfigAsRecord(cwd = null, projectTrusted = 
  * Merges global and project-level mcpServers to stay consistent with the server list seen by the Java side
  * @param {string} cwd - Current working directory
  * @param {boolean} projectTrusted - Whether the IDE trusts the project
- * @returns {Promise<{enabled: Array, disabled: Array<string>, invalid: Array<{name: string, reason: string}>}>}
+ * @returns {Promise<{enabled: Array, disabled: Array<string>, invalid: Array<{name: string}>}>}
  */
 export async function loadAllMcpServersInfo(cwd = null, projectTrusted = false) {
   const result = { enabled: [], disabled: [], invalid: [] };
@@ -307,34 +306,22 @@ export async function loadAllMcpServersInfo(cwd = null, projectTrusted = false) 
     const parsed = await parseMcpConfig(cwd, projectTrusted);
     if (!parsed) return result;
 
-    const { mcpServers, disabledServers } = parsed;
+    const { mcpServers, globalServers, disabledServers } = parsed;
 
-    // Collect server names within the project scope
-    const processedNames = new Set();
-
-    // Process servers resolved from project/global config (the parseMcpConfig result) first
     for (const [serverName, serverConfig] of Object.entries(mcpServers)) {
-      processedNames.add(serverName);
       classifyServer(serverName, serverConfig, disabledServers, result);
     }
 
-    // If cwd is specified, global servers may have been overridden by project config.
-    // Read the global config separately to pick up servers that only exist globally.
-    if (cwd) {
-      const globalParsed = await parseMcpConfig(null, projectTrusted);
-      if (globalParsed) {
-        for (const [serverName, serverConfig] of Object.entries(globalParsed.mcpServers)) {
-          if (processedNames.has(serverName)) continue; // Already covered by project config, skip
-          processedNames.add(serverName);
-          classifyServer(serverName, serverConfig, disabledServers, result);
-        }
-      }
+    // Servers that only exist globally follow; a project definition of the same name wins.
+    for (const [serverName, serverConfig] of Object.entries(globalServers)) {
+      if (Object.hasOwn(mcpServers, serverName)) continue;
+      classifyServer(serverName, serverConfig, disabledServers, result);
     }
 
     log('info', '[MCP Config] All servers:', result.enabled.length, 'enabled,', result.disabled.length, 'disabled,', result.invalid.length, 'invalid');
     return result;
   } catch (error) {
-    log('error', 'Failed to load all MCP servers info:', error.message);
+    log('error', 'Failed to load all MCP servers info:', error.name);
     return result;
   }
 }
@@ -346,12 +333,7 @@ function classifyServer(serverName, serverConfig, disabledServers, result) {
   if (disabledServers.has(serverName)) {
     result.disabled.push(serverName);
   } else if (!isValidServerConfig(serverConfig)) {
-    const hasCommand = typeof serverConfig?.command === 'string' && serverConfig.command.length > 0;
-    const hasUrl = typeof serverConfig?.url === 'string' && serverConfig.url.length > 0;
-    const reason = !hasCommand && !hasUrl
-      ? 'Missing command or url'
-      : 'Invalid config structure';
-    result.invalid.push({ name: serverName, reason });
+    result.invalid.push({ name: serverName });
   } else {
     result.enabled.push({ name: serverName, config: serverConfig });
   }

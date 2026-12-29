@@ -1,9 +1,20 @@
-import type { SubagentHistoryResponse } from '../../types';
+import type { SubagentHistoryResponse, ToolResultBlock } from '../../types';
+import { extractResultText } from '../../utils/subagentResult';
+import { agyTaskAction, agyTaskId } from '../../utils/toolConstants';
+
+interface ProcessToolCall {
+  id: string;
+  name: string;
+  detail?: string;
+  taskAction?: string;
+  failed?: boolean;
+  output?: string;
+}
 
 export interface SubagentProcessModel {
   notes: string[];
   readFiles: string[];
-  toolCalls: Array<{ id: string; name: string; detail?: string }>;
+  toolCalls: ProcessToolCall[];
   resultText?: string;
 }
 
@@ -58,6 +69,8 @@ export function buildSubagentProcessModel(history?: SubagentHistoryResponse): Su
   if (!history?.success || !Array.isArray(history.messages)) return model;
   let lastText: string | undefined;
   let finalAnswer: string | undefined;
+  // Pair receipts in the child's own transcript. A later call can reuse an ID.
+  const taskCalls = new Map<string, ProcessToolCall>();
 
   history.messages.forEach((message, messageIndex) => {
     const raw = message && typeof message === 'object' ? message as Record<string, any> : {};
@@ -88,9 +101,26 @@ export function buildSubagentProcessModel(history?: SubagentHistoryResponse): Su
         model.notes.push(item.thinking.trim());
         return;
       }
+      if (item.type === 'tool_result') {
+        const call = taskCalls.get(item.tool_use_id);
+        if (call) {
+          call.failed = item.is_error === true;
+          call.output = extractResultText(item as ToolResultBlock)?.trim();
+        }
+        return;
+      }
       if (item.type !== 'tool_use') return;
+      taskCalls.delete(item.id);
 
       const name = typeof item.name === 'string' ? item.name : 'Tool';
+      const action = agyTaskAction(history.provider, name, item.input);
+      if (action !== undefined) {
+        const call = { id: `${messageIndex}-${blockIndex}`, name: action || name,
+          taskAction: action, detail: agyTaskId(item.input) };
+        if (typeof item.id === 'string' && item.id) taskCalls.set(item.id, call);
+        model.toolCalls.push(call);
+        return;
+      }
       const detail = getToolDetail(item.input);
       if (name.toLowerCase() === 'read' && detail) {
         pushUnique(model.readFiles, compactPath(detail));
@@ -103,6 +133,11 @@ export function buildSubagentProcessModel(history?: SubagentHistoryResponse): Su
       });
     });
   });
+  const terminal = history.completed || history.status === 'completed' || history.status === 'error';
+  if (history.provider === 'gemini' && !terminal) {
+    model.toolCalls = model.toolCalls.filter(({ taskAction, failed }) =>
+      failed !== undefined || (taskAction !== '' && taskAction !== 'list' && taskAction !== 'status'));
+  }
   if (finalAnswer || lastText) model.resultText = finalAnswer ?? lastText;
 
   return model;

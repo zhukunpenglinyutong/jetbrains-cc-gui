@@ -10,6 +10,7 @@ import {
   getMessageTimestampMs,
   chooseEndedStreamingContent,
   ensureRawTextCovers,
+  hasOverlappingUserIdentity,
   mergeRawBlocksForFinalization,
   STRUCTURAL_BLOCK_TYPES,
   preserveLastAssistantIdentity,
@@ -1388,6 +1389,23 @@ describe('preserveStreamingAssistantContent', () => {
   });
 });
 
+describe('hasOverlappingUserIdentity', () => {
+  const first = makeUserMsg('first', { raw: { clientMessageId: 'cm-1', uuid: 'uuid-1' } });
+  const otherUuid = makeUserMsg('second', { raw: { clientMessageId: 'cm-1', uuid: 'uuid-2' } });
+  const otherClient = makeUserMsg('third', { raw: { clientMessageId: 'cm-2', uuid: 'uuid-1' } });
+
+  it('requires both known IDs and still finds partial rows beside conflicting pairs', () => {
+    const conflicts = [otherUuid, otherClient];
+    expect(hasOverlappingUserIdentity([first], conflicts)).toBe(false);
+    expect(hasOverlappingUserIdentity([first], [first, ...conflicts])).toBe(true);
+    for (const raw of [{ clientMessageId: 'cm-1' }, { uuid: 'uuid-1' }]) {
+      const partial = makeUserMsg('original', { raw: JSON.stringify(raw) });
+      expect(hasOverlappingUserIdentity([first], [partial, ...conflicts])).toBe(true);
+      expect(hasOverlappingUserIdentity([partial], [first])).toBe(true);
+    }
+  });
+});
+
 describe('preserveLatestMessagesOnShrink', () => {
   it.each(['uuid', 'clientMessageId', 'text'])('keeps repeated prompts distinct across a compacted replay by %s', key => {
     const prompt = (id: string) => makeUserMsg('continue', key === 'text' ? {} : { raw: { [key]: id } });
@@ -1704,6 +1722,73 @@ describe('preserveLatestMessagesOnShrink', () => {
     const result = preserveLatestMessagesOnShrink(prev, next, 'claude');
     expect(result.filter((m) => m.content === 'continue')).toHaveLength(2);
     expect(result[result.length - 1]).toBe(newer);
+  });
+
+  it('does NOT duplicate a rewritten user prompt in the shrink tail when clientMessageId matches', () => {
+    const hi = makeUserMsg('hi', { raw: { clientMessageId: 'cm-1' } });
+    const opt = makeUserMsg('@terminal://dev', {
+      isOptimistic: true,
+      raw: { clientMessageId: 'cm-2', message: { content: [{ type: 'text', text: '@terminal://dev' }] } },
+    });
+    const streaming = makeAssistantMsg('', { isStreaming: true, __turnId: 8 });
+    const prev = [hi, makeAssistantMsg('part1'), makeAssistantMsg('part2'), opt, streaming];
+
+    const expanded = makeUserMsg('Terminal Output:\nhello', {
+      raw: { clientMessageId: 'cm-2', message: { content: [{ type: 'text', text: 'Terminal Output:\nhello' }] } },
+    });
+    const next = [hi, makeAssistantMsg('part1part2'), expanded];
+
+    const result = preserveLatestMessagesOnShrink(prev, next, 'claude');
+    expect(result).toEqual([...next, streaming]);
+  });
+
+  it.each([
+    [{ clientMessageId: 'cm-1' }, { clientMessageId: 'cm-2' }],
+    [{ uuid: 'uuid-1' }, { uuid: 'uuid-2' }],
+    [{ clientMessageId: 'shared', uuid: 'uuid-1' }, { clientMessageId: 'shared', uuid: 'uuid-2' }],
+  ])('keeps a distinct send when reference expansion makes the older prompt share its text (%o, %o)', (olderRaw, newerRaw) => {
+    const first = makeUserMsg('@terminal://dev', { raw: olderRaw });
+    const pending = makeUserMsg('Terminal Output: hello', { isOptimistic: true, raw: newerRaw });
+    const prev = [first, makeAssistantMsg('part1'), makeAssistantMsg('part2'), pending];
+    const next = [makeUserMsg('Terminal Output: hello', { raw: olderRaw }), makeAssistantMsg('part1part2')];
+
+    expect(preserveLatestMessagesOnShrink(prev, next, 'claude')).toEqual([...next, pending]);
+  });
+
+  it('does not use an unrelated UUID-only history row to suppress a prompt after an expanded reference', () => {
+    const history = makeUserMsg('expanded', { raw: { uuid: 'history' } });
+    const reference = makeUserMsg('@terminal://dev', { raw: { clientMessageId: 'cm-1' } });
+    const latest = makeUserMsg('expanded', { raw: { clientMessageId: 'cm-2' } });
+    const previous = [history, makeAssistantMsg('ok'), reference, makeAssistantMsg('a'), makeAssistantMsg('b'), latest];
+    const snapshot = [history, makeAssistantMsg('ok'), { ...reference, content: 'expanded' }, makeAssistantMsg('ab')];
+
+    expect(preserveLatestMessagesOnShrink(previous, snapshot, 'claude')).toEqual([...snapshot, latest]);
+  });
+
+  const imagePrompt = (src: string, clientMessageId?: string) => makeUserMsg('', {
+    raw: { clientMessageId, message: { content: [{ type: 'image', src, mediaType: 'image/png' }] } },
+  });
+
+  it('retains only the newer image when a shorter history confirms the first image without IDs', () => {
+    const first = imagePrompt('first.png');
+    const second = imagePrompt('second.png');
+    const reply = makeAssistantMsg('ok');
+    const previous = [makeUserMsg('hi'), makeAssistantMsg('a'), makeAssistantMsg('b'), first, reply, second];
+    const snapshot = [makeUserMsg('hi'), makeAssistantMsg('ab'), first];
+
+    expect(preserveLatestMessagesOnShrink(previous, snapshot, 'claude')).toEqual([...snapshot, reply, second]);
+  });
+
+  it.each(['cm-img', undefined])('preserves an image only until its confirmation (clientMessageId=%s)', id => {
+    const hi = makeUserMsg('hi');
+    const image = imagePrompt('photo.png', id);
+    const pending = { ...image, isOptimistic: true };
+    const previous = [hi, makeAssistantMsg('a'), makeAssistantMsg('b'), pending];
+    const snapshot = [hi, makeAssistantMsg('ab')];
+    const confirmed = [...snapshot, image];
+
+    expect(preserveLatestMessagesOnShrink(previous, snapshot, 'claude')).toEqual([...snapshot, pending]);
+    expect(preserveLatestMessagesOnShrink(previous, confirmed, 'claude')).toEqual(confirmed);
   });
 
   it('does NOT re-append a finalized streaming assistant the snapshot already contains (turn-id match)', () => {

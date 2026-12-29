@@ -29,7 +29,8 @@ export function useToolsUpdate({
     const handleToolsUpdate = (jsonStr: string) => {
       try {
         const result = JSON.parse(jsonStr);
-        const { serverId, serverName, tools, error } = result;
+        const { serverId, serverName, tools } = result;
+        const error: string | undefined = result.error ? result.errorCode || 'unknown' : undefined;
 
         if (!serverId) {
           console.warn('[MCP] Tools update missing serverId');
@@ -45,7 +46,7 @@ export function useToolsUpdate({
             [serverId]: {
               tools: toolList,
               loading: false,
-              error: error || undefined
+              error
             }
           }));
 

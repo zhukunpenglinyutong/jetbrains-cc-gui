@@ -292,4 +292,22 @@ public class SessionCallbackAdapterStreamEndTest {
             adapter.dispose();
         }
     }
+
+    /** Verifies optional clientMessageId forwarding on patchMessageUuid calls. */
+    @Test
+    public void userMessageUuidPatchForwardsClientMessageIdWhenPresent() {
+        RecordingJsTarget jsTarget = new RecordingJsTarget();
+        SessionCallbackAdapter adapter = new SessionCallbackAdapter(null, jsTarget, null, () -> true, null);
+        try {
+            adapter.onUserMessageUuidPatched("continue", "uuid-1", "cm-1");
+            adapter.onUserMessageUuidPatched("continue", "uuid-2", null);
+            adapter.onUserMessageUuidPatched("continue", "uuid-3", "   ");
+            assertEquals(List.of(
+                    "patchMessageUuid:continue:uuid-1:cm-1",
+                    "patchMessageUuid:continue:uuid-2",
+                    "patchMessageUuid:continue:uuid-3"), jsTarget.calls);
+        } finally {
+            adapter.dispose();
+        }
+    }
 }

@@ -16,11 +16,13 @@
  * - http-tools-getter.js: HTTP tools retrieval
  * - sse-tools-getter.js: SSE tools retrieval
  * - stdio-tools-getter.js: STDIO tools retrieval
- * - sdk-status.js: Status and tools as seen by Claude Code itself
+ * - session-status.js: Status and tools as seen by a running chat session (used by the daemon)
+ * - mcp-errors.js: Error codes and texts that are safe to show
  */
 
-import { MCP_QUERY_DEADLINE, MCP_SDK_STATUS_TIMEOUT } from './config.js';
+import { MCP_QUERY_DEADLINE } from './config.js';
 import { log } from './logger.js';
+import { errorFields } from './mcp-errors.js';
 import { loadMcpServersConfig, loadAllMcpServersInfo } from './config-loader.js';
 import { verifyHttpServerStatus } from './http-verifier.js';
 import { verifySseServerStatus } from './sse-verifier.js';
@@ -29,7 +31,6 @@ import { getHttpServerTools } from './http-tools-getter.js';
 import { getSseServerTools } from './sse-tools-getter.js';
 import { getStdioServerTools } from './stdio-tools-getter.js';
 import { hasExplicitAuthorization } from './mcp-protocol.js';
-import { querySdkMcpStatus } from './sdk-status.js';
 
 // Re-export config loading functions
 export { loadMcpServersConfig, loadAllMcpServersInfo } from './config-loader.js';
@@ -61,59 +62,39 @@ export async function verifyMcpServerStatus(serverName, serverConfig) {
  * Whether a server rejected a request that carried no Authorization from the user's config,
  * so an OAuth token held by Claude Code may still open it
  */
-function mayHaveOAuthToken({ httpStatus }, serverConfig) {
-  return (httpStatus === 401 || httpStatus === 403) && !hasExplicitAuthorization(serverConfig);
+function mayHaveOAuthToken({ errorCode }, serverConfig) {
+  return (errorCode === 'http_401' || errorCode === 'http_403') && !hasExplicitAuthorization(serverConfig);
 }
 
 /**
  * Resolve to the fallback when the promise is still running at the deadline
  */
-function beforeDeadline(promise, deadline, fallback) {
+function beforeDeadline(promise, fallback) {
   let timer;
   const expired = new Promise((resolve) => {
-    timer = setTimeout(resolve, Math.max(0, deadline - Date.now()), fallback);
+    timer = setTimeout(resolve, MCP_QUERY_DEADLINE, fallback);
   });
   return Promise.race([promise, expired]).finally(() => clearTimeout(timer));
 }
 
 /**
- * Ask Claude Code about servers within the time left; servers it cannot answer for are missing from the map
+ * Probe a server directly; when it rejects the request for lack of the user's OAuth token,
+ * report the state that a running chat session has for it
  */
-async function askClaudeCode(servers, cwd, projectTrusted, deadline, querySdkStatus) {
-  const timeoutMs = Math.min(MCP_SDK_STATUS_TIMEOUT, deadline - Date.now());
-  if (servers.length === 0 || timeoutMs <= 0) return new Map();
-  try {
-    const statuses = await querySdkStatus(servers, cwd, projectTrusted, { timeoutMs });
-    return new Map(statuses.map((entry) => [entry.name, entry]));
-  } catch (error) {
-    log('warn', '[MCP Status] Claude Code status unavailable, keeping direct results:', error.message);
-    return new Map();
-  }
-}
-
-/**
- * Probe enabled servers directly, then ask Claude Code about those that may need its OAuth token
- */
-async function getEnabledServersStatus(servers, cwd, projectTrusted, querySdkStatus) {
-  const deadline = Date.now() + MCP_QUERY_DEADLINE;
-  const probes = await Promise.all(servers.map(({ name, config }) => beforeDeadline(
+async function getEnabledServerStatus({ name, config }, sessionStatuses) {
+  const probe = await beforeDeadline(
     verifyMcpServerStatus(name, config),
-    deadline,
-    { name, status: 'pending', serverInfo: null, error: 'Connection timeout' }
-  )));
-  const rejected = servers.filter(({ config }, index) => mayHaveOAuthToken(probes[index], config));
-  const statuses = await askClaudeCode(rejected, cwd, projectTrusted, deadline, querySdkStatus);
+    { name, status: 'failed', serverInfo: null, ...errorFields('timeout') }
+  );
+  if (!mayHaveOAuthToken(probe, config)) return probe;
 
-  return probes.map(({ httpStatus, ...probe }) => {
-    const entry = statuses.get(probe.name);
-    if (!entry) return probe;
-    return {
-      name: probe.name,
-      status: entry.status,
-      serverInfo: entry.serverInfo ?? null,
-      ...(entry.error && { error: entry.error }),
-    };
-  });
+  const session = sessionStatuses.find((entry) => entry.name === name);
+  if (session?.status === 'connected') {
+    return { name, status: 'connected', serverInfo: session.serverInfo ?? null };
+  }
+  if (session?.status === 'pending') return { name, status: 'pending', serverInfo: null };
+  if (session?.status === 'failed') return probe;
+  return { name, status: 'needs-auth', serverInfo: null, ...errorFields('auth_required') };
 }
 
 /**
@@ -121,10 +102,10 @@ async function getEnabledServersStatus(servers, cwd, projectTrusted, querySdkSta
  * Includes enabled, disabled, and invalid servers so the frontend gets a complete picture
  * @param {string} cwd - Current working directory (used to detect project config)
  * @param {boolean} projectTrusted - Whether the IDE trusts the project
- * @param {Function} [querySdkStatus] - Test hook
+ * @param {Object[]} sessionStatuses - Result of getSessionMcpStatuses in the daemon
  * @returns {Promise<Object[]>} List of MCP server statuses
  */
-export async function getMcpServersStatus(cwd = null, projectTrusted = false, querySdkStatus = querySdkMcpStatus) {
+export async function getMcpServersStatus(cwd = null, projectTrusted = false, sessionStatuses = []) {
   try {
     const allServers = await loadAllMcpServersInfo(cwd, projectTrusted);
 
@@ -132,20 +113,21 @@ export async function getMcpServersStatus(cwd = null, projectTrusted = false, qu
       allServers.disabled.length, 'disabled,',
       allServers.invalid.length, 'invalid MCP servers');
 
-    const enabledResults = await getEnabledServersStatus(allServers.enabled, cwd, projectTrusted, querySdkStatus);
+    const enabledResults = await Promise.all(
+      allServers.enabled.map((server) => getEnabledServerStatus(server, sessionStatuses)));
 
     // Generate failed status for disabled servers (with reason)
     const disabledResults = allServers.disabled.map(name => ({
       name,
       status: 'failed',
-      error: 'Server is disabled',
+      ...errorFields('disabled'),
     }));
 
     // Generate failed status for servers with invalid config (with reason)
-    const invalidResults = allServers.invalid.map(({ name, reason }) => ({
+    const invalidResults = allServers.invalid.map(({ name }) => ({
       name,
       status: 'failed',
-      error: `Invalid config: ${reason}`,
+      ...errorFields('invalid_config'),
     }));
 
     const results = [...enabledResults, ...disabledResults, ...invalidResults];
@@ -157,7 +139,7 @@ export async function getMcpServersStatus(cwd = null, projectTrusted = false, qu
 
     return results;
   } catch (error) {
-    log('error', 'Failed to get MCP servers status:', error.message);
+    log('error', 'Failed to get MCP servers status:', error.name);
     return [];
   }
 }
@@ -186,33 +168,28 @@ export async function getMcpServerTools(serverName, serverConfig) {
 
 /**
  * Get the tools of a Claude MCP server
- * The direct request comes first because the SDK does not report input schemas. Claude Code
- * is asked only when the server rejects that request for lack of the user's OAuth token.
+ * The direct request comes first because a session does not report input schemas. The session's
+ * list is used only when the server rejects that request for lack of the user's OAuth token.
  * @param {string} serverName - Server name
  * @param {Object} serverConfig - Server configuration
- * @param {string} cwd - Current working directory
- * @param {boolean} projectTrusted - Whether the IDE trusts the project
- * @param {Function} [querySdkStatus] - Test hook
+ * @param {Object[]} sessionStatuses - Result of getSessionMcpStatuses in the daemon
  * @returns {Promise<Object>} Tools list response
  */
-export async function getClaudeMcpServerTools(serverName, serverConfig, cwd = null, projectTrusted = false,
-  querySdkStatus = querySdkMcpStatus) {
-  const deadline = Date.now() + MCP_QUERY_DEADLINE;
-  const { httpStatus, ...direct } = await beforeDeadline(
+export async function getClaudeMcpServerTools(serverName, serverConfig, sessionStatuses = []) {
+  const direct = await beforeDeadline(
     getMcpServerTools(serverName, serverConfig),
-    deadline,
-    { name: serverName, tools: [], error: 'Connection timeout', serverType: serverConfig.type || 'stdio' }
+    { name: serverName, tools: [], serverType: serverConfig.type || 'stdio', ...errorFields('timeout') }
   );
-  if (!mayHaveOAuthToken({ httpStatus }, serverConfig)) return direct;
+  if (!mayHaveOAuthToken(direct, serverConfig)) return direct;
 
-  const statuses = await askClaudeCode(
-    [{ name: serverName, config: serverConfig }], cwd, projectTrusted, deadline, querySdkStatus);
-  const entry = statuses.get(serverName);
-  if (entry?.status === 'connected') {
-    return { ...direct, tools: entry.tools ?? [], error: null };
+  const session = sessionStatuses.find((entry) => entry.name === serverName);
+  if (session?.status === 'connected') {
+    // Claude Code also reports a connected server without tools when tools/list was denied
+    if (!session.tools?.length) return { ...direct, ...errorFields('access_unconfirmed') };
+    const { errorCode, ...rest } = direct;
+    return { ...rest, tools: session.tools, error: null };
   }
-  if (entry?.status === 'needs-auth') {
-    return { ...direct, error: 'Authentication required. Run /mcp in Claude Code to sign in.' };
-  }
-  return { ...direct, error: entry?.error || direct.error };
+  if (session?.status === 'pending') return { ...direct, ...errorFields('timeout') };
+  if (session?.status === 'failed') return direct;
+  return { ...direct, ...errorFields('auth_required') };
 }

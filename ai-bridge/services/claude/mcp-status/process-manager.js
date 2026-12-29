@@ -95,7 +95,6 @@ function terminateWithSignals(child, serverName) {
 export function createProcessHandlers(context) {
   const { serverName, finalize } = context;
   let stdout = '';
-  let stderr = '';
 
   return {
     stdout: {
@@ -107,39 +106,18 @@ export function createProcessHandlers(context) {
         }
       }
     },
-    stderr: {
-      onData: (data) => {
-        stderr += data.toString();
-        // Log stderr output for diagnostics
-        const stderrLine = data.toString().trim();
-        if (stderrLine) {
-          log('debug', `[${serverName}] stderr:`, stderrLine.substring(0, 200));
-        }
-      }
-    },
     onError: (error) => {
-      log('debug', `Process error for ${serverName}:`, error.message);
-      finalize('failed', null, error.message);
+      log('debug', `Process error for ${serverName}:`, error.code || error.name);
+      finalize('failed', null, 'process_failed');
     },
     onClose: (code) => {
       if (hasValidMcpResponse(stdout) || stdout.includes('MCP')) {
         finalize('connected', parseServerInfo(stdout));
-      } else if (code !== 0) {
-        // Build a detailed error message
-        let errorDetails = `Process exited with code ${code}`;
-        if (stderr) {
-          errorDetails += `. stderr: ${stderr.substring(0, 500)}`;
-        }
-        if (stdout) {
-          errorDetails += `. stdout: ${stdout.substring(0, 500)}`;
-        }
-        finalize('failed', null, errorDetails);
       } else {
-        finalize('pending', null, stderr || 'No response from server');
+        log('debug', `Process for ${serverName} exited with code ${code}`);
+        finalize('failed', null, 'process_failed');
       }
-    },
-    getStdout: () => stdout,
-    getStderr: () => stderr
+    }
   };
 }
 

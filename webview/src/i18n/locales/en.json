@@ -134,6 +134,16 @@
       "note": "Only applies to enabled sounds. This example assumes completion sounds are on.",
       "keywords": "Unfocused"
     },
+    "selectionToolbar": {
+      "name": "Show toolbar on code selection",
+      "keywords": "floating toolbar popup pop-up editor quick actions Send to CC GUI Ask CC GUI",
+      "hint": "Applies only to this project",
+      "off": "The selection stays highlighted without the CC GUI toolbar.",
+      "on": "Send a reference to the selected code or ask CC GUI a question.",
+      "note": "The editor’s context menu and keyboard shortcuts work with the toolbar off.",
+      "send": "Send to CC GUI",
+      "ask": "Ask CC GUI"
+    },
     "diff": {
       "name": "Expand code diffs",
       "off": "Expand the file to see changed lines.",
@@ -908,7 +918,15 @@
     "backgroundTasksActive_one": "{{count}} running",
     "backgroundTasksActive_other": "{{count}} running",
     "backgroundTasksStopAfterAnswer": "Can stop after the answer",
+    "backgroundTaskActions": {
+      "kill": "Stop task",
+      "send_input": "Send input",
+      "status": "Task status",
+      "list": "Task list"
+    },
     "backgroundTaskDetails": {
+      "waiting": "Waiting",
+      "background": "Time in background",
       "type": "Type",
       "taskId": "Task ID",
       "runId": "Run ID",
@@ -916,6 +934,7 @@
       "elapsed": "Running for"
     },
     "backgroundTaskTypes": {
+      "schedule": "Scheduled task",
       "local_bash": "Command",
       "local_agent": "Subagent",
       "remote_agent": "Remote agent",
@@ -2512,6 +2531,7 @@
       "queued": "Queued: {{count}}"
     },
     "timedOut": "Timed out",
+    "receiptGroup": "{{count}} permission decisions",
     "allowSession": "Allow for this session",
     "dialogTitle": "Permission Request",
     "allow": "Allow Once",
@@ -2525,6 +2545,9 @@
       "Read": "Read File",
       "ReadBatch": "Batch Read Files",
       "Bash": "Execute Command",
+      "codexCommandExecution": "Run command",
+      "codexFileChange": "Edit files",
+      "codexPermissions": "Additional permissions",
       "TodoWrite": "Write Todo",
       "TodoRead": "Read Todo",
       "WebSearch": "Web Search",
@@ -2538,6 +2561,11 @@
     "requestedPermissions": "Requested native permissions",
     "allowWithRule": "Allow with this command rule",
     "allowWithNetworkRule": "Allow with this network rule",
+    "denyWithNetworkRule": "Deny with this network rule",
+    "scopeNetwork": "Network",
+    "scopeRead": "File system (read)",
+    "scopeWrite": "File system (write)",
+    "scopeNone": "No additional access",
     "codexDeliveryRetry": "Codex did not receive your choice ({{error}}). Please choose again.",
     "codexDeliveryFailed": "Codex did not receive your choice ({{error}}). If the conversation does not continue, click Stop and send your message again.",
     "codexDeliveryUnconfirmed": "Codex has not confirmed your choice yet ({{error}}). It may still take effect, so do not answer again; if the conversation does not continue, click Stop and send your message again."
@@ -2912,7 +2940,19 @@
     "statusConnected": "Connected",
     "statusFailed": "Connection Failed",
     "statusNeedsAuth": "Needs Authentication",
-    "needsAuthHint": "Run /mcp in Claude Code to sign in, then refresh the server status.",
+    "needsAuthHint": "Run /mcp in Claude Code to sign in. If you are already signed in, send a message in the chat of this tab, then refresh the server status right away.",
+    "errors": {
+      "access_unconfirmed": "The server is connected, but its tool list could not be confirmed. Refresh to try again.",
+      "auth_required": "The server requires you to sign in. Sign in, then refresh.",
+      "connection_failed": "Could not connect to the server. Check its address and your network, then refresh.",
+      "http": "The server responded with HTTP {{status}}. Check the server and its credentials, then refresh.",
+      "invalid_config": "The server configuration is not valid. Correct it, then refresh.",
+      "invalid_response": "The server sent an invalid response. Refresh to try again.",
+      "process_failed": "The server process did not start or stopped too early. Check its command, then refresh.",
+      "server_error": "The server reported an error. Refresh to try again.",
+      "timeout": "The server did not respond in time. Refresh to try again.",
+      "unknown": "The server check failed. Refresh to try again."
+    },
     "statusPending": "Connecting...",
     "statusUnknown": "Unknown",
     "errorDetails": "Error Details",

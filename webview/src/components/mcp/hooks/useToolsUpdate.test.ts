@@ -57,6 +57,27 @@ describe('useToolsUpdate provider callback isolation', () => {
   });
 });
 
+describe('useToolsUpdate failed tool result', () => {
+  it.each([['timeout', 'timeout'], [undefined, 'unknown']])('keeps only the failure code (%s)', (errorCode, code) => {
+    let state: ServerToolsState = {};
+    const setServerTools: Dispatch<SetStateAction<ServerToolsState>> = (update) => {
+      state = typeof update === 'function' ? update(state) : update;
+    };
+    const onLog = vi.fn();
+    const hook = renderHook(() => useToolsUpdate({ isCodexMode: false, cacheKeys, setServerTools, onLog }));
+
+    act(() => {
+      window.updateMcpServerTools?.(JSON.stringify({
+        serverId: 'docs', tools: [], error: 'token=raw-secret', errorCode,
+      }));
+    });
+
+    expect(state.docs).toEqual({ tools: [], loading: false, error: code });
+    expect(JSON.stringify(onLog.mock.calls)).not.toContain('raw-secret');
+    hook.unmount();
+  });
+});
+
 describe('useToolsUpdate empty tool result', () => {
   it('logs a connected server with no tools as a warning', () => {
     const setServerTools = vi.fn() as unknown as Dispatch<SetStateAction<ServerToolsState>>;

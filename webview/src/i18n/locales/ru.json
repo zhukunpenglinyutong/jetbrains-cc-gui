@@ -60,6 +60,16 @@
     "quiet": {
       "name": "Звук только вне IDE"
     },
+    "selectionToolbar": {
+      "name": "Показывать панель инструментов при выделении кода",
+      "keywords": "плавающая панель всплывающее окно редактор быстрые действия Send to CC GUI Ask CC GUI",
+      "hint": "Только для текущего проекта",
+      "off": "Код остаётся выделенным, панель CC GUI не появляется.",
+      "on": "Отправьте ссылку на выделенный код или задайте вопрос CC GUI.",
+      "note": "Контекстное меню редактора и сочетания клавиш работают и без панели.",
+      "send": "Отправить в CC GUI",
+      "ask": "Спросить CC GUI"
+    },
     "diff": {
       "name": "Раскрывать изменения"
     },
@@ -522,7 +532,15 @@
     "backgroundTasksActive_one": "Выполняется: {{count}}",
     "backgroundTasksActive_other": "Выполняется: {{count}}",
     "backgroundTasksStopAfterAnswer": "Можно остановить после ответа",
+    "backgroundTaskActions": {
+      "kill": "Остановить задачу",
+      "send_input": "Отправить ввод",
+      "status": "Состояние задачи",
+      "list": "Список задач"
+    },
     "backgroundTaskDetails": {
+      "waiting": "Ожидание",
+      "background": "Время в фоне",
       "type": "Тип",
       "taskId": "ID задачи",
       "runId": "ID запуска",
@@ -530,6 +548,7 @@
       "elapsed": "Выполняется"
     },
     "backgroundTaskTypes": {
+      "schedule": "Задача по расписанию",
       "local_bash": "Команда",
       "local_agent": "Субагент",
       "remote_agent": "Удалённый агент",
@@ -1770,6 +1789,7 @@
       "queued": "В очереди: {{count}}"
     },
     "timedOut": "Время истекло",
+    "receiptGroup": "{{count}} записей разрешений",
     "allowSession": "Разрешить для этого сеанса",
     "dialogTitle": "Запрос разрешения",
     "allow": "Разрешить однократно",
@@ -1783,6 +1803,9 @@
       "Read": "Читаю файл",
       "ReadBatch": "Читаю файлы",
       "Bash": "Выполняю команду",
+      "codexCommandExecution": "Выполнить команду",
+      "codexFileChange": "Изменить файлы",
+      "codexPermissions": "Дополнительные разрешения",
       "TodoWrite": "Записываю задачу",
       "TodoRead": "Читаю задачи",
       "WebSearch": "Ищу в интернете",
@@ -1793,9 +1816,14 @@
     },
     "userCancelled": "Permission request cancelled",
     "previewUnavailable": "Native file preview is unavailable. You can deny or cancel this request.",
-    "requestedPermissions": "Requested native permissions",
-    "allowWithRule": "Allow with this command rule",
-    "allowWithNetworkRule": "Allow with this network rule",
+    "requestedPermissions": "Запрошенные системные разрешения",
+    "allowWithRule": "Разрешить с этим правилом команд",
+    "allowWithNetworkRule": "Разрешить с этим сетевым правилом",
+    "denyWithNetworkRule": "Запретить с этим сетевым правилом",
+    "scopeNetwork": "Сеть",
+    "scopeRead": "Файловая система (чтение)",
+    "scopeWrite": "Файловая система (запись)",
+    "scopeNone": "Нет дополнительных прав",
     "codexDeliveryRetry": "Codex не получил ваш выбор ({{error}}). Выберите ещё раз.",
     "codexDeliveryFailed": "Codex не получил ваш выбор ({{error}}). Если диалог не продолжается, нажмите «Стоп» и отправьте сообщение снова.",
     "codexDeliveryUnconfirmed": "Codex ещё не подтвердил получение вашего выбора ({{error}}). Он ещё может вступить в силу, поэтому не отвечайте повторно; если диалог не продолжается, нажмите «Стоп» и отправьте сообщение снова."
@@ -2153,7 +2181,19 @@
     "statusConnected": "Подключён",
     "statusFailed": "Ошибка подключения",
     "statusNeedsAuth": "Требуется аутентификация",
-    "needsAuthHint": "Выполните /mcp в Claude Code, чтобы войти, затем обновите статус сервера.",
+    "needsAuthHint": "Выполните /mcp в Claude Code, чтобы войти. Если вы уже вошли, отправьте сообщение в чате этой вкладки и сразу обновите статус сервера.",
+    "errors": {
+      "access_unconfirmed": "Сервер подключён, но список инструментов не удалось подтвердить. Обновите, чтобы повторить попытку.",
+      "auth_required": "Сервер требует входа. Войдите, затем обновите.",
+      "connection_failed": "Не удалось подключиться к серверу. Проверьте его адрес и сеть, затем обновите.",
+      "http": "Сервер ответил кодом HTTP {{status}}. Проверьте сервер и учётные данные, затем обновите.",
+      "invalid_config": "Конфигурация сервера неверна. Исправьте её, затем обновите.",
+      "invalid_response": "Сервер прислал неверный ответ. Обновите, чтобы повторить попытку.",
+      "process_failed": "Процесс сервера не запустился или завершился слишком рано. Проверьте команду, затем обновите.",
+      "server_error": "Сервер сообщил об ошибке. Обновите, чтобы повторить попытку.",
+      "timeout": "Сервер не ответил вовремя. Обновите, чтобы повторить попытку.",
+      "unknown": "Не удалось проверить сервер. Обновите, чтобы повторить попытку."
+    },
     "statusPending": "Подключение...",
     "statusUnknown": "Неизвестно",
     "errorDetails": "Детали ошибки",

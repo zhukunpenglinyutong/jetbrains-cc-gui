@@ -1,12 +1,10 @@
 package com.github.claudecodegui.hooks;
 
 import com.github.claudecodegui.bridge.NodeDetector;
-import com.google.gson.Gson;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
-import com.google.gson.JsonPrimitive;
 import com.intellij.openapi.diagnostic.Logger;
 
 import java.io.IOException;
@@ -16,8 +14,6 @@ import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
-import java.util.Set;
-import java.util.regex.Pattern;
 
 /**
  * Discovers Codex and Claude Code hooks and reports their supported operations.
@@ -28,19 +24,10 @@ import java.util.regex.Pattern;
 public final class HookCatalogService {
 
     private static final Logger LOG = Logger.getInstance(HookCatalogService.class);
-    private static final Gson GSON = new Gson();
     private static final int MAX_DEPTH = 4;
     private static final long MAX_PREVIEW_BYTES = 128L * 1024L;
     private static final String CLAUDE_INDIVIDUAL_TOGGLE_UNSUPPORTED = "CLAUDE_INDIVIDUAL_TOGGLE_UNSUPPORTED";
     private static final String CODEX_CONFIG_HOOKS_SUPPORTED = "CODEX_CONFIG_HOOKS_SUPPORTED";
-    private static final Pattern SECRET_ASSIGNMENT = Pattern.compile(
-            "(?i)(\\b(?:api[_-]?key|access[_-]?token|refresh[_-]?token|token|secret|password|authorization|credential)"
-                    + "[\\w-]*\\s*(?::|=|\\\\u003d)\\s*)[^\\r\\n,;]+"
-    );
-    private static final Pattern BEARER_TOKEN = Pattern.compile("(?i)(\\bBearer\\s+)[A-Za-z0-9._~+/=-]+");
-    private static final Pattern SENSITIVE_FIELD_NAME = Pattern.compile(
-            "(?i).*(?:api[_-]?key|access[_-]?token|refresh[_-]?token|token|secret|password|authorization|credential).*"
-    );
 
     private final Path userHome;
     private final Path codexHome;
@@ -214,8 +201,8 @@ public final class HookCatalogService {
         item.addProperty("toggleReason", CLAUDE_INDIVIDUAL_TOGGLE_UNSUPPORTED);
         item.addProperty("format", "claude-settings-json");
         item.add("validationIssues", issues);
-        item.add("extensions", unknownFields(object, Set.of("type", "command", "matcher", "hooks")));
-        item.addProperty("rawPreview", sanitizePreview(GSON.toJson(object)));
+        item.add("extensions", HookCatalogSanitizer.extensions(object));
+        item.addProperty("rawPreview", HookCatalogSanitizer.claudePreview(object));
         items.add(item);
     }
 
@@ -262,8 +249,8 @@ public final class HookCatalogService {
             item.addProperty("revision", revision);
             item.addProperty("format", "claude-settings-json");
             item.add("validationIssues", new JsonArray());
-            item.add("extensions", unknownFields(hook, Set.of("type", "command", "matcher", "hooks")));
-            item.addProperty("rawPreview", sanitizePreview(GSON.toJson(hook)));
+            item.add("extensions", HookCatalogSanitizer.extensions(hook));
+            item.addProperty("rawPreview", HookCatalogSanitizer.claudePreview(hook));
             items.add(item);
         }
     }
@@ -317,7 +304,7 @@ public final class HookCatalogService {
                 JsonArray issues = new JsonArray();
                 entry.validationIssues().forEach(issues::add);
                 item.add("validationIssues", issues);
-                item.addProperty("rawPreview", sanitizePreview(entry.rawPreview()));
+                item.addProperty("rawPreview", HookCatalogSanitizer.codexPreview(entry.rawPreview()));
                 items.add(item);
             }
         } catch (IOException | RuntimeException e) {
@@ -384,7 +371,7 @@ public final class HookCatalogService {
         if (matcher != null && !matcher.isBlank()) {
             item.addProperty("matcher", matcher);
         }
-        item.addProperty("command", command == null ? "" : sanitizePreview(command));
+        item.addProperty("command", command == null ? "" : HookCatalogSanitizer.sanitizeText(command));
         item.addProperty("rawLocation", location.toAbsolutePath().normalize().toString());
         item.addProperty("schemaVersion", 1);
         item.addProperty("revision", sourceRevision);
@@ -399,40 +386,6 @@ public final class HookCatalogService {
 
     private static boolean editable(Path path) {
         return Files.isRegularFile(path, java.nio.file.LinkOption.NOFOLLOW_LINKS) && !Files.isSymbolicLink(path);
-    }
-
-    private static JsonObject unknownFields(JsonObject object, Set<String> known) {
-        JsonObject extensions = new JsonObject();
-        for (String key : object.keySet()) {
-            if (!known.contains(key)) {
-                extensions.add(key, sanitizeExtensionValue(key, object.get(key)));
-            }
-        }
-        return extensions;
-    }
-
-    private static JsonElement sanitizeExtensionValue(String field, JsonElement value) {
-        if (SENSITIVE_FIELD_NAME.matcher(field).matches()) {
-            return new JsonPrimitive("<redacted>");
-        }
-        if (value.isJsonObject()) {
-            JsonObject sanitized = new JsonObject();
-            for (String key : value.getAsJsonObject().keySet()) {
-                sanitized.add(key, sanitizeExtensionValue(key, value.getAsJsonObject().get(key)));
-            }
-            return sanitized;
-        }
-        if (value.isJsonArray()) {
-            JsonArray sanitized = new JsonArray();
-            for (JsonElement element : value.getAsJsonArray()) {
-                sanitized.add(sanitizeExtensionValue("", element));
-            }
-            return sanitized;
-        }
-        if (value.isJsonPrimitive() && value.getAsJsonPrimitive().isString()) {
-            return new JsonPrimitive(sanitizePreview(value.getAsString()));
-        }
-        return value.deepCopy();
     }
 
     private static void addLastModified(JsonObject target, Path path) {
@@ -453,14 +406,6 @@ public final class HookCatalogService {
     private static String stringValue(JsonObject object, String field) {
         JsonElement value = object.get(field);
         return value != null && value.isJsonPrimitive() ? value.getAsString() : null;
-    }
-
-    private static String sanitizePreview(String value) {
-        if (value == null || value.isEmpty()) {
-            return value;
-        }
-        String sanitized = SECRET_ASSIGNMENT.matcher(value).replaceAll("$1<redacted>");
-        return BEARER_TOKEN.matcher(sanitized).replaceAll("$1<redacted>");
     }
 
     private static void addSourceIssue(JsonObject source, String issue) {

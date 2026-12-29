@@ -60,6 +60,16 @@
     "quiet": {
       "name": "IDE 밖에서만 소리 재생"
     },
+    "selectionToolbar": {
+      "name": "코드 선택 시 도구 모음 표시",
+      "keywords": "플로팅 도구 모음 팝업 편집기 빠른 작업 Send to CC GUI Ask CC GUI",
+      "hint": "현재 프로젝트에만 적용",
+      "off": "코드를 선택해도 CC GUI 도구 모음이 나타나지 않습니다.",
+      "on": "선택한 코드에 대한 참조를 보내거나 CC GUI에 질문할 수 있습니다.",
+      "note": "도구 모음을 꺼도 편집기의 우클릭 메뉴와 단축키는 사용할 수 있습니다.",
+      "send": "CC GUI로 보내기",
+      "ask": "CC GUI에 질문하기"
+    },
     "diff": {
       "name": "코드 차이 펼치기"
     },
@@ -516,7 +526,15 @@
     "backgroundTasksActive_one": "{{count}}개 실행 중",
     "backgroundTasksActive_other": "{{count}}개 실행 중",
     "backgroundTasksStopAfterAnswer": "답변이 끝나면 중지할 수 있음",
+    "backgroundTaskActions": {
+      "kill": "작업 중지",
+      "send_input": "입력 보내기",
+      "status": "작업 상태",
+      "list": "작업 목록"
+    },
     "backgroundTaskDetails": {
+      "waiting": "대기 중",
+      "background": "백그라운드 경과 시간",
       "type": "유형",
       "taskId": "작업 ID",
       "runId": "실행 ID",
@@ -524,6 +542,7 @@
       "elapsed": "실행 시간"
     },
     "backgroundTaskTypes": {
+      "schedule": "예약된 작업",
       "local_bash": "명령",
       "local_agent": "서브에이전트",
       "remote_agent": "원격 에이전트",
@@ -1837,6 +1856,7 @@
       "queued": "대기열: {{count}}"
     },
     "timedOut": "시간 초과",
+    "receiptGroup": "권한 기록 {{count}}건",
     "allowSession": "이번 세션에서 허용",
     "dialogTitle": "권한 요청",
     "allow": "한 번 허용",
@@ -1850,6 +1870,9 @@
       "Read": "파일 읽기",
       "ReadBatch": "파일 일괄 읽기",
       "Bash": "명령 실행",
+      "codexCommandExecution": "명령 실행",
+      "codexFileChange": "파일 수정",
+      "codexPermissions": "추가 권한",
       "TodoWrite": "할 일 쓰기",
       "TodoRead": "할 일 읽기",
       "WebSearch": "웹 검색",
@@ -1860,9 +1883,14 @@
     },
     "userCancelled": "Permission request cancelled",
     "previewUnavailable": "Native file preview is unavailable. You can deny or cancel this request.",
-    "requestedPermissions": "Requested native permissions",
-    "allowWithRule": "Allow with this command rule",
-    "allowWithNetworkRule": "Allow with this network rule",
+    "requestedPermissions": "요청된 기본 권한",
+    "allowWithRule": "이 명령 규칙으로 허용",
+    "allowWithNetworkRule": "이 네트워크 규칙으로 허용",
+    "denyWithNetworkRule": "이 네트워크 규칙으로 거부",
+    "scopeNetwork": "네트워크",
+    "scopeRead": "파일 시스템(읽기)",
+    "scopeWrite": "파일 시스템(쓰기)",
+    "scopeNone": "추가 권한 없음",
     "codexDeliveryRetry": "Codex가 선택을 받지 못했습니다({{error}}). 다시 선택해 주세요.",
     "codexDeliveryFailed": "Codex가 선택을 받지 못했습니다({{error}}). 대화가 계속되지 않으면 중지를 누른 뒤 다시 보내 주세요.",
     "codexDeliveryUnconfirmed": "Codex가 아직 선택을 받았는지 확인하지 못했습니다({{error}}). 선택이 여전히 적용될 수 있으니 다시 응답하지 마세요. 대화가 계속되지 않으면 중지를 누른 뒤 다시 보내 주세요."
@@ -2220,7 +2248,19 @@
     "statusConnected": "연결됨",
     "statusFailed": "연결 실패",
     "statusNeedsAuth": "인증 필요",
-    "needsAuthHint": "Claude Code에서 /mcp를 실행하여 로그인한 다음 서버 상태를 새로 고치세요.",
+    "needsAuthHint": "Claude Code에서 /mcp를 실행하여 로그인하세요. 이미 로그인했다면 이 탭의 채팅에서 메시지를 보낸 다음 바로 서버 상태를 새로 고치세요.",
+    "errors": {
+      "access_unconfirmed": "서버가 연결되었지만 도구 목록을 확인할 수 없습니다. 새로 고쳐 다시 시도하세요.",
+      "auth_required": "서버에 로그인해야 합니다. 로그인한 다음 새로 고치세요.",
+      "connection_failed": "서버에 연결할 수 없습니다. 주소와 네트워크를 확인한 다음 새로 고치세요.",
+      "http": "서버가 HTTP {{status}}(으)로 응답했습니다. 서버와 자격 증명을 확인한 다음 새로 고치세요.",
+      "invalid_config": "서버 구성이 올바르지 않습니다. 수정한 다음 새로 고치세요.",
+      "invalid_response": "서버가 잘못된 응답을 보냈습니다. 새로 고쳐 다시 시도하세요.",
+      "process_failed": "서버 프로세스가 시작되지 않았거나 너무 일찍 중지되었습니다. 명령을 확인한 다음 새로 고치세요.",
+      "server_error": "서버가 오류를 보고했습니다. 새로 고쳐 다시 시도하세요.",
+      "timeout": "서버가 제시간에 응답하지 않았습니다. 새로 고쳐 다시 시도하세요.",
+      "unknown": "서버 확인에 실패했습니다. 새로 고쳐 다시 시도하세요."
+    },
     "statusPending": "연결 중...",
     "statusUnknown": "알 수 없음",
     "errorDetails": "오류 세부정보",

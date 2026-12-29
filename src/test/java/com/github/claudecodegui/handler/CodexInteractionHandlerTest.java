@@ -62,6 +62,109 @@ public class CodexInteractionHandlerTest {
     }
 
     @Test
+    public void invalidNativeChoicesReturnOnlyTheValidationError() {
+        RecordingJs callbacks = new RecordingJs();
+        CodexInteractionHandler handler = new CodexInteractionHandler(
+                new HandlerContext(null, null, null, null, callbacks));
+        String[][] cases = {
+                {"set_codex_collaboration_mode", "invalid", "Unsupported collaboration mode"},
+                {"set_codex_approval_preset", "always", "Unsupported approval preset"},
+                {"set_codex_sandbox_selection", "{\"selection\":\"missing\"}", "Unsupported sandbox selection"}
+        };
+
+        for (String[] example : cases) {
+            assertTrue(handler.handle(example[0], example[1]));
+            assertEquals(1, callbacks.results.size());
+            JsonObject response = callbacks.results.remove();
+            assertEquals(example[2], response.get("error").getAsString());
+            assertEquals(1, response.size());
+        }
+    }
+
+    @Test
+    public void missingSandboxSelectionsReturnOneValidationError() {
+        assertInvalidSandboxSelections(null, "", "  ", "{", "null", "{}", "{\"selection\":null}",
+                "{\"source\":\"user\"}", "{\"selection\":\"\"}", "{\"selection\":\" read-only \"}");
+    }
+
+    @Test
+    public void sandboxSelectionMustBeAStringEvenForSingleElementArrays() {
+        assertInvalidSandboxSelections("{\"selection\":[\"danger-full-access\"]}", "{\"selection\":[]}",
+                "{\"selection\":{}}", "{\"selection\":true}", "{\"selection\":1}");
+    }
+
+    private void assertInvalidSandboxSelections(String... inputs) {
+        AtomicInteger updates = new AtomicInteger();
+        CodexSDKBridge bridge = new CodexSDKBridge() {
+            @Override
+            public JsonObject updateCodexSettings(String channel, String cwd, JsonObject settings) {
+                updates.incrementAndGet();
+                return new JsonObject();
+            }
+        };
+        JsonObject expected = new JsonObject();
+        expected.addProperty("error", "Unsupported sandbox selection");
+        for (CodexSDKBridge target : new CodexSDKBridge[]{null, bridge}) {
+            RecordingJs callbacks = new RecordingJs();
+            CodexInteractionHandler handler = new CodexInteractionHandler(
+                    new HandlerContext(null, null, target, null, callbacks));
+            for (String input : inputs) {
+                assertTrue(input, handler.handle("set_codex_sandbox_selection", input));
+                assertEquals(input, expected, callbacks.results.poll());
+                assertTrue(input, callbacks.results.isEmpty());
+            }
+        }
+        assertEquals(0, updates.get());
+    }
+
+    @Test
+    public void missingBridgeAcknowledgesEachValidNativePreferenceOnce() {
+        assertUnavailable("set_codex_collaboration_mode", null, "{\"collaborationMode\":\"default\"}");
+        assertUnavailable("set_codex_collaboration_mode", " plan ", "{\"collaborationMode\":\"plan\"}");
+        assertUnavailable("set_codex_approval_preset", null, "{\"approvalPreset\":\"request\"}");
+        for (String preset : new String[]{"request", "auto", "sandboxed-auto", "full-access"}) {
+            assertUnavailable("set_codex_approval_preset", " " + preset + " ",
+                    "{\"approvalPreset\":\"" + preset + "\"}");
+        }
+        for (String selection : new String[]{"read-only", "workspace-write", "danger-full-access"}) {
+            assertUnavailable("set_codex_sandbox_selection",
+                    "{\"selection\":\"" + selection + "\",\"source\":\"user\"}",
+                    "{\"sandboxSelection\":\"" + selection + "\",\"sandboxSource\":\"user\"}");
+        }
+    }
+
+    @Test
+    public void batchAcknowledgementEchoesOnlyTheRequestedSettings() {
+        RecordingJs callbacks = new RecordingJs();
+        CodexInteractionHandler handler = new CodexInteractionHandler(
+                new HandlerContext(null, null, null, null, callbacks));
+        assertTrue(handler.handle("codex_update_settings", "{"));
+        assertTrue(callbacks.results.isEmpty());
+
+        assertTrue(handler.handle("codex_update_settings",
+                "{\"requestId\":\"r1\",\"permissionMode\":\"plan\",\"settings\":{\"approvalPreset\":\"request\"}}"));
+        assertEquals(1, callbacks.results.size());
+        JsonObject response = callbacks.results.remove();
+        assertEquals("r1", response.get("requestId").getAsString());
+        assertEquals("Codex bridge is unavailable", response.get("error").getAsString());
+        assertEquals("codex_update_settings", response.get("requestType").getAsString());
+        assertEquals(JsonParser.parseString("{\"approvalPreset\":\"request\"}"), response.get("requestedSettings"));
+    }
+
+    private void assertUnavailable(String type, String content, String expected) {
+        RecordingJs callbacks = new RecordingJs();
+        CodexInteractionHandler handler = new CodexInteractionHandler(
+                new HandlerContext(null, null, null, null, callbacks));
+        assertTrue(handler.handle(type, content));
+        assertEquals(1, callbacks.results.size());
+        JsonObject response = callbacks.results.remove();
+        assertEquals("Codex bridge is unavailable", response.get("error").getAsString());
+        assertEquals("codex_update_settings", response.get("requestType").getAsString());
+        assertEquals(JsonParser.parseString(expected), response.get("requestedSettings"));
+        assertFalse(response.has("requestId"));
+    }
+
+    @Test
     public void settingsFailuresAlwaysReachThePageForBothSettingsEntryPoints() throws Exception {
         for (String type : new String[]{"codex_update_settings", "set_codex_approval_preset"}) {
             CodexSDKBridge bridge = new CodexSDKBridge() {
@@ -246,7 +349,13 @@ public class CodexInteractionHandlerTest {
         assertNotNull(partialNativeUpdate);
         assertEquals("default", partialNativeUpdate.get("permissionMode").getAsString());
         assertEquals("workspace-write", partialNativeUpdate.get("sandboxSelection").getAsString());
-        assertNotNull(callbacks.results.poll(5, TimeUnit.SECONDS));
+        assertEquals("user", partialNativeUpdate.get("sandboxSource").getAsString());
+        JsonObject nativeReply = callbacks.results.poll(5, TimeUnit.SECONDS);
+        assertNotNull(nativeReply);
+        assertEquals("codex_update_settings", nativeReply.get("requestType").getAsString());
+        assertFalse(nativeReply.has("requestId"));
+        assertEquals(JsonParser.parseString("{\"sandboxSelection\":\"workspace-write\",\"sandboxSource\":\"user\"}"),
+                nativeReply.get("requestedSettings"));
 
         handler.handle("execute_codex_plan",
                 "{\"requestId\":\"plan-1\",\"threadId\":\"root\",\"planItemId\":\"plan-item\",\"planText\":\"Create a.txt\"}");

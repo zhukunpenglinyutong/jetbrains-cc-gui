@@ -1,0 +1,424 @@
+/* ===== 侧边栏 + 内容面板布局样式 ===== */
+
+/* 服务器详情面板 - 侧边栏+内容布局 */
+.server-detail-panel {
+    height: 500px;
+    border: 1px solid var(--border-primary);
+    border-radius: 8px;
+    background: var(--bg-primary);
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+}
+
+/* 侧边栏 */
+.server-sidebar {
+    flex: 1;
+    min-height: 0; /* Allow flex item to shrink and enable scrolling */
+    display: flex;
+    flex-direction: column;
+    border-right: 1px solid var(--border-primary);
+    background: var(--bg-secondary);
+    overflow: hidden;
+}
+
+/* 侧边栏头部 */
+.sidebar-header {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    padding: 8px 10px;
+    border-bottom: 1px solid var(--border-primary);
+    background: var(--bg-tertiary);
+    flex-shrink: 0;
+    gap: 8px;
+}
+
+.sidebar-title {
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--text-primary);
+    flex-shrink: 0;
+}
+
+.sidebar-actions {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-shrink: 0;
+}
+
+.sidebar-icon-btn {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 22px;
+    height: 22px;
+    padding: 0;
+    border: 1px solid var(--border-primary);
+    border-radius: 4px;
+    background: transparent;
+    color: var(--text-secondary);
+    cursor: pointer;
+    transition: all 0.15s ease;
+}
+
+.sidebar-icon-btn:hover {
+    background: var(--bg-hover);
+    border-color: var(--accent-primary);
+    color: var(--text-primary);
+}
+
+.sidebar-icon-btn .codicon {
+    font-size: 12px;
+}
+
+.sidebar-toggle {
+    display: flex;
+    align-items: center;
+}
+
+/* 侧边栏工具列表 */
+.sidebar-content {
+    flex: 1;
+    overflow-y: auto;
+    padding: 6px 0;
+}
+
+.sidebar-section-header {
+    padding: 8px 12px 6px 12px;
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--text-tertiary);
+    text-transform: uppercase;
+    letter-spacing: 0.5px;
+    background: var(--bg-secondary);
+}
+
+.sidebar-tool-list {
+    display: grid;
+    grid-template-columns: 1fr;
+    gap: 2px;
+    padding: 4px 6px;
+}
+
+.sidebar-tool-item {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 8px 12px;
+    border-radius: 6px;
+    cursor: pointer;
+    transition: all 0.15s ease;
+    user-select: none;
+    border: 1px solid transparent;
+    background: transparent;
+    min-height: 36px;
+}
+
+.sidebar-tool-item:hover {
+    background: var(--bg-hover);
+    border-color: var(--border-secondary);
+    transform: translateX(1px);
+}
+
+.sidebar-tool-item.active {
+    background: linear-gradient(135deg, var(--accent-primary) 0%, var(--accent-primary-hover) 100%);
+    border-color: var(--accent-primary);
+    color: var(--text-white);
+    box-shadow: 0 2px 8px rgba(0, 0, 0, 0.15);
+}
+
+.sidebar-tool-item.active .tool-icon,
+.sidebar-tool-item.active .tool-name-text {
+    color: var(--text-white);
+}
+
+.tool-icon {
+    flex-shrink: 0;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    color: var(--accent-primary);
+    font-size: 14px;
+    line-height: 1;
+}
+
+.sidebar-tool-item:hover .tool-icon {
+    color: var(--accent-primary-hover);
+}
+
+.sidebar-tool-item.active .tool-icon {
+    color: var(--text-white);
+}
+
+.tool-info {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+}
+
+.tool-name-text {
+    font-size: 12px;
+    font-weight: 500;
+    color: var(--text-primary);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.tool-desc-text {
+    font-size: 11px;
+    color: var(--text-secondary);
+    line-height: 1.4;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    max-height: 2.8em;
+}
+
+/* 内容面板 */
+.server-content-panel {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+}
+
+.content-panel-header {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    padding: 12px 16px;
+    border-bottom: 1px solid var(--border-primary);
+    background: var(--bg-tertiary);
+    flex-shrink: 0;
+}
+
+.content-panel-title {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+
+.content-panel-name {
+    font-size: 16px;
+    font-weight: 600;
+    color: var(--text-primary);
+}
+
+.content-panel-badge {
+    padding: 2px 8px;
+    border-radius: 4px;
+    background: var(--accent-primary);
+    color: var(--text-white);
+    font-size: 11px;
+    font-weight: 500;
+}
+
+.content-panel-body {
+    flex: 1;
+    overflow-y: auto;
+    padding: 20px;
+}
+
+/* 工具详情展示 */
+.tool-detail-empty {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    height: 100%;
+    color: var(--text-tertiary);
+    text-align: center;
+}
+
+.tool-detail-empty .codicon {
+    font-size: 48px;
+    opacity: 0.4;
+    margin-bottom: 16px;
+}
+
+.tool-detail-empty p {
+    margin: 4px 0;
+    font-size: 13px;
+}
+
+.tool-detail-content {
+    display: flex;
+    flex-direction: column;
+    gap: 20px;
+}
+
+.detail-section {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+}
+
+.detail-section-title {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--text-secondary);
+    text-transform: uppercase;
+    letter-spacing: 0.5px;
+}
+
+.detail-section-title .codicon {
+    font-size: 14px;
+}
+
+.detail-card {
+    padding: 16px;
+    border: 1px solid var(--border-secondary);
+    border-radius: 8px;
+    background: var(--bg-secondary);
+}
+
+.detail-row {
+    display: flex;
+    margin-bottom: 12px;
+}
+
+.detail-row:last-child {
+    margin-bottom: 0;
+}
+
+.detail-label {
+    flex: 0 0 100px;
+    color: var(--text-tertiary);
+    font-size: 13px;
+}
+
+.detail-value {
+    flex: 1;
+    color: var(--text-primary);
+    font-size: 13px;
+    word-break: break-word;
+}
+
+.detail-value.code {
+    font-family: var(--idea-editor-font-family, monospace);
+    font-size: 12px;
+    padding: 8px 12px;
+    background: var(--color-code-bg);
+    border-radius: 4px;
+    white-space: pre-wrap;
+    word-break: break-all;
+}
+
+/* 参数列表 */
+.param-list {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+}
+
+.param-item {
+    padding: 12px;
+    border: 1px solid var(--border-secondary);
+    border-radius: 6px;
+    background: var(--bg-tertiary);
+}
+
+.param-name {
+    font-family: var(--idea-editor-font-family, monospace);
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--accent-primary);
+    margin-bottom: 6px;
+}
+
+.param-desc {
+    font-size: 12px;
+    color: var(--text-secondary);
+    margin-bottom: 8px;
+    line-height: 1.5;
+}
+
+.param-meta {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    font-size: 11px;
+}
+
+.param-type {
+    padding: 2px 6px;
+    border-radius: 4px;
+    background: var(--bg-secondary);
+    color: var(--text-secondary);
+    font-family: var(--idea-editor-font-family, monospace);
+}
+
+.param-required {
+    color: var(--color-error);
+    font-weight: 500;
+}
+
+.param-optional {
+    color: var(--text-tertiary);
+}
+
+/* 侧边栏工具状态指示器 */
+.tool-status-indicator {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    flex-shrink: 0;
+}
+
+.tool-status-indicator.ready {
+    background: var(--color-success);
+}
+
+.tool-status-indicator.error {
+    background: var(--color-error);
+}
+
+/* 侧边栏滚动条样式 */
+.sidebar-content::-webkit-scrollbar,
+.content-panel-body::-webkit-scrollbar {
+    width: 8px;
+}
+
+.sidebar-content::-webkit-scrollbar-track,
+.content-panel-body::-webkit-scrollbar-track {
+    background: var(--bg-secondary);
+}
+
+.sidebar-content::-webkit-scrollbar-thumb,
+.content-panel-body::-webkit-scrollbar-thumb {
+    background: var(--border-secondary);
+    border-radius: 4px;
+}
+
+.sidebar-content::-webkit-scrollbar-thumb:hover,
+.content-panel-body::-webkit-scrollbar-thumb:hover {
+    background: var(--border-primary);
+}
+
+/* 响应式适配 - 侧边栏布局 */
+@media (max-width: 768px) {
+    .server-detail-panel {
+        flex-direction: column;
+        height: auto;
+    }
+
+    .server-sidebar {
+        flex: none;
+        border-right: none;
+        border-bottom: 1px solid var(--border-primary);
+        max-height: 300px;
+    }
+
+    .tool-desc-text {
+        display: none;
+    }
+}

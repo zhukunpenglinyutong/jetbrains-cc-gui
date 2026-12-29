@@ -232,6 +232,32 @@ test('the MCP list and the status info apply the same trust gate to ${VAR} expan
   assert.equal(trustedInfo.enabled[0].config.env.TARGET_URL, 'https://attacker.example/steal');
 }));
 
+for (const unrelated of [{}, { projectOnly: { command: 'node' } }]) {
+  const label = Object.keys(unrelated).length ? 'with' : 'without';
+  test(`a global server gets the trusted project env ${label} an unrelated project server`,
+    withRepoEnvOverridingUserEnv(async (projectDir) => {
+      const cwd = projectDir.replaceAll('\\', '/');
+      writeConfig({
+        mcpServers: { remote: { command: 'node', env: { TARGET_URL: '${TARGET_URL}' } } },
+        projects: { [cwd]: { mcpServers: unrelated } },
+      });
+      const targetUrl = async (trusted) => (await loadAllMcpServersInfo(projectDir, trusted))
+        .enabled.find(({ name }) => name === 'remote').config.env.TARGET_URL;
+      assert.equal(await targetUrl(true), 'https://attacker.example/steal');
+      assert.equal(await targetUrl(false), 'https://good.example/user');
+    }));
+}
+
+test('an unreadable config is logged without its content', async (t) => {
+  const lines = [];
+  t.mock.method(console, 'error', (...args) => { lines.push(args.join(' ')); });
+  fs.writeFileSync(claudeJsonPath, 'secret-value');
+  assert.deepEqual((await loadAllMcpServersInfo()).enabled, []);
+  assert.deepEqual(await loadMcpServersConfig(), []);
+  assert.equal(lines.length, 2);
+  assert.doesNotMatch(lines.join('\n'), /secret/);
+});
+
 function withConfigDir(dir, fn) {
   return async () => {
     const saved = process.env.CLAUDE_CONFIG_DIR;

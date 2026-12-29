@@ -305,11 +305,12 @@ public class DetachedChatFrame extends JFrame {
             // Unregister from DetachedWindowManager
             DetachedWindowManager.unregisterDetached(this.project, this);
 
-            // Dispose the chat window (this will clean up all resources)
-            this.chatWindow.dispose();
-
             if (syncTabState && !this.project.isDisposed()) {
-                syncTabStateWithToolWindow();
+                this.chatWindow.closeTab();
+                com.github.claudecodegui.settings.TabStateService.getInstance(this.project)
+                        .onDetachedTabClosed(this.chatWindow.getDraftId());
+            } else {
+                this.chatWindow.dispose();
             }
 
             // Close this window
@@ -318,20 +319,6 @@ public class DetachedChatFrame extends JFrame {
             LOG.info("[DetachedChatFrame] Session disposed: " + originalTabName);
         } catch (Exception e) {
             LOG.error("[DetachedChatFrame] Error disposing session", e);
-        }
-    }
-
-    private void syncTabStateWithToolWindow() {
-        try {
-            ToolWindow toolWindow = ToolWindowManager.getInstance(this.project)
-                    .getToolWindow(ClaudeSDKToolWindow.TOOL_WINDOW_ID);
-            if (toolWindow != null) {
-                int actualCount = toolWindow.getContentManager().getContentCount();
-                com.github.claudecodegui.settings.TabStateService.getInstance(this.project)
-                        .saveTabCount(actualCount);
-            }
-        } catch (Exception e) {
-            LOG.warn("[DetachedChatFrame] Failed to sync tab state: " + e.getMessage());
         }
     }
 

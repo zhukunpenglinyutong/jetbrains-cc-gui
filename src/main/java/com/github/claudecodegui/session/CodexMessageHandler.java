@@ -1,6 +1,7 @@
 package com.github.claudecodegui.session;
 
 import com.github.claudecodegui.handler.CodexMessageConverter;
+import com.github.claudecodegui.provider.codex.CodexCliNoticeHistory;
 import com.github.claudecodegui.provider.common.MessageCallback;
 import com.github.claudecodegui.provider.common.SDKResult;
 import com.github.claudecodegui.session.ClaudeSession.Message;
@@ -328,6 +329,14 @@ public class CodexMessageHandler implements MessageCallback {
                     this.state.setCwd(cwd);
                 }
             }
+        }
+        // Preserve delivery to runtime subscribers even when the toast was shown in an earlier IDE run.
+        if ("nativeWarning".equals(stringProperty(event, "kind"))
+                && event.get("payload") instanceof JsonObject payload
+                && "cliVersionOutdated".equals(stringProperty(payload, "method"))
+                && CodexCliNoticeHistory.wasShown(stringProperty(payload, "version"), stringProperty(payload, "minimumVersion"))) {
+            payload.addProperty("noticeShown", true);
+            content = event.toString();
         }
         this.callbackHandler.notifyCodexRuntimeEvent(content);
     }

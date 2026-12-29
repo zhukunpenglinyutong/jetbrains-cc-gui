@@ -81,6 +81,8 @@ public class SettingsHandler extends BaseMessageHandler {
         "get_markdown_review_config",
         "set_markdown_review_config",
         "set_auto_open_file_enabled",
+        "get_selection_floating_toolbar",
+        "set_selection_floating_toolbar",
         "get_load_history_on_startup",
         "set_load_history_on_startup",
         "get_history_load_timeout",
@@ -162,11 +164,9 @@ public class SettingsHandler extends BaseMessageHandler {
         }, true);
     }
 
-    /**
-     * Unregister the theme change callback to prevent notifications to a disposed webview.
-     * Should be called when the owning ClaudeChatWindow is disposed.
-     */
+    /** Release subscriptions when the owning chat window is disposed. */
     public synchronized void dispose() {
+        projectConfigHandler.dispose();
         if (usageHandler != null) {
             usageHandler.dispose();
         }
@@ -190,6 +190,14 @@ public class SettingsHandler extends BaseMessageHandler {
 
     @Override
     public boolean handle(String type, String content) {
+        return handleModeAndProvider(type, content)
+                || handleEnvironmentAndUsage(type, content)
+                || ProjectSettingsRoutes.handle(projectConfigHandler, type, content)
+                || handleAppearanceAndLanguage(type, content)
+                || handleInputHistoryAndSound(type, content);
+    }
+
+    private boolean handleModeAndProvider(String type, String content) {
         switch (type) {
             // Permission mode
             case "get_mode":
@@ -220,6 +228,13 @@ public class SettingsHandler extends BaseMessageHandler {
             case "set_dsh_preset":
                 dshPresetHandler.handleSetDshPreset(content);
                 return true;
+            default:
+                return false;
+        }
+    }
+
+    private boolean handleEnvironmentAndUsage(String type, String content) {
+        switch (type) {
             // Node path
             case "get_node_path":
                 nodePathHandler.handleGetNodePath();
@@ -249,148 +264,13 @@ public class SettingsHandler extends BaseMessageHandler {
             case "get_codex_subscription_quota":
                 this.codexSubscriptionQuotaHandler.handleGetCodexSubscriptionQuota(content);
                 return true;
-            case "get_working_directory":
-                projectConfigHandler.handleGetWorkingDirectory();
-                return true;
-            case "set_working_directory":
-                projectConfigHandler.handleSetWorkingDirectory(content);
-                return true;
-            case "get_editor_font_config":
-                projectConfigHandler.handleGetEditorFontConfig();
-                return true;
-            case "get_ui_font_config":
-                projectConfigHandler.handleGetUiFontConfig();
-                return true;
-            case "set_ui_font_config":
-                projectConfigHandler.handleSetUiFontConfig(content);
-                return true;
-            case "set_font_size_level":
-                this.projectConfigHandler.handleSetFontSizeLevel(content);
-                return true;
-            case "set_chat_zoom":
-                this.projectConfigHandler.handleSetChatZoom(content);
-                return true;
-            case "reset_page_zoom":
-                this.projectConfigHandler.handleResetPageZoom(content);
-                return true;
-            case "reset_pinch_zoom":
-                this.projectConfigHandler.handleResetPinchZoom();
-                return true;
-            case "browse_ui_font_file":
-                projectConfigHandler.handleBrowseUiFontFile();
-                return true;
-            case "get_code_font_config":
-                projectConfigHandler.handleGetCodeFontConfig();
-                return true;
-            case "set_code_font_config":
-                projectConfigHandler.handleSetCodeFontConfig(content);
-                return true;
-            case "browse_code_font_file":
-                projectConfigHandler.handleBrowseCodeFontFile();
-                return true;
-            case "get_streaming_enabled":
-                projectConfigHandler.handleGetStreamingEnabled();
-                return true;
-            case "set_streaming_enabled":
-                projectConfigHandler.handleSetStreamingEnabled(content);
-                return true;
-            case "get_codex_sandbox_mode":
-                projectConfigHandler.handleGetCodexSandboxMode();
-                return true;
-            case "set_codex_sandbox_mode":
-                projectConfigHandler.handleSetCodexSandboxMode(content);
-                return true;
-            case "get_send_shortcut":
-                projectConfigHandler.handleGetSendShortcut();
-                return true;
-            case "set_send_shortcut":
-                projectConfigHandler.handleSetSendShortcut(content);
-                return true;
-            case "get_auto_open_file_enabled":
-                projectConfigHandler.handleGetAutoOpenFileEnabled();
-                return true;
-            case "get_markdown_review_config":
-                projectConfigHandler.handleGetMarkdownReviewConfig();
-                return true;
-            case "set_markdown_review_config":
-                projectConfigHandler.handleSetMarkdownReviewConfig(content);
-                return true;
-            case "set_auto_open_file_enabled":
-                projectConfigHandler.handleSetAutoOpenFileEnabled(content);
-                return true;
-            case "get_load_history_on_startup":
-                projectConfigHandler.handleGetLoadHistoryOnStartup();
-                return true;
-            case "set_load_history_on_startup":
-                projectConfigHandler.handleSetLoadHistoryOnStartup(content);
-                return true;
-            case "get_history_load_timeout":
-                projectConfigHandler.handleGetHistoryLoadTimeout();
-                return true;
-            case "set_history_load_timeout":
-                projectConfigHandler.handleSetHistoryLoadTimeout(content);
-                return true;
-            case "get_permission_dialog_timeout":
-                projectConfigHandler.handleGetPermissionDialogTimeout();
-                return true;
-            case "set_permission_dialog_timeout":
-                projectConfigHandler.handleSetPermissionDialogTimeout(content);
-                return true;
-            case "get_gemini_idle_reap_minutes":
-                projectConfigHandler.handleGetGeminiIdleReapMinutes();
-                return true;
-            case "set_gemini_idle_reap_minutes":
-                projectConfigHandler.handleSetGeminiIdleReapMinutes(content);
-                return true;
-            case "get_commit_generation_enabled":
-                projectConfigHandler.handleGetCommitGenerationEnabled();
-                return true;
-            case "set_commit_generation_enabled":
-                projectConfigHandler.handleSetCommitGenerationEnabled(content);
-                return true;
-            case "get_session_git_repository_matching_enabled":
-                projectConfigHandler.handleGetSessionGitRepositoryMatchingEnabled();
-                return true;
-            case "set_session_git_repository_matching_enabled":
-                projectConfigHandler.handleSetSessionGitRepositoryMatchingEnabled(content);
-                return true;
-            case "get_status_bar_widget_enabled":
-                projectConfigHandler.handleGetStatusBarWidgetEnabled();
-                return true;
-            case "set_status_bar_widget_enabled":
-                projectConfigHandler.handleSetStatusBarWidgetEnabled(content);
-                return true;
+            default:
+                return false;
+        }
+    }
 
-            case "get_task_completion_notification_enabled":
-                projectConfigHandler.handleGetTaskCompletionNotificationEnabled();
-                return true;
-            case "set_task_completion_notification_enabled":
-                projectConfigHandler.handleSetTaskCompletionNotificationEnabled(content);
-                return true;
-            case "get_ask_user_question_notification_enabled":
-                projectConfigHandler.handleGetAskUserQuestionNotificationEnabled();
-                return true;
-            case "set_ask_user_question_notification_enabled":
-                projectConfigHandler.handleSetAskUserQuestionNotificationEnabled(content);
-                return true;
-            case "get_system_notification_only_when_unfocused":
-                projectConfigHandler.handleGetSystemNotificationOnlyWhenUnfocused();
-                return true;
-            case "set_system_notification_only_when_unfocused":
-                projectConfigHandler.handleSetSystemNotificationOnlyWhenUnfocused(content);
-                return true;
-            case "get_ask_user_question_sound_notification_enabled":
-                projectConfigHandler.handleGetAskUserQuestionSoundNotificationEnabled();
-                return true;
-            case "set_ask_user_question_sound_notification_enabled":
-                projectConfigHandler.handleSetAskUserQuestionSoundNotificationEnabled(content);
-                return true;
-            case "get_ai_title_generation_enabled":
-                projectConfigHandler.handleGetAiTitleGenerationEnabled();
-                return true;
-            case "set_ai_title_generation_enabled":
-                projectConfigHandler.handleSetAiTitleGenerationEnabled(content);
-                return true;
+    private boolean handleAppearanceAndLanguage(String type, String content) {
+        switch (type) {
             case "get_ide_theme":
                 projectConfigHandler.handleGetIdeTheme();
                 return true;
@@ -402,30 +282,20 @@ public class SettingsHandler extends BaseMessageHandler {
                     context.syncIdeBackground(Boolean.valueOf(content));
                 }
                 return true;
-            case "get_commit_prompt":
-                projectConfigHandler.handleGetCommitPrompt();
+            // User language preference
+            case "set_user_language":
+                handleSetUserLanguage(content);
                 return true;
-            case "set_commit_prompt":
-                projectConfigHandler.handleSetCommitPrompt(content);
+            case "clear_user_language":
+                handleClearUserLanguage();
                 return true;
-            case "get_commit_ai_config":
-                projectConfigHandler.handleGetCommitAiConfig();
-                return true;
-            case "set_commit_ai_config":
-                projectConfigHandler.handleSetCommitAiConfig(content);
-                return true;
-            case "get_prompt_enhancer_config":
-                projectConfigHandler.handleGetPromptEnhancerConfig();
-                return true;
-            case "set_prompt_enhancer_config":
-                projectConfigHandler.handleSetPromptEnhancerConfig(content);
-                return true;
-            case "get_project_commit_prompt":
-                projectConfigHandler.handleGetProjectCommitPrompt();
-                return true;
-            case "set_project_commit_prompt":
-                projectConfigHandler.handleSetProjectCommitPrompt(content);
-                return true;
+            default:
+                return false;
+        }
+    }
+
+    private boolean handleInputHistoryAndSound(String type, String content) {
+        switch (type) {
             // Input history
             case "record_input_history":
                 inputHistoryHandler.handleRecordInputHistory(content);
@@ -457,13 +327,6 @@ public class SettingsHandler extends BaseMessageHandler {
                 return true;
             case "browse_sound_file":
                 soundSettingsHandler.handleBrowseSoundFile();
-                return true;
-            // User language preference
-            case "set_user_language":
-                handleSetUserLanguage(content);
-                return true;
-            case "clear_user_language":
-                handleClearUserLanguage();
                 return true;
             default:
                 return false;

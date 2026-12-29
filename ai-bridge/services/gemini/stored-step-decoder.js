@@ -284,7 +284,10 @@ export function checkpointTimestampMs(payload) {
     return found ? onMatch(found) : null;
   };
   const stampBlob = nested(buf, 5, (stepBlob) => nested(stepBlob, 1, (stamp) => stamp));
-  if (!stampBlob) return null;
+  return stampBlob ? timestampMs(stampBlob) : null;
+}
+
+function timestampMs(stampBlob) {
   let seconds = 0;
   let nanos = 0;
   let i = 0;
@@ -489,6 +492,31 @@ export function extractStepToolCalls(stepType, payload) {
     // Keep whatever parsed cleanly
   }
   return calls;
+}
+
+/** Only TaskDetails identifies a background job. A wait threshold alone does not. */
+export function decodeBackgroundTask(details, payload, callIds) {
+  if (!(details instanceof Uint8Array)) return null;
+  const call = extractStepToolCalls(132, payload)[0];
+  if (callIds && !callIds.has(call?.callId)) return null;
+  let taskId = '';
+  let description = '';
+  let title = '';
+  let startedAt;
+  walkLengthDelimited(details, (field, bytes) => {
+    if (field === 1) taskId = decodeUtf8Text(bytes);
+    if (field === 4) description = decodeUtf8Text(bytes);
+    if (field === 7) title = decodeUtf8Text(bytes);
+    if (field === 8) startedAt = timestampMs(bytes) ?? undefined;
+  });
+  if (!taskId) return null;
+  const summary = call?.input.toolSummary;
+  return {
+    task_id: taskId,
+    task_type: call?.name || 'task',
+    description: title || (typeof summary === 'string' && summary.trim()) || description || taskId,
+    started_at: startedAt,
+  };
 }
 
 function consumesEntireProtobufMessage(buf) {

@@ -234,7 +234,7 @@ export const MessageItem = memo(function MessageItem({
     });
   }
 
-  const groupedBlocks = useMemo(() => layout?.groups ?? groupBlocks(bubbleBlocks), [layout, bubbleBlocks]);
+  const groupedBlocks = useMemo(() => layout?.groups ?? groupBlocks(bubbleBlocks, currentProvider), [layout, bubbleBlocks, currentProvider]);
 
   // Register user message DOM node for anchor navigation
   // Must be called before any early returns to satisfy React hooks rules

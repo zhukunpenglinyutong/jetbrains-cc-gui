@@ -60,6 +60,16 @@
     "quiet": {
       "name": "Sonar solo fuera del IDE"
     },
+    "selectionToolbar": {
+      "name": "Mostrar la barra de herramientas al seleccionar código",
+      "keywords": "barra flotante acciones rápidas editor Send to CC GUI Ask CC GUI",
+      "hint": "Solo para el proyecto actual",
+      "off": "El código queda seleccionado sin que aparezca la barra de CC GUI.",
+      "on": "Envía una referencia al código seleccionado o haz una pregunta a CC GUI.",
+      "note": "El menú contextual del editor y los atajos de teclado siguen disponibles.",
+      "send": "Enviar a CC GUI",
+      "ask": "Preguntar a CC GUI"
+    },
     "diff": {
       "name": "Expandir diferencias"
     },
@@ -518,7 +528,15 @@
     "backgroundTasksActive_one": "{{count}} en ejecución",
     "backgroundTasksActive_other": "{{count}} en ejecución",
     "backgroundTasksStopAfterAnswer": "Se puede detener al terminar la respuesta",
+    "backgroundTaskActions": {
+      "kill": "Detener tarea",
+      "send_input": "Enviar entrada",
+      "status": "Estado de la tarea",
+      "list": "Lista de tareas"
+    },
     "backgroundTaskDetails": {
+      "waiting": "En espera",
+      "background": "Tiempo en segundo plano",
       "type": "Tipo",
       "taskId": "ID de tarea",
       "runId": "ID de ejecución",
@@ -526,6 +544,7 @@
       "elapsed": "En ejecución"
     },
     "backgroundTaskTypes": {
+      "schedule": "Tarea programada",
       "local_bash": "Comando",
       "local_agent": "Subagente",
       "remote_agent": "Agente remoto",
@@ -1754,6 +1773,7 @@
       "queued": "En cola: {{count}}"
     },
     "timedOut": "Tiempo agotado",
+    "receiptGroup": "{{count}} registros de permisos",
     "allowSession": "Permitir en esta sesión",
     "dialogTitle": "Solicitud de permiso",
     "allow": "Permitir una vez",
@@ -1767,6 +1787,9 @@
       "Read": "Leer archivo",
       "ReadBatch": "Leer archivos en lote",
       "Bash": "Ejecutar comando",
+      "codexCommandExecution": "Ejecutar comando",
+      "codexFileChange": "Editar archivos",
+      "codexPermissions": "Permisos adicionales",
       "TodoWrite": "Escribir tarea",
       "TodoRead": "Leer tarea",
       "WebSearch": "Búsqueda web",
@@ -1777,9 +1800,14 @@
     },
     "userCancelled": "Permission request cancelled",
     "previewUnavailable": "Native file preview is unavailable. You can deny or cancel this request.",
-    "requestedPermissions": "Requested native permissions",
-    "allowWithRule": "Allow with this command rule",
-    "allowWithNetworkRule": "Allow with this network rule",
+    "requestedPermissions": "Permisos nativos solicitados",
+    "allowWithRule": "Permitir con esta regla de comandos",
+    "allowWithNetworkRule": "Permitir con esta regla de red",
+    "denyWithNetworkRule": "Denegar con esta regla de red",
+    "scopeNetwork": "Red",
+    "scopeRead": "Sistema de archivos (lectura)",
+    "scopeWrite": "Sistema de archivos (escritura)",
+    "scopeNone": "Sin acceso adicional",
     "codexDeliveryRetry": "Codex no recibió tu elección ({{error}}). Vuelve a elegir.",
     "codexDeliveryFailed": "Codex no recibió tu elección ({{error}}). Si la conversación no continúa, pulsa Detener y vuelve a enviar el mensaje.",
     "codexDeliveryUnconfirmed": "Codex aún no ha confirmado tu elección ({{error}}). Puede que todavía se aplique, así que no respondas de nuevo; si la conversación no continúa, pulsa Detener y vuelve a enviar el mensaje."
@@ -2137,7 +2165,19 @@
     "statusConnected": "Connected",
     "statusFailed": "Connection Failed",
     "statusNeedsAuth": "Needs Authentication",
-    "needsAuthHint": "Ejecuta /mcp en Claude Code para iniciar sesión y, después, actualiza el estado del servidor.",
+    "needsAuthHint": "Ejecuta /mcp en Claude Code para iniciar sesión. Si ya la has iniciado, envía un mensaje en el chat de esta pestaña y actualiza enseguida el estado del servidor.",
+    "errors": {
+      "access_unconfirmed": "El servidor está conectado, pero no se pudo confirmar su lista de herramientas. Actualiza para volver a intentarlo.",
+      "auth_required": "El servidor requiere iniciar sesión. Inicia sesión y actualiza.",
+      "connection_failed": "No se pudo conectar con el servidor. Comprueba su dirección y tu red y, después, actualiza.",
+      "http": "El servidor respondió con HTTP {{status}}. Comprueba el servidor y sus credenciales y, después, actualiza.",
+      "invalid_config": "La configuración del servidor no es válida. Corrígela y actualiza.",
+      "invalid_response": "El servidor envió una respuesta no válida. Actualiza para volver a intentarlo.",
+      "process_failed": "El proceso del servidor no se inició o se detuvo antes de tiempo. Comprueba su comando y actualiza.",
+      "server_error": "El servidor informó de un error. Actualiza para volver a intentarlo.",
+      "timeout": "El servidor no respondió a tiempo. Actualiza para volver a intentarlo.",
+      "unknown": "La comprobación del servidor falló. Actualiza para volver a intentarlo."
+    },
     "statusPending": "Connecting...",
     "statusUnknown": "Unknown",
     "errorDetails": "Error Details",

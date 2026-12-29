@@ -1,7 +1,8 @@
-import { useCallback, useState } from 'react';
+import { createElement, useCallback, useState } from 'react';
 import { act, cleanup, renderHook } from '@testing-library/react';
 import { useChatInputTextPipeline } from './useChatInputTextPipeline.js';
 import { useControlledValueSync } from './useControlledValueSync.js';
+import { RecoveredAttachments, type RecoveredDraft } from './useAttachmentPersistence.js';
 
 function createEditable() {
   const el = document.createElement('div');
@@ -28,6 +29,80 @@ describe('useControlledValueSync', () => {
     document.body.innerHTML = '';
     vi.restoreAllMocks();
     vi.useRealTimers();
+  });
+
+  it.each([
+    { before: '', current: '', after: 'restored', expected: 'restored' },
+    { before: 'live', current: 'live', after: 'live\n\nsaved', expected: 'live\n\nsaved' },
+    { before: 'live', current: 'new edit', after: 'live\n\nsaved', expected: 'new edit' },
+    { before: 'live', current: 'live', after: 'live\n\nsaved', composing: true, expected: 'live' },
+  ])('only syncs a focused recovery over the exact captured text ($expected)', ({ before, current, after, composing, expected }) => {
+    const editable = createEditable();
+    editable.tabIndex = 0;
+    editable.focus();
+    editable.innerText = current;
+    const cancelPendingInput = vi.fn();
+    const invalidateImagePastes = vi.fn();
+    const isComposingRef = { current: !!composing };
+    const recovery = { current: [], text: { before, after } };
+    const { rerender } = renderHook(({ value }: { value: string }) => {
+      useControlledValueSync({
+        value,
+        editableRef: { current: editable },
+        isComposingRef,
+        getTextContent: () => editable.innerText,
+        setHasContent: vi.fn(),
+        adjustHeight: vi.fn(),
+        invalidateCache: vi.fn(),
+        cancelPendingInput,
+        invalidateImagePastes,
+      });
+    }, {
+      wrapper: ({ children }) => createElement(RecoveredAttachments.Provider, { value: recovery }, children),
+      initialProps: { value: after },
+    });
+
+    // Happy DOM omits line breaks from innerText when reading back adjacent BRs.
+    expect(editable.innerHTML).toBe(expected.replaceAll('\n', '<br>'));
+    expect(document.activeElement).toBe(editable);
+    expect(invalidateImagePastes).not.toHaveBeenCalled();
+    expect(cancelPendingInput).toHaveBeenCalledTimes(expected === after ? 1 : 0);
+    // A later render must not overwrite another edit, even if it matches the old value.
+    editable.innerText = before;
+    isComposingRef.current = false;
+    rerender({ value: after });
+    expect(editable.innerText).toBe(before);
+  });
+
+  it.each(['typed while merging', ''])('keeps the edit "%s" after losing focus before recovery commits', current => {
+    const editable = createEditable();
+    editable.tabIndex = 0;
+    editable.innerText = 'live';
+    const cancelPendingInput = vi.fn();
+    const recovery: RecoveredDraft = { current: [] };
+    const { rerender } = renderHook(({ value }) => {
+      useControlledValueSync({
+        value,
+        editableRef: { current: editable },
+        isComposingRef: { current: false },
+        getTextContent: () => editable.innerText,
+        setHasContent: vi.fn(),
+        adjustHeight: vi.fn(),
+        invalidateCache: vi.fn(),
+        cancelPendingInput,
+      });
+    }, {
+      wrapper: ({ children }) => createElement(RecoveredAttachments.Provider, { value: recovery }, children),
+      initialProps: { value: 'live' },
+    });
+
+    editable.focus();
+    recovery.text = { before: 'live', after: 'live\n\nsaved' };
+    editable.innerText = current;
+    editable.blur();
+    rerender({ value: recovery.text.after });
+    expect(editable.innerText).toBe(current);
+    expect(cancelPendingInput).not.toHaveBeenCalled();
   });
 
   it('syncs external value into DOM when changed', () => {

@@ -6,6 +6,7 @@ import com.github.claudecodegui.skill.OmpSlashCommandService;
 import com.github.claudecodegui.skill.SlashCommandRegistry;
 import com.github.claudecodegui.i18n.ClaudeCodeGuiBundle;
 import com.github.claudecodegui.settings.CodemossSettingsService;
+import com.github.claudecodegui.ui.editor.SelectionFloatingToolbarController;
 import com.github.claudecodegui.action.SendShortcutSync;
 import com.github.claudecodegui.util.FontConfigService;
 import com.github.claudecodegui.util.ThemeConfigService;
@@ -20,6 +21,7 @@ import com.intellij.openapi.fileChooser.FileChooserDescriptor;
 import com.intellij.openapi.vfs.LocalFileSystem;
 import com.intellij.openapi.vfs.VirtualFile;
 import com.intellij.ui.jcef.JBCefBrowser;
+import com.intellij.util.messages.MessageBusConnection;
 import org.cef.browser.CefBrowser;
 
 import java.io.IOException;
@@ -43,6 +45,8 @@ public class ProjectConfigHandler {
     private final CodemossSettingsService settingsService;
     private final Gson gson = new Gson();
     private final java.util.function.Consumer<Runnable> uiDispatcher;
+    private MessageBusConnection toolbarConnection;
+    private boolean disposed;
 
     public ProjectConfigHandler(HandlerContext context) {
         this(context, callback -> ApplicationManager.getApplication().invokeLater(callback));
@@ -52,6 +56,14 @@ public class ProjectConfigHandler {
         this.context = context;
         this.settingsService = context.getSettingsService();
         this.uiDispatcher = uiDispatcher;
+    }
+
+    synchronized void dispose() {
+        disposed = true;
+        if (toolbarConnection != null) {
+            toolbarConnection.disconnect();
+            toolbarConnection = null;
+        }
     }
 
     // ---- Internal helpers --------------------------------------------------
@@ -370,6 +382,39 @@ public class ProjectConfigHandler {
             settingsService::setAutoOpenFileEnabled,
             "window.updateAutoOpenFileEnabled",
             "Failed to save auto open file config");
+    }
+
+    public void handleGetSelectionFloatingToolbar() {
+        uiDispatcher.accept(() -> syncSelectionToolbar(null));
+    }
+
+    public void handleSetSelectionFloatingToolbar(String content) {
+        if ("true".equals(content) || "false".equals(content)) {
+            uiDispatcher.accept(() -> syncSelectionToolbar(Boolean.valueOf(content)));
+        }
+    }
+
+    /** Subscribe on the first request so menu changes also reach open settings in other tabs. */
+    private synchronized void syncSelectionToolbar(Boolean choice) {
+        var project = context.getProject();
+        if (disposed || context.isDisposed() || project == null || project.isDisposed()) {
+            return;
+        }
+        var toolbar = project.getService(SelectionFloatingToolbarController.class);
+        if (toolbarConnection == null) {
+            toolbarConnection = project.getMessageBus().connect();
+            toolbarConnection.subscribe(SelectionFloatingToolbarController.ENABLED_CHANGED,
+                    () -> publishSelectionToolbar(toolbar));
+        }
+        if (choice == null || choice == toolbar.isEnabled()) {
+            publishSelectionToolbar(toolbar);
+        } else {
+            toolbar.setEnabled(choice);
+        }
+    }
+
+    private void publishSelectionToolbar(SelectionFloatingToolbarController toolbar) {
+        context.executeJavaScriptQueued("window.onSelectionFloatingToolbarChanged?.(" + toolbar.isEnabled() + ");");
     }
 
     public void handleGetLoadHistoryOnStartup() {

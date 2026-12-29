@@ -24,6 +24,7 @@ type QueueTestWindow = Window & typeof globalThis & {
   __steer?: { steerId: string; sessionId: string };
   __interrupts: number;
   __sentAttachments: Array<Array<{ data: string }>>;
+  __attachmentSubmissionId?: string;
   sendToJava?: (message: string) => void;
 };
 
@@ -103,10 +104,11 @@ test.beforeEach(async ({ page }) => {
       }
       if (message.startsWith('send_message_with_attachments:')) {
         const payload = JSON.parse(message.slice('send_message_with_attachments:'.length)) as {
-          text: string; attachments: Array<{ data: string }>;
+          text: string; clientMessageId: string; attachments: Array<{ data: string }>;
         };
         bridge.__sentMessages.push(payload.text);
         bridge.__sentAttachments.push(payload.attachments);
+        bridge.__attachmentSubmissionId = payload.clientMessageId;
       }
       if (message.startsWith('get_session_suppliers:')) {
         const request = JSON.parse(message.slice('get_session_suppliers:'.length));
@@ -261,6 +263,37 @@ test('repeated prompts retain their own attachment labels after a full refresh',
     [first, { type: 'assistant', content: 'OK' }, second, { type: 'assistant', content: 'Done' }]);
   await expect(page.locator('.message .message-content').last()).toHaveText('Done');
   await expect(labels).toHaveText(['A.txt', 'B.txt']);
+});
+
+test('stopping during preflight restores the attachment and waits for explicit retry', async ({ page }) => {
+  await page.evaluate(() => window.setSessionId!('files'));
+  await page.locator('input.hidden-file-input').setInputFiles({
+    name: 'first.txt', mimeType: 'text/plain', buffer: Buffer.from('original content'),
+  });
+  await expect(page.locator('.attachment-item')).toHaveCount(1);
+  await editable(page).fill('first');
+  await editable(page).press('Enter');
+  await expect.poll(() => sentMessages(page)).toEqual(['first']);
+  await queueMessage(page, 'second');
+  await page.locator('.stop-button').click();
+  await expect.poll(() => page.evaluate(() => (window as QueueTestWindow).__interrupts)).toBe(1);
+  await page.evaluate(() => {
+    const id = (window as QueueTestWindow).__attachmentSubmissionId!;
+    window.showLoading!(false);
+    window.onSendPreflightResult!(id, 'cancelled');
+  });
+  await expect(page.locator('.queue-recovery')).toContainText('Paused · 2 pending');
+  expect(await sentMessages(page)).toEqual(['first']);
+  await page.getByRole('button', { name: 'Continue sending', exact: true }).click();
+  await expect.poll(() => sentMessages(page)).toEqual(['first', 'first']);
+  const files = await page.evaluate(() => (window as QueueTestWindow).__sentAttachments);
+  expect(files[1]).toEqual(files[0]);
+  await page.evaluate(() => {
+    window.onSendPreflightResult!((window as QueueTestWindow).__attachmentSubmissionId!, 'accepted');
+    window.onStreamStart!();
+    window.onStreamEnd!();
+  });
+  await expect.poll(() => sentMessages(page)).toEqual(['first', 'first', 'second']);
 });
 
 test('a session switch during deferred submit never sends the old draft into the new chat', async ({ page }) => {

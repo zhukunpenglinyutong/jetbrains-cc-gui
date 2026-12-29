@@ -38,9 +38,15 @@ public class PermissionService {
 
     private <T> CompletableFuture<T> observeFileDialog(JsonObject request, Supplier<CompletableFuture<T>> create,
                                                        SessionExecutionState.WaitReason reason) {
+        return observeFileDialog(request, create, reason, null);
+    }
+
+    private <T> CompletableFuture<T> observeFileDialog(JsonObject request, Supplier<CompletableFuture<T>> create,
+                                                       SessionExecutionState.WaitReason reason, PermissionExchange exchange) {
         SessionExecutionOwnership owner = currentOwner();
         String correlation = jsonString(request, "executionScope");
-        return SessionInteractionScope.forFileRequest(correlation, owner, () -> {
+        var denialTarget = exchange == null ? null : exchange.denialTarget();
+        return SessionInteractionScope.forFileRequest(correlation, owner, denialTarget, () -> {
             CompletableFuture<T> future = create.get();
             SessionExecutionOwnership matched = SessionInteractionScope.resolve(owner);
             if (matched != null && future != null) {
@@ -324,8 +330,9 @@ public class PermissionService {
         boolean acknowledge = request.has("acknowledgeDecision") && request.get("acknowledgeDecision").getAsBoolean();
         try {
             SessionExecutionOwnership owner = currentOwner();
-            boolean matched = SessionInteractionScope.matches(jsonString(request, "executionScope"), owner);
-            PermissionExchange exchange = new PermissionExchange(file, acknowledge, matched ? owner : null);
+            String scope = request.has("executionScope") ? jsonString(request, "executionScope") : "";
+            PermissionExchange exchange = new PermissionExchange(
+                    file, acknowledge, owner, scope, jsonString(request, "timestamp"));
             if (acknowledge) {
                 exchanges.add(exchange);
             }
@@ -478,7 +485,7 @@ public class PermissionService {
                                           String toolName, JsonObject inputs, PermissionExchange exchange, JsonObject request) {
         CompletableFuture<Integer> future = observeFileDialog(request,
                 () -> shower.showPermissionDialog(toolName, inputs, jsonString(request, "toolUseId")),
-                SessionExecutionState.WaitReason.PERMISSION);
+                SessionExecutionState.WaitReason.PERMISSION, exchange);
         exchange.watch(future, (value, error) -> answerPermission(exchange, requestId, toolName, inputs,
                 error == null && value != null ? resolveDecision(value) : PermissionResponse.DENY, false));
     }

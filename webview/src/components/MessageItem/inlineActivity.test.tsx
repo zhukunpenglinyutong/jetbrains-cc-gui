@@ -8,12 +8,16 @@ import { RequestJournalProvider, useRequestJournal, useSheetControl } from '../R
 import type { ClaudeContentBlock, ClaudeMessage, ToolResultBlock } from '../../types';
 import { openFile, sendBridgeEvent } from '../../utils/bridge';
 import { toolActivityExpandPreference } from '../../utils/toolActivityExpandPreference';
+import { receiveBackgroundTasks, resetBackgroundTasks } from '../../utils/backgroundTasks';
 import { groupBlocks } from './groupBlocks';
 
 vi.mock('../../utils/bridge', () => ({ openFile: vi.fn(), sendBridgeEvent: vi.fn() }));
 vi.mock('../MarkdownBlock', () => ({ default: ({ content }: {content: string}) => <p>{content}</p> }));
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key, i18n: { language: 'en' } }) }));
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  resetBackgroundTasks();
+});
 
 const tool = (id: string, name: string, input = {}): ClaudeContentBlock => ({ type: 'tool_use', id, name, input });
 const assistant = (...content: ClaudeContentBlock[]): ClaudeMessage => ({ type: 'assistant', raw: { content }, __turnId: 1 });
@@ -39,6 +43,93 @@ function Approval({ onClose }: { onClose: () => void }) {
 }
 
 describe('shared inline transcript', () => {
+  it.each([true, false])('keeps pending agy checks out of command groups with streaming=%s', live => {
+    const lookup = vi.fn(() => null);
+    const messages = [assistant(tool('run', 'run_command', { CommandLine: 'pwd' }),
+      tool('partial', 'manage_task'), tool('list', 'manage_task', { Action: 'list' }),
+      tool('check', 'manage_task', { Action: 'status' }), file)];
+    const { container } = render(view(messages, 'gemini', live, lookup));
+    expect(container.querySelectorAll('.activity-summary')).toHaveLength(1);
+    expect(container.querySelectorAll('.activity-row')).toHaveLength(2);
+    expect(container.querySelector('.inline-tool')).toBeNull();
+  });
+
+  it.each(['codex', 'gemini'])('retains failed bare and prefixed MCP calls on %s', provider => {
+    const messages = [assistant(tool('mcp', 'manage_task', { server: 'tracker', arguments: {} }),
+      tool('prefixed', 'mcp__tracker__manage_task'))];
+    const { container } = render(view(messages, provider, false, () => ({
+      type: 'tool_result', is_error: true, content: 'Tracker denied',
+    })));
+    expect(container.querySelectorAll('.tool-status-indicator.error')).toHaveLength(2);
+  });
+
+  it('shows failed checks arriving after the call and preserves task actions with a live list', () => {
+    receiveBackgroundTasks({ subtype: 'gemini_background_tasks_changed', session_id: 'one',
+      tasks: [{ task_id: 'job', task_type: 'run_command', description: 'Build' }] }, 'one');
+    const messages = [assistant(tool('check', 'manage_task', { Action: 'status' }),
+      tool('stop', 'manage_task', { Action: 'kill' }), tool('send', 'manage_task', { Action: 'send_input' }))];
+    const { container, rerender } = render(view(messages, 'gemini'));
+    expect(container.querySelectorAll('.inline-tool')).toHaveLength(2);
+    rerender(view(messages, 'gemini', true, id => ({
+      type: 'tool_result', is_error: id !== 'send', content: id === 'send' ? 'Sent' : 'Permission denied',
+    })));
+    expect(container.querySelectorAll('.tool-status-indicator.error')).toHaveLength(2);
+    expect(container.querySelectorAll('.tool-status-indicator.completed')).toHaveLength(1);
+    fireEvent.click(container.querySelectorAll('.task-header')[1]);
+    expect(container.textContent).toContain('Permission denied');
+    expect(container.textContent).not.toContain('Manage Task');
+  });
+
+  it('hides only the current task status and restores its receipt when another job replaces it', () => {
+    const messages = [assistant(tool('check', 'manage_task', { Action: 'status', TaskId: 'job' }))];
+    const { container } = render(view(messages, 'gemini', false, () => ({
+      type: 'tool_result', content: 'Task: job\nStatus: RUNNING',
+    })));
+    const showJob = (task_id: string) => act(() => {
+      receiveBackgroundTasks({ subtype: 'gemini_background_tasks_changed', session_id: 'one',
+        tasks: [{ task_id, task_type: 'run_command', description: 'Build' }] }, 'one');
+    });
+    expect(container.querySelectorAll('.inline-tool')).toHaveLength(1);
+    showJob('job');
+    expect(container.querySelector('.inline-tool')).toBeNull();
+    showJob('job-2');
+    fireEvent.click(container.querySelector('.task-header')!);
+    expect(container.textContent).toContain('Status: RUNNING');
+    showJob('job');
+    expect(container.querySelector('.inline-tool')).toBeNull();
+  });
+
+  it.each([
+    [{ Action: 'status', TaskId: 'old' }, 'Build finished, exit code 17'],
+    [{ Action: 'status', TaskId: 'job' }, 'Status: RUNNING\nBuild output'],
+    [{ Action: 'status' }, 'Build finished'],
+    [{ Action: 'list' }, 'Task: job\nStatus: RUNNING\nTask: old\nStatus: DONE'],
+  ] as const)('keeps the %j query receipt when the panel omits information', (input, content) => {
+    receiveBackgroundTasks({ subtype: 'gemini_background_tasks_changed', session_id: 'one',
+      tasks: [{ task_id: 'job', task_type: 'run_command', description: 'Build' }] }, 'one');
+    const messages = [assistant(tool('check', 'manage_task', input))];
+    const { container } = render(view(messages, 'gemini', false, () => ({ type: 'tool_result', content })));
+    fireEvent.click(container.querySelector('.task-header')!);
+    expect(container.textContent).toContain(content);
+  });
+
+  it('collapses a list only while every task and status matches the panel', () => {
+    const messages = [assistant(tool('check', 'manage_task', { Action: 'list' }))];
+    const { container } = render(view(messages, 'gemini', false, () => ({
+      type: 'tool_result', content: [{ type: 'text', text: 'Task: build\nStatus: RUNNING\nTask: timer\nStatus: WAITING' }],
+    })));
+    const update = (status: string) => act(() => {
+      receiveBackgroundTasks({ subtype: 'gemini_background_tasks_changed', session_id: 'one', tasks: [
+        { task_id: 'build', task_type: 'run_command', description: 'Build' },
+        { task_id: 'timer', task_type: 'schedule', description: 'Timer', status },
+      ] }, 'one');
+    });
+    update('waiting');
+    expect(container.querySelector('.inline-tool')).toBeNull();
+    update('running');
+    expect(container.querySelectorAll('.inline-tool')).toHaveLength(1);
+  });
+
   it.each([
     ['Bash', [assistant(search), assistant(command, text)]],
     ['Edit', [assistant(tool('e', 'Edit')), assistant(tool('c', 'Edit'), text)]],

@@ -15,12 +15,12 @@
 
 import { MCP_SSE_VERIFY_TIMEOUT } from './config.js';
 import { log } from './logger.js';
+import { McpError, errorFields, getErrorCode } from './mcp-errors.js';
 import {
   MCP_PROTOCOL_VERSION,
   MCP_CLIENT_INFO,
   resolveSseEndpointUrl,
   buildSseRequestContext,
-  httpResponseError,
   sanitizeUrlForLogging,
   waitForSseEvent,
   extractJsonRpcData,
@@ -42,7 +42,7 @@ export async function verifySseServerStatus(serverName, serverConfig) {
 
   const url = serverConfig.url;
   if (!url) {
-    return { ...result, status: 'failed', error: 'No URL specified for SSE server' };
+    return { ...result, status: 'failed', ...errorFields('invalid_config') };
   }
 
   log('info', '[MCP Verify] Verifying SSE server:', serverName,
@@ -63,7 +63,7 @@ export async function verifySseServerStatus(serverName, serverConfig) {
     });
 
     if (!sseResponse.ok) {
-      throw httpResponseError('SSE connection failed: HTTP ' + sseResponse.status, sseResponse.status);
+      throw new McpError(`http_${sseResponse.status}`);
     }
     if (!sseResponse.body) {
       throw new Error('SSE response has no readable body');
@@ -83,7 +83,7 @@ export async function verifySseServerStatus(serverName, serverConfig) {
     const rawEndpoint = typeof endpointEvent.data === 'string'
       ? endpointEvent.data : String(endpointEvent.data);
     const messageEndpoint = resolveSseEndpointUrl(rawEndpoint, url);
-    log('info', '[MCP Verify] SSE endpoint discovered:', messageEndpoint);
+    log('info', '[MCP Verify] SSE endpoint discovered:', serverName);
 
     // Step 3: POST initialize request to the discovered endpoint
     const initResponse = await fetch(messageEndpoint, {
@@ -103,7 +103,7 @@ export async function verifySseServerStatus(serverName, serverConfig) {
     });
 
     if (!initResponse.ok) {
-      throw httpResponseError('Initialize POST failed: HTTP ' + initResponse.status, initResponse.status);
+      throw new McpError(`http_${initResponse.status}`);
     }
 
     // Step 4: Read initialize response
@@ -121,9 +121,7 @@ export async function verifySseServerStatus(serverName, serverConfig) {
       data = extractJsonRpcData(initEvent, 'SSE init response');
     }
 
-    if (data?.error) {
-      throw new Error('Server error: ' + (data.error.message || JSON.stringify(data.error)));
-    }
+    if (data?.error) throw new McpError('server_error');
 
     // Step 4.5: Send initialized notification (required by MCP protocol)
     try {
@@ -145,16 +143,9 @@ export async function verifySseServerStatus(serverName, serverConfig) {
     }
     result.status = 'connected';
   } catch (error) {
-    if (error.name === 'AbortError') {
-      result.status = 'pending';
-      result.error = 'Connection timeout';
-      log('debug', '[MCP Verify] SSE server timeout:', serverName);
-    } else {
-      result.status = 'failed';
-      result.error = error.message;
-      if (error.httpStatus) result.httpStatus = error.httpStatus;
-      log('debug', '[MCP Verify] SSE server failed:', serverName, error.message);
-    }
+    result.status = 'failed';
+    Object.assign(result, errorFields(getErrorCode(error)));
+    log('debug', '[MCP Verify] SSE server failed:', serverName, result.errorCode, error.cause?.code ?? '');
   } finally {
     clearTimeout(timeoutId);
     controller.abort();

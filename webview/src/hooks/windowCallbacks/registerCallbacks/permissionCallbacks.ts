@@ -1,5 +1,6 @@
 import type { UseWindowCallbacksOptions } from '../../useWindowCallbacks';
 import { sendBridgeEvent } from '../../../utils/bridge';
+import { createCliNoticeGate } from './codexCliNotice';
 import type { AskUserQuestionRequest, Question } from '../../../components/AskUserQuestionDialog';
 import {
   CODEX_EMPTY_FORM_ALLOW_LABEL,
@@ -37,7 +38,12 @@ interface CodexRuntimeEnvelope {
     willRetry?: boolean;
     version?: string;
     minimumVersion?: string;
+    noticeShown?: boolean;
   };
+}
+
+function firstId(...values: unknown[]): string | undefined {
+  return values.find((value): value is string => typeof value === 'string' && value.trim().length > 0)?.trim();
 }
 
 function asRecord(value: unknown): Record<string, unknown> | null {
@@ -201,17 +207,8 @@ function buildMcpQuestionRequest(
 }
 
 export function registerPermissionCallbacks(options: PermissionCallbacks, getTranslation?: () => UseWindowCallbacksOptions['t']): void {
-  const shownOneShotWarnings = new Set<string>();
-  /** @returns false when this warning was already shown. */
-  const rememberOneShotWarning = (key: string) => {
-    if (shownOneShotWarnings.has(key)) return false;
-    shownOneShotWarnings.add(key);
-    if (shownOneShotWarnings.size > 64) {
-      const oldest = shownOneShotWarnings.values().next().value;
-      if (oldest !== undefined) shownOneShotWarnings.delete(oldest);
-    }
-    return true;
-  };
+  const cliNoticeGate = createCliNoticeGate();
+  let runtimeGeneration = 0;
   const {
     openPermissionDialog,
     openAskUserQuestionDialog,
@@ -267,6 +264,7 @@ export function registerPermissionCallbacks(options: PermissionCallbacks, getTra
       window.dispatchEvent(new CustomEvent('codex-runtime-event', { detail: event }));
       if (options.currentProviderRef.current === 'codex' && (event.kind === 'runtimeReset'
           || (event.kind === 'runtimeStateChanged' && ['failed', 'stopped'].includes(String(event.payload?.state))))) {
+        runtimeGeneration++;
         options.resetSteerCapabilities?.();
       }
       if (event.kind === 'nativeWarning') {
@@ -280,13 +278,15 @@ export function registerPermissionCallbacks(options: PermissionCallbacks, getTra
           // Codex warnings (config, deprecation, guardian, model metadata) repeat often and the chat
           // keeps working, so only errors (no method) and the CLI version notice interrupt the user.
           if (method === 'cliVersionOutdated') {
-            const { message, version, minimumVersion } = event.payload;
-            // Stays true until the CLI changes, so a new runtime on this channel does not repeat it.
-            if (!rememberOneShotWarning(JSON.stringify([event.channelId, version]))) {
-              return;
-            }
+            const { message, version, minimumVersion, noticeShown } = event.payload;
+            if (noticeShown === true) return;
+            const generation = runtimeGeneration;
+            const gate = cliNoticeGate(version, minimumVersion, () =>
+              generation === runtimeGeneration && options.currentProviderRef.current === 'codex');
+            if (!gate) return;
             const t = getTranslation?.() ?? options.t;
-            options.addToast(t?.('chat.codexCliOutdated', { defaultValue: message, version, minimumVersion }) ?? message, 'warning');
+            const text = t?.('chat.codexCliOutdated', { defaultValue: message, version, minimumVersion }) ?? message;
+            options.addToast(text, 'warning', undefined, gate);
             return;
           }
           if (!method) {
@@ -331,8 +331,13 @@ export function registerPermissionCallbacks(options: PermissionCallbacks, getTra
       const params = event.payload?.params ?? {};
       const deadlineAt = typeof params.deadlineAt === 'number' ? params.deadlineAt : undefined;
       const dialogToken = event.dialogToken ?? `${event.interactionKey}:${event.deliverySequence ?? 0}`;
+      const toolUseId = firstId(event.itemId, params.itemId, params.item_id, params.callId, params.call_id);
+      const codexOrigin = {
+        threadId: firstId(event.threadId, params.threadId, params.thread_id),
+        turnId: firstId(event.turnId, params.turnId, params.turn_id),
+      };
       if (method === 'mcpServer/elicitation/request') {
-        openAskUserQuestionDialog(buildMcpQuestionRequest(event, method, params));
+        openAskUserQuestionDialog({ ...buildMcpQuestionRequest(event, method, params), codexOrigin });
         acknowledgeCodexDelivery('show');
         return;
       }
@@ -345,6 +350,7 @@ export function registerPermissionCallbacks(options: PermissionCallbacks, getTra
         openAskUserQuestionDialog({
           requestId: event.interactionKey,
           toolName: method,
+          toolUseId, codexOrigin,
           questions: questions as never,
           provider: 'codex',
           isBlocking: params.isBlocking !== false,
@@ -359,6 +365,7 @@ export function registerPermissionCallbacks(options: PermissionCallbacks, getTra
       openPermissionDialog({
         channelId: event.channelId ?? event.interactionKey,
         toolName: method || 'Codex approval',
+        toolUseId, codexOrigin,
         inputs: params,
         suggestions: buildCodexApprovalSuggestions(params),
         deadlineMs: deadlineAt,

@@ -56,6 +56,7 @@ import com.github.claudecodegui.permission.PermissionService;
 import com.github.claudecodegui.provider.claude.ClaudeSDKBridge;
 import com.github.claudecodegui.provider.codex.CodexSDKBridge;
 import com.github.claudecodegui.provider.common.MarkerCliBridge;
+import com.github.claudecodegui.provider.gemini.GeminiCliBridge;
 import java.util.Map;
 import com.github.claudecodegui.provider.common.MessageCallback;
 import com.github.claudecodegui.provider.common.SDKResult;
@@ -148,6 +149,11 @@ public class ChatWindowDelegate {
         WebviewWatchdog getWebviewWatchdog();
         PermissionHandler getPermissionHandler();
         void interruptDueToPermissionDenial();
+        default void interruptDueToPermissionDenial(ClaudeSession owner) {
+            if (getSession() == owner) {
+                interruptDueToPermissionDenial();
+            }
+        }
         boolean isFrontendReady();
         boolean isRuntimeRecoveryPage();
         void setFrontendReady(boolean ready);
@@ -169,6 +175,14 @@ public class ChatWindowDelegate {
          * reload is deferred to stream end.</p>
          */
         void reloadActiveSessionMessages();
+
+        /**
+         * Push a full snapshot of the current in-memory transcript to realign a drifted webview.
+         *
+         * @param reason diagnostic label for logging
+         */
+        default void replayCurrentSessionSnapshot(String reason) {
+        }
     }
 
     private final DelegateHost host;
@@ -798,10 +812,13 @@ public class ChatWindowDelegate {
             @Override public void onRefreshSlashCommands() {
                 host.getSessionLifecycleManager().fetchSlashCommandsOnStartup(true);
             }
+            @Override public void onRequestTranscriptReplay() {
+                ChatWindowDelegate.this.host.replayCurrentSessionSnapshot("tail_misaligned");
+            }
         }));
 
         PermissionHandler permissionHandler = new PermissionHandler(handlerContext);
-        permissionHandler.setPermissionDeniedCallback(host::interruptDueToPermissionDenial);
+        permissionHandler.setSessionPermissionDeniedCallback(host::interruptDueToPermissionDenial);
         host.setPermissionHandler(permissionHandler);
         messageDispatcher.registerHandler(permissionHandler);
 
@@ -1287,6 +1304,9 @@ public class ChatWindowDelegate {
             if (sessionId != null && !sessionId.isBlank() && "claude".equals(session.getProvider())) {
                 this.host.getClaudeSDKBridge().replayFollowUpActivity(sessionId, session.getRuntimeSessionEpoch(), active ->
                         this.host.callJavaScript("onClaudeFollowUpActivity", JsUtils.escapeJs(sessionId), active.toString()));
+            } else if (sessionId != null && !sessionId.isBlank() && "gemini".equals(session.getProvider())
+                    && session.getCliBridge("gemini") instanceof GeminiCliBridge gemini) {
+                gemini.replayBackgroundTasks(sessionId, session.getRuntimeSessionEpoch());
             }
 
             LOG.info("Replayed current session state to frontend: sessionId="

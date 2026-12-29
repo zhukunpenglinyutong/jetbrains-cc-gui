@@ -6,7 +6,7 @@
 
 import type { McpServer, McpServerStatusInfo } from '../../types/mcp';
 import type { ServerToolsState, McpTool } from './types';
-import { getStatusIcon, getStatusText } from './utils';
+import { getMcpErrorText, getStatusIcon, getStatusText } from './utils';
 import { ServerToolsPanel } from './ServerToolsPanel';
 
 export interface ServerCardDetailsProps {
@@ -60,7 +60,7 @@ export function ServerCardDetails({
         )}
         {effectiveStatus === 'failed' && statusInfo?.error && (
           <div className="info-row error-row">
-            <span className="info-value error-value">{statusInfo.error}</span>
+            <span className="info-value error-value">{getMcpErrorText(statusInfo.errorCode, t)}</span>
           </div>
         )}
         {statusInfo?.serverInfo && (

@@ -63,8 +63,12 @@ function ToolCallsSection({ toolCalls }: { toolCalls: SubagentProcessModel['tool
       <div className="subagent-tool-list">
         {toolCalls.map((tool) => (
           <div key={tool.id} className="subagent-tool-chip">
-            <span>{tool.name}</span>
+            <span>
+              {tool.taskAction ? t(`chat.backgroundTaskActions.${tool.taskAction}`, { defaultValue: tool.name }) : tool.name}
+              {tool.failed && ` · ${t('common.error')}`}
+            </span>
             {tool.detail && <small>{tool.detail}</small>}
+            {tool.output && <small title={tool.output}>{tool.output}</small>}
           </div>
         ))}
       </div>

@@ -134,6 +134,16 @@
       "on": "切到其他窗口时才响铃，留在 IDE 内保持安静。",
       "note": "只对已开启的提问或完成提示音生效。这里假设任务完成提示音已开启。"
     },
+    "selectionToolbar": {
+      "name": "选中代码时显示快捷工具栏",
+      "keywords": "悬浮弹窗 悬浮窗 浮动工具栏 悬浮工具栏 选区 编辑器 发送到 CC GUI 向 CC GUI 提问 Send to CC GUI Ask CC GUI",
+      "hint": "仅对当前项目生效",
+      "off": "选中代码后，CC GUI 工具栏不会弹出。",
+      "on": "在选区旁直接发送代码引用或向 CC GUI 提问。",
+      "note": "关闭后仍可使用编辑器右键菜单和快捷键。",
+      "send": "发送到 CC GUI",
+      "ask": "向 CC GUI 提问"
+    },
     "diff": {
       "name": "展开代码差异",
       "keywords": "默认展开差异 内联 diff",
@@ -904,7 +914,15 @@
     "backgroundTasksActive_one": "{{count}} 个运行中",
     "backgroundTasksActive_other": "{{count}} 个运行中",
     "backgroundTasksStopAfterAnswer": "回答结束后可停止",
+    "backgroundTaskActions": {
+      "kill": "停止任务",
+      "send_input": "发送输入",
+      "status": "任务状态",
+      "list": "任务列表"
+    },
     "backgroundTaskDetails": {
+      "waiting": "等待中",
+      "background": "转入后台后经过的时间",
       "type": "类型",
       "taskId": "任务 ID",
       "runId": "运行 ID",
@@ -912,6 +930,7 @@
       "elapsed": "已运行"
     },
     "backgroundTaskTypes": {
+      "schedule": "定时任务",
       "local_bash": "命令",
       "local_agent": "子代理",
       "remote_agent": "远程代理",
@@ -2514,6 +2533,7 @@
       "queued": "排队中：{{count}}"
     },
     "timedOut": "已超时",
+    "receiptGroup": "{{count}} 条权限记录",
     "allowSession": "本次会话允许",
     "dialogTitle": "权限请求",
     "allow": "允许一次",
@@ -2527,6 +2547,9 @@
       "Read": "读取文件",
       "ReadBatch": "批量读取文件",
       "Bash": "执行命令",
+      "codexCommandExecution": "执行命令",
+      "codexFileChange": "修改文件",
+      "codexPermissions": "额外权限",
       "TodoWrite": "写入待办",
       "TodoRead": "读取待办",
       "WebSearch": "网页搜索",
@@ -2540,6 +2563,11 @@
     "requestedPermissions": "请求的原生权限",
     "allowWithRule": "允许并添加此命令规则",
     "allowWithNetworkRule": "允许并添加此网络规则",
+    "denyWithNetworkRule": "拒绝并添加此网络规则",
+    "scopeNetwork": "网络",
+    "scopeRead": "文件系统（读取）",
+    "scopeWrite": "文件系统（写入）",
+    "scopeNone": "无额外权限",
     "codexDeliveryRetry": "Codex 没有收到你的选择（{{error}}），请重新选择。",
     "codexDeliveryFailed": "Codex 没有收到你的选择（{{error}}）。如果对话没有继续，请点击停止后重新发送。",
     "codexDeliveryUnconfirmed": "Codex 还没有确认收到你的选择（{{error}}）。它可能仍会生效，请不要重复作答；如果对话没有继续，请点击停止后重新发送。"
@@ -2915,7 +2943,19 @@
     "statusConnected": "已连接",
     "statusFailed": "连接失败",
     "statusNeedsAuth": "需要认证",
-    "needsAuthHint": "请在 Claude Code 中运行 /mcp 登录，然后刷新服务器状态。",
+    "needsAuthHint": "请在 Claude Code 中运行 /mcp 登录。如果已登录，请在此标签页的聊天中发送一条消息，然后立即刷新服务器状态。",
+    "errors": {
+      "access_unconfirmed": "服务器已连接，但无法确认其工具列表。请刷新重试。",
+      "auth_required": "服务器需要登录。请登录后刷新。",
+      "connection_failed": "无法连接到服务器。请检查服务器地址和网络，然后刷新。",
+      "http": "服务器返回 HTTP {{status}}。请检查服务器及其凭据，然后刷新。",
+      "invalid_config": "服务器配置无效。请修正后刷新。",
+      "invalid_response": "服务器返回了无效响应。请刷新重试。",
+      "process_failed": "服务器进程未启动或过早停止。请检查其命令，然后刷新。",
+      "server_error": "服务器报告了错误。请刷新重试。",
+      "timeout": "服务器未及时响应。请刷新重试。",
+      "unknown": "服务器检查失败。请刷新重试。"
+    },
     "statusPending": "连接中...",
     "statusUnknown": "未知",
     "errorDetails": "错误详情",

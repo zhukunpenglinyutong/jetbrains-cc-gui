@@ -7,7 +7,13 @@ import { FLUSH_RECOVERY_DRAFT, invalidateRecoveryDraft } from '../../../contexts
 export const ATTACHMENTS_DRAFT_KEY = 'chat-input-attachments-draft';
 
 /** Hand the images to the first mounted editor, including images too large for sessionStorage. */
-export const RecoveredAttachments = createContext<RefObject<unknown[] | undefined> | null>(null);
+export interface RecoveredDraft extends RefObject<unknown[] | undefined> {
+  /** A late restore may update the focused editor only if its flushed text still matches. */
+  text?: { before: string; after: string };
+  capturedIds?: Set<string>;
+}
+
+export const RecoveredAttachments = createContext<RecoveredDraft | null>(null);
 
 /** Flush pending text and collect live images. A busy editor vetoes replacement with null. */
 export function captureRecoveryAttachments(): Attachment[] | null {
@@ -162,10 +168,10 @@ export interface UseAttachmentPersistenceOptions {
    */
   isControlled: boolean;
   /**
-   * Callback to restore attachments from sessionStorage on mount. It must adopt the
-   * given array as-is, so the follow-up save can recognize the restored state.
+   * Local attachment setter. On mount it adopts the restored array as-is.
+   * A late recovery appends to the latest state, including queued pastes.
    */
-  onRestore: (attachments: Attachment[]) => void;
+  onRestore: React.Dispatch<React.SetStateAction<Attachment[]>>;
 }
 
 export interface UseAttachmentPersistenceReturn {
@@ -227,15 +233,32 @@ export function useAttachmentPersistence({
     return () => window.removeEventListener(FLUSH_RECOVERY_DRAFT, capture);
   }, [attachments, isControlled]);
 
-  // Restore draft on mount (uncontrolled mode only)
+  // Restore on mount, or merge a delayed handoff into the live editor.
   useEffect(() => {
     if (isControlled || (!isFirstMountRef.current && !recovered?.current)) return;
 
+    const initial = isFirstMountRef.current;
     isFirstMountRef.current = false;
 
     const handoff = recovered?.current;
     if (recovered) recovered.current = undefined;
     const draft = handoff ? handoff.filter(isValidAttachment) : loadAttachmentsDraft();
+    if (handoff && !initial) {
+      // The user may add or remove images between capture and this effect.
+      // Add only the recovered images. The regular save sees the merged state.
+      const captured = recovered?.capturedIds;
+      onRestore(current => {
+        const seen = new Set(current.map(item => item.id));
+        const additions: Attachment[] = [];
+        for (const item of draft) {
+          if (captured?.has(item.id) || seen.has(item.id)) continue;
+          seen.add(item.id);
+          additions.push(item);
+        }
+        return additions.length ? [...current, ...additions] : current;
+      });
+      return;
+    }
     if (handoff) saveAttachmentsDraft(draft);
     if (draft.length > 0) {
       restoredDraftRef.current = draft;

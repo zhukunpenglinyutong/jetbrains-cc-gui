@@ -161,6 +161,32 @@ export function getStatusLabel(
   }
 }
 
+const MCP_ERROR_CODES = new Set([
+  'access_unconfirmed',
+  'auth_required',
+  'connection_failed',
+  'invalid_config',
+  'invalid_response',
+  'process_failed',
+  'server_error',
+  'timeout',
+]);
+
+/**
+ * Get the localized failure reason
+ * @param errorCode - Failure code from the bridge
+ * @param t - Translation function
+ * @returns Failure reason, generic when the code is missing or not known
+ */
+export function getMcpErrorText(
+  errorCode: string | undefined,
+  t: (key: string, options?: Record<string, unknown>) => string,
+): string {
+  const httpStatus = /^http_(\d{3})$/.exec(errorCode ?? '')?.[1];
+  if (httpStatus) return t('mcp.errors.http', { status: httpStatus });
+  return t(`mcp.errors.${errorCode && MCP_ERROR_CODES.has(errorCode) ? errorCode : 'unknown'}`);
+}
+
 // ============================================================================
 // Tool icon functions
 // ============================================================================

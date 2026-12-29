@@ -31,8 +31,14 @@ describe('ServerCardDetails connection status', () => {
     expect(renderDetails({ name: 'docs', status: 'connected' }).queryByText('mcp.needsAuthHint')).toBeNull();
   });
 
-  it('shows why a server failed', () => {
-    const view = renderDetails({ name: 'docs', status: 'failed', error: 'Refresh to try again.' });
-    expect(view.getByText('Refresh to try again.')).toBeTruthy();
+  it.each([
+    ['timeout', 'mcp.errors.timeout'],
+    ['http_500', 'mcp.errors.http'],
+    ['constructor', 'mcp.errors.unknown'],
+    [undefined, 'mcp.errors.unknown'],
+  ])('shows the localized reason for %s and never the raw text', (errorCode, text) => {
+    const view = renderDetails({ name: 'docs', status: 'failed', error: 'token=raw-secret', errorCode });
+    expect(view.getByText(text)).toBeTruthy();
+    expect(view.queryByText(/raw-secret/)).toBeNull();
   });
 });

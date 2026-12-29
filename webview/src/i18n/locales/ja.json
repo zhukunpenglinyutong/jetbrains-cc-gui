@@ -60,6 +60,16 @@
     "quiet": {
       "name": "IDE 外でのみ音を鳴らす"
     },
+    "selectionToolbar": {
+      "name": "コード選択時にツールバーを表示",
+      "keywords": "フローティングツールバー ポップアップ エディター クイックアクション Send to CC GUI Ask CC GUI",
+      "hint": "現在のプロジェクトにのみ適用",
+      "off": "コードを選択しても CC GUI のツールバーは表示されません。",
+      "on": "選択したコードの参照を送信したり、CC GUI に質問したりできます。",
+      "note": "オフにしてもエディターの右クリックメニューとショートカットは使えます。",
+      "send": "CC GUI に送信",
+      "ask": "CC GUI に質問"
+    },
     "diff": {
       "name": "差分を展開"
     },
@@ -516,7 +526,15 @@
     "backgroundTasksActive_one": "{{count}} 件実行中",
     "backgroundTasksActive_other": "{{count}} 件実行中",
     "backgroundTasksStopAfterAnswer": "回答終了後に停止できます",
+    "backgroundTaskActions": {
+      "kill": "タスクを停止",
+      "send_input": "入力を送信",
+      "status": "タスクの状態",
+      "list": "タスク一覧"
+    },
     "backgroundTaskDetails": {
+      "waiting": "待機中",
+      "background": "バックグラウンドでの経過時間",
       "type": "種類",
       "taskId": "タスク ID",
       "runId": "実行 ID",
@@ -524,6 +542,7 @@
       "elapsed": "実行時間"
     },
     "backgroundTaskTypes": {
+      "schedule": "スケジュール済みタスク",
       "local_bash": "コマンド",
       "local_agent": "サブエージェント",
       "remote_agent": "リモートエージェント",
@@ -1747,6 +1766,7 @@
       "queued": "待機中: {{count}}"
     },
     "timedOut": "タイムアウト",
+    "receiptGroup": "{{count}} 件の権限記録",
     "allowSession": "このセッションで許可",
     "dialogTitle": "権限リクエスト",
     "allow": "1回のみ許可",
@@ -1760,6 +1780,9 @@
       "Read": "ファイルを読み取る",
       "ReadBatch": "ファイルを一括読み取り",
       "Bash": "コマンドを実行",
+      "codexCommandExecution": "コマンドを実行",
+      "codexFileChange": "ファイルを編集",
+      "codexPermissions": "追加の権限",
       "TodoWrite": "TODOを書き込む",
       "TodoRead": "TODOを読み取る",
       "WebSearch": "ウェブ検索",
@@ -1770,9 +1793,14 @@
     },
     "userCancelled": "Permission request cancelled",
     "previewUnavailable": "Native file preview is unavailable. You can deny or cancel this request.",
-    "requestedPermissions": "Requested native permissions",
-    "allowWithRule": "Allow with this command rule",
-    "allowWithNetworkRule": "Allow with this network rule",
+    "requestedPermissions": "要求されたネイティブ権限",
+    "allowWithRule": "このコマンドルールで許可",
+    "allowWithNetworkRule": "このネットワークルールで許可",
+    "denyWithNetworkRule": "このネットワークルールで拒否",
+    "scopeNetwork": "ネットワーク",
+    "scopeRead": "ファイルシステム（読み取り）",
+    "scopeWrite": "ファイルシステム（書き込み）",
+    "scopeNone": "追加の権限なし",
     "codexDeliveryRetry": "Codex があなたの選択を受け取れませんでした（{{error}}）。もう一度選択してください。",
     "codexDeliveryFailed": "Codex があなたの選択を受け取れませんでした（{{error}}）。会話が進まない場合は、停止してからもう一度送信してください。",
     "codexDeliveryUnconfirmed": "Codex はまだあなたの選択の受け取りを確認していません（{{error}}）。選択はまだ反映される可能性があるため、もう一度回答しないでください。会話が進まない場合は、停止してからもう一度送信してください。"
@@ -2130,7 +2158,19 @@
     "statusConnected": "接続済み",
     "statusFailed": "接続失敗",
     "statusNeedsAuth": "認証が必要",
-    "needsAuthHint": "Claude Code で /mcp を実行してサインインし、サーバーの状態を更新してください。",
+    "needsAuthHint": "Claude Code で /mcp を実行してサインインしてください。サインイン済みの場合は、このタブのチャットでメッセージを送信し、すぐにサーバーの状態を更新してください。",
+    "errors": {
+      "access_unconfirmed": "サーバーは接続されていますが、ツール一覧を確認できませんでした。更新して再試行してください。",
+      "auth_required": "サーバーへのサインインが必要です。サインインしてから更新してください。",
+      "connection_failed": "サーバーに接続できませんでした。アドレスとネットワークを確認してから更新してください。",
+      "http": "サーバーが HTTP {{status}} を返しました。サーバーと認証情報を確認してから更新してください。",
+      "invalid_config": "サーバーの設定が無効です。修正してから更新してください。",
+      "invalid_response": "サーバーが無効な応答を返しました。更新して再試行してください。",
+      "process_failed": "サーバーのプロセスが起動しなかったか、途中で終了しました。コマンドを確認してから更新してください。",
+      "server_error": "サーバーがエラーを報告しました。更新して再試行してください。",
+      "timeout": "サーバーが時間内に応答しませんでした。更新して再試行してください。",
+      "unknown": "サーバーの確認に失敗しました。更新して再試行してください。"
+    },
     "statusPending": "接続中...",
     "statusUnknown": "不明",
     "errorDetails": "Error Details",

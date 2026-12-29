@@ -16,7 +16,7 @@ import { MessageList, type TurnWindow } from './MessageList';
 import { ScrollControl } from './ScrollControl';
 import { StatusPanel, StatusPanelErrorBoundary } from './StatusPanel';
 import { ClaudeBackgroundTasksPanel } from './StatusPanel/ClaudeBackgroundTasksPanel';
-import { getVisibleClaudeBackgroundTasks, subscribeClaudeBackgroundTasks } from '../utils/claudeBackgroundTasks';
+import { getBackgroundSnapshot, subscribeBackgroundTasks } from '../utils/backgroundTasks';
 import { WelcomeScreen } from './WelcomeScreen';
 import { ConversationSearch } from './ConversationSearch';
 import type { MessageListRevealHandle } from './ConversationSearch/types';
@@ -211,8 +211,9 @@ export const ChatScreen = ({
   const waiting = loading || codexCompactionPending || codexTurnActive || claudeFollowUpActive;
   const { currentSessionId } = useSession();
   // Long-running tasks can outlive a reply. Keep the composer active without blocking new sends.
-  const backgroundTaskCount = useSyncExternalStore(subscribeClaudeBackgroundTasks,
-    () => getVisibleClaudeBackgroundTasks(currentProvider, currentSessionId).length);
+  const backgroundTaskCount = useSyncExternalStore(subscribeBackgroundTasks,
+    // The input's idle Stop button interrupts Claude work. ACP only cancels a foreground prompt.
+    () => currentProvider === 'claude' ? getBackgroundSnapshot(currentProvider, currentSessionId).tasks.length : 0);
   const sessionSuppliers = useSessionSuppliers(currentProvider,
     loading || streamingActive || codexTurnActive || codexPlanExecutionPending || codexCompactionPending || claudeFollowUpActive);
   const sessionThinking = sessionSuppliers.thinkingSettings;

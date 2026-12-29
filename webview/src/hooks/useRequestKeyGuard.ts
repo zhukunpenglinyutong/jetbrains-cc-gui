@@ -14,6 +14,12 @@ export function useRequestKeyGuard(isOpen: boolean) {
   const armKeys = useCallback(() => {
     armed.current = true;
   }, []);
-  const ignoresKey = useCallback((event: KeyboardEvent) => !armed.current || isEditableEventTarget(event.target), []);
+  const ignoresKey = useCallback(({ target }: KeyboardEvent) => {
+    if (!armed.current || isEditableEventTarget(target)) return true;
+    // Keep page-level shortcuts when focus is neutral. Once the user tabs out
+    // of the sheet, the focused control (e.g. a receipt summary) owns its keys.
+    return target instanceof Element && target !== document.body && target !== document.documentElement
+      && !target.closest('.permission-dialog-overlay');
+  }, []);
   return { armKeys, ignoresKey };
 }

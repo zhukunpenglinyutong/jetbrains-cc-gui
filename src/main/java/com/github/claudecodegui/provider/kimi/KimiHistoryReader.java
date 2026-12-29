@@ -2,10 +2,8 @@ package com.github.claudecodegui.provider.kimi;
 
 import com.github.claudecodegui.bridge.NodeDetector;
 import com.github.claudecodegui.provider.common.HistoryCancellation;
-import com.github.claudecodegui.provider.common.HistoryMessages;
 import com.github.claudecodegui.provider.common.HistoryPathMatcher;
 import com.google.gson.Gson;
-import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import com.intellij.openapi.diagnostic.Logger;
@@ -25,6 +23,10 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CancellationException;
 import java.util.function.BooleanSupplier;
+
+import static com.github.claudecodegui.provider.kimi.KimiWireParser.firstNonBlank;
+import static com.github.claudecodegui.provider.kimi.KimiWireParser.text;
+import static com.github.claudecodegui.provider.kimi.KimiWireParser.truncate;
 
 /**
  * Reads Kimi Code CLI session history from {@code ~/.kimi-code/sessions/}.
@@ -51,7 +53,6 @@ public class KimiHistoryReader {
 
     private static final Logger LOG = Logger.getInstance(KimiHistoryReader.class);
     private static final int MAX_TITLE_CHARS = 80;
-    private static final int MAX_TOOL_RESULT_CHARS = 20_000;
 
     private final Gson gson;
     private final Path kimiHome;
@@ -218,40 +219,8 @@ public class KimiHistoryReader {
         try (BufferedReader reader = Files.newBufferedReader(wire, StandardCharsets.UTF_8)) {
             String line;
             while ((line = reader.readLine()) != null) {
-                line = line.trim();
-                if (line.isEmpty()) {
-                    continue;
-                }
-                JsonObject obj;
-                try {
-                    obj = JsonParser.parseString(line).getAsJsonObject();
-                } catch (Exception e) {
-                    continue;
-                }
-                String type = text(obj, "type");
-                if ("context.append_message".equals(type)) {
-                    JsonObject message = obj.has("message") && obj.get("message").isJsonObject()
-                            ? obj.getAsJsonObject("message") : null;
-                    if (message != null && "user".equals(text(message, "role"))) {
-                        count++;
-                    }
-                } else if ("context.append_loop_event".equals(type)) {
-                    JsonObject event = obj.has("event") && obj.get("event").isJsonObject()
-                            ? obj.getAsJsonObject("event") : null;
-                    if (event == null) {
-                        continue;
-                    }
-                    String et = text(event, "type");
-                    if ("content.part".equals(et)) {
-                        JsonObject part = event.has("part") && event.get("part").isJsonObject()
-                                ? event.getAsJsonObject("part") : null;
-                        if (part != null && "text".equals(text(part, "type"))) {
-                            String t = text(part, "text");
-                            if (t != null && !t.isBlank()) {
-                                count++;
-                            }
-                        }
-                    }
+                if (KimiWireParser.countsForSummary(line)) {
+                    count++;
                 }
             }
         } catch (IOException e) {
@@ -357,112 +326,15 @@ public class KimiHistoryReader {
 
     private List<JsonObject> parseWireToMessages(Path wire,
                                                  BooleanSupplier cancellation) throws IOException {
-        List<JsonObject> messages = new ArrayList<>();
-        int counter = 0;
+        KimiWireParser parser = new KimiWireParser();
         try (BufferedReader reader = Files.newBufferedReader(wire, StandardCharsets.UTF_8)) {
             String line;
             while ((line = reader.readLine()) != null) {
                 HistoryCancellation.check(cancellation);
-                line = line.trim();
-                if (line.isEmpty()) {
-                    continue;
-                }
-                JsonObject obj;
-                try {
-                    obj = JsonParser.parseString(line).getAsJsonObject();
-                } catch (Exception e) {
-                    continue;
-                }
-                String type = text(obj, "type");
-                if ("context.append_message".equals(type)) {
-                    JsonObject message = obj.has("message") && obj.get("message").isJsonObject()
-                            ? obj.getAsJsonObject("message") : null;
-                    if (message == null) {
-                        continue;
-                    }
-                    String role = text(message, "role");
-                    if (!"user".equals(role)) {
-                        // Assistant content is streamed via loop events; skip duplicate/system roles.
-                        continue;
-                    }
-                    String text = extractContentText(message.get("content"));
-                    if (text.isBlank()) {
-                        continue;
-                    }
-                    counter++;
-                    messages.add(HistoryMessages.userText(text, "kimi-user-" + counter));
-                } else if ("context.append_loop_event".equals(type)) {
-                    JsonObject event = obj.has("event") && obj.get("event").isJsonObject()
-                            ? obj.getAsJsonObject("event") : null;
-                    if (event == null) {
-                        continue;
-                    }
-                    String et = text(event, "type");
-                    if ("content.part".equals(et)) {
-                        JsonObject part = event.has("part") && event.get("part").isJsonObject()
-                                ? event.getAsJsonObject("part") : null;
-                        if (part == null) {
-                            continue;
-                        }
-                        String partType = text(part, "type");
-                        if ("think".equals(partType)) {
-                            String think = text(part, "think");
-                            if (think != null && !think.isBlank()) {
-                                counter++;
-                                messages.add(HistoryMessages.assistantThinking(think, "kimi-think-" + counter));
-                            }
-                        } else if ("text".equals(partType)) {
-                            String body = text(part, "text");
-                            if (body != null && !body.isBlank()) {
-                                counter++;
-                                messages.add(HistoryMessages.assistantText(body, "kimi-text-" + counter));
-                            }
-                        }
-                    } else if ("tool.call".equals(et)) {
-                        String callId = firstNonBlank(text(event, "toolCallId"), text(event, "uuid"));
-                        if (callId == null || callId.isBlank()) {
-                            callId = "kimi-tool-" + (++counter);
-                        }
-                        String name = text(event, "name");
-                        if (name == null || name.isBlank()) {
-                            name = "tool";
-                        }
-                        JsonObject input = new JsonObject();
-                        if (event.has("args") && event.get("args").isJsonObject()) {
-                            input = event.getAsJsonObject("args");
-                        }
-                        messages.add(HistoryMessages.toolUse(callId, name, input));
-                    } else if ("tool.result".equals(et)) {
-                        String callId = text(event, "toolCallId");
-                        if (callId == null || callId.isBlank()) {
-                            callId = "kimi-tool-" + (++counter);
-                        }
-                        String content = extractToolResultContent(event.get("result"));
-                        boolean isError = hasErrorFlag(event);
-                        if (event.has("result") && event.get("result").isJsonObject()) {
-                            JsonObject result = event.getAsJsonObject("result");
-                            isError |= hasErrorFlag(result);
-                        }
-                        messages.add(HistoryMessages.toolResult(
-                                callId, truncate(content, MAX_TOOL_RESULT_CHARS), isError));
-                    }
-                } else if ("turn.prompt".equals(type)) {
-                    // Fallback user text when append_message is missing (some versions).
-                    if (obj.has("input") && obj.get("input").isJsonArray()) {
-                        String text = extractContentText(obj.get("input"));
-                        if (!text.isBlank()) {
-                            // Avoid double-counting if we already have identical latest user text.
-                            if (messages.isEmpty()
-                                    || !"user".equals(messages.get(messages.size() - 1).get("type").getAsString())) {
-                                counter++;
-                                messages.add(HistoryMessages.userText(text, "kimi-prompt-" + counter));
-                            }
-                        }
-                    }
-                }
+                parser.append(line);
             }
         }
-        return messages;
+        return parser.messages();
     }
 
     private static void deleteRecursively(Path root) throws IOException {
@@ -477,78 +349,6 @@ public class KimiHistoryReader {
             }
         }
         Files.deleteIfExists(root);
-    }
-
-    private static String extractContentText(JsonElement content) {
-        if (content == null || content.isJsonNull()) {
-            return "";
-        }
-        if (content.isJsonPrimitive()) {
-            return content.getAsString();
-        }
-        if (!content.isJsonArray()) {
-            return "";
-        }
-        StringBuilder sb = new StringBuilder();
-        for (JsonElement el : content.getAsJsonArray()) {
-            if (el.isJsonPrimitive()) {
-                if (sb.length() > 0) {
-                    sb.append('\n');
-                }
-                sb.append(el.getAsString());
-                continue;
-            }
-            if (!el.isJsonObject()) {
-                continue;
-            }
-            JsonObject block = el.getAsJsonObject();
-            String type = text(block, "type");
-            if ("text".equals(type) || type == null || type.isEmpty()) {
-                String t = text(block, "text");
-                if (t != null && !t.isEmpty()) {
-                    if (sb.length() > 0) {
-                        sb.append('\n');
-                    }
-                    sb.append(t);
-                }
-            }
-        }
-        return sb.toString();
-    }
-
-    private static boolean hasErrorFlag(JsonObject value) {
-        JsonElement error = value.get("error");
-        return Boolean.parseBoolean(text(value, "isError")) || Boolean.parseBoolean(text(value, "is_error"))
-                || (error != null && !error.isJsonNull()
-                && (!error.isJsonPrimitive() || !error.getAsJsonPrimitive().isBoolean() || error.getAsBoolean()));
-    }
-
-    private static String extractToolResultContent(JsonElement result) {
-        if (result == null || result.isJsonNull()) {
-            return "";
-        }
-        if (result.isJsonPrimitive()) {
-            return result.getAsString();
-        }
-        if (result.isJsonObject()) {
-            JsonObject obj = result.getAsJsonObject();
-            if (obj.has("output") && !obj.get("output").isJsonNull()) {
-                JsonElement output = obj.get("output");
-                if (output.isJsonPrimitive()) {
-                    return output.getAsString();
-                }
-                return output.toString();
-            }
-            if (obj.has("error") && !obj.get("error").isJsonNull()) {
-                JsonElement err = obj.get("error");
-                if (err.isJsonPrimitive()) {
-                    return err.getAsString();
-                }
-                return err.toString();
-            }
-            return obj.toString();
-        }
-        return result.toString();
     }
 
     static String normalizePath(String path) {
@@ -571,29 +371,6 @@ public class KimiHistoryReader {
         return id.matches("^[A-Za-z0-9._-]+$");
     }
 
-    private static String text(JsonObject obj, String field) {
-        if (obj == null || !obj.has(field) || obj.get(field).isJsonNull()) {
-            return null;
-        }
-        try {
-            return obj.get(field).getAsString();
-        } catch (Exception e) {
-            return null;
-        }
-    }
-
-    private static String firstNonBlank(String... values) {
-        if (values == null) {
-            return null;
-        }
-        for (String value : values) {
-            if (value != null && !value.trim().isEmpty()) {
-                return value.trim();
-            }
-        }
-        return null;
-    }
-
     private static long parseIsoMillis(String iso) {
         if (iso == null || iso.isBlank()) {
             return 0L;
@@ -613,17 +390,6 @@ public class KimiHistoryReader {
         } catch (IOException ignored) {
         }
         return 0L;
-    }
-
-    private static String truncate(String text, int max) {
-        if (text == null) {
-            return "";
-        }
-        String t = text.trim().replaceAll("\\s+", " ");
-        if (t.length() <= max) {
-            return t;
-        }
-        return t.substring(0, max - 1) + "…";
     }
 
     private static String shortId(String id) {

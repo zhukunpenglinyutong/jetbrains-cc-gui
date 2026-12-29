@@ -8,6 +8,7 @@ import com.google.gson.Gson;
 import com.google.gson.JsonObject;
 import com.intellij.openapi.application.ApplicationManager;
 import com.intellij.openapi.diagnostic.Logger;
+import com.intellij.openapi.util.io.FileUtil;
 
 import javax.swing.*;
 import java.io.IOException;
@@ -78,6 +79,14 @@ public class McpServerHandler extends BaseMessageHandler {
     }
 
     /**
+     * The directory chats run in, with the forward slashes that ~/.claude.json uses in its project keys.
+     */
+    String resolveProjectPath() {
+        String directory = context.resolveEffectiveWorkingDirectory();
+        return directory == null ? null : FileUtil.toSystemIndependentName(directory);
+    }
+
+    /**
      * Get all MCP servers.
      */
     private void handleGetMcpServers() {
@@ -98,10 +107,7 @@ public class McpServerHandler extends BaseMessageHandler {
             return;
         }
         try {
-            // Get project path for reading project-level MCP configuration
-            String projectPath = context.getProject() != null
-                ? context.getProject().getBasePath()
-                : null;
+            String projectPath = resolveProjectPath();
 
             var snapshot = context.getSettingsService().getMcpServerSnapshot(projectPath);
             String serversJson = escapeJs(new Gson().toJson(snapshot.servers()));
@@ -141,9 +147,7 @@ public class McpServerHandler extends BaseMessageHandler {
      */
     private void handleGetMcpServerStatus() {
         try {
-            String cwd = context.getProject() != null
-                ? context.getProject().getBasePath()
-                : null;
+            String cwd = resolveProjectPath();
 
             // Wait for bridge to be ready first (prevents issues when bridge is still extracting on first load)
             waitForBridgeAndFetchStatus(cwd);
@@ -221,9 +225,7 @@ public class McpServerHandler extends BaseMessageHandler {
 
             LOG.info("[McpServerHandler] Getting tools for server: " + serverId);
 
-            String cwd = context.getProject() != null
-                ? context.getProject().getBasePath()
-                : null;
+            String cwd = resolveProjectPath();
 
             // Wait for bridge to be ready before fetching tool list
             waitForBridgeAndFetchTools(serverId, cwd, gson);
@@ -255,7 +257,7 @@ public class McpServerHandler extends BaseMessageHandler {
                 context.getClaudeSDKBridge().getMcpServerTools(serverId, cwd)
                     .thenAccept(result -> {
                         String resultJson = gson.toJson(result);
-                        LOG.info("[McpServerHandler] Got tools result: " + resultJson);
+                        LOG.info("[McpServerHandler] Got tools result for server: " + serverId);
                         ApplicationManager.getApplication().invokeLater(() -> {
                             callJavaScript("window.updateMcpServerTools", escapeJs(resultJson));
                         });
@@ -314,7 +316,7 @@ public class McpServerHandler extends BaseMessageHandler {
                     && server.remove("deferRefresh").getAsBoolean()) {
                 reply.addProperty("deferRefresh", true);
             }
-            String project = context.getProject() == null ? null : context.getProject().getBasePath();
+            String project = resolveProjectPath();
             server.remove("deleteOnly");
             server.remove("createOnly");
             if ("retry".equals(operation)) {

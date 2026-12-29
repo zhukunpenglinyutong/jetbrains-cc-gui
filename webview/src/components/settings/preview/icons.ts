@@ -123,6 +123,7 @@ export const titles: Record<PreviewId, KubaiIconComponent> = {
   askSound: BellIcon,
   doneSound: BellIcon,
   quiet: BellIcon,
+  selectionToolbar: TextCursorInputIcon,
   diff: FileDiffIcon,
   tools: SquareTerminalIcon,
   expand: ListTreeIcon,

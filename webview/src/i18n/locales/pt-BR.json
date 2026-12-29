@@ -60,6 +60,16 @@
     "quiet": {
       "name": "Sons só fora da IDE"
     },
+    "selectionToolbar": {
+      "name": "Mostrar barra de ferramentas ao selecionar código",
+      "keywords": "barra flutuante pop-up ações rápidas editor Send to CC GUI Ask CC GUI",
+      "hint": "Apenas para o projeto atual",
+      "off": "O código fica selecionado sem exibir a barra do CC GUI.",
+      "on": "Envie uma referência ao código selecionado ou faça uma pergunta ao CC GUI.",
+      "note": "O menu de contexto do editor e os atalhos de teclado continuam disponíveis.",
+      "send": "Enviar ao CC GUI",
+      "ask": "Perguntar ao CC GUI"
+    },
     "diff": {
       "name": "Expandir diferenças"
     },
@@ -518,7 +528,15 @@
     "backgroundTasksActive_one": "{{count}} em execução",
     "backgroundTasksActive_other": "{{count}} em execução",
     "backgroundTasksStopAfterAnswer": "Pode parar após a resposta",
+    "backgroundTaskActions": {
+      "kill": "Parar tarefa",
+      "send_input": "Enviar entrada",
+      "status": "Status da tarefa",
+      "list": "Lista de tarefas"
+    },
     "backgroundTaskDetails": {
+      "waiting": "Aguardando",
+      "background": "Tempo em segundo plano",
       "type": "Tipo",
       "taskId": "ID da tarefa",
       "runId": "ID da execução",
@@ -526,6 +544,7 @@
       "elapsed": "Em execução há"
     },
     "backgroundTaskTypes": {
+      "schedule": "Tarefa agendada",
       "local_bash": "Comando",
       "local_agent": "Subagente",
       "remote_agent": "Agente remoto",
@@ -1881,6 +1900,7 @@
       "queued": "Na fila: {{count}}"
     },
     "timedOut": "Tempo esgotado",
+    "receiptGroup": "{{count}} registros de permissão",
     "allowSession": "Permitir nesta sessão",
     "dialogTitle": "Solicitação de Permissão",
     "allow": "Permitir Uma Vez",
@@ -1894,6 +1914,9 @@
       "Read": "Ler Arquivo",
       "ReadBatch": "Ler Arquivos em Lote",
       "Bash": "Executar Comando",
+      "codexCommandExecution": "Executar comando",
+      "codexFileChange": "Editar arquivos",
+      "codexPermissions": "Permissões adicionais",
       "TodoWrite": "Escrever Todo",
       "TodoRead": "Ler Todo",
       "WebSearch": "Pesquisa Web",
@@ -1904,9 +1927,14 @@
     },
     "userCancelled": "Permission request cancelled",
     "previewUnavailable": "Native file preview is unavailable. You can deny or cancel this request.",
-    "requestedPermissions": "Requested native permissions",
-    "allowWithRule": "Allow with this command rule",
-    "allowWithNetworkRule": "Allow with this network rule",
+    "requestedPermissions": "Permissões nativas solicitadas",
+    "allowWithRule": "Permitir com esta regra de comando",
+    "allowWithNetworkRule": "Permitir com esta regra de rede",
+    "denyWithNetworkRule": "Negar com esta regra de rede",
+    "scopeNetwork": "Rede",
+    "scopeRead": "Sistema de arquivos (leitura)",
+    "scopeWrite": "Sistema de arquivos (gravação)",
+    "scopeNone": "Sem acesso adicional",
     "codexDeliveryRetry": "O Codex não recebeu sua escolha ({{error}}). Escolha novamente.",
     "codexDeliveryFailed": "O Codex não recebeu sua escolha ({{error}}). Se a conversa não continuar, clique em Parar e envie a mensagem novamente.",
     "codexDeliveryUnconfirmed": "O Codex ainda não confirmou sua escolha ({{error}}). Ela ainda pode ter efeito, então não responda de novo; se a conversa não continuar, clique em Parar e envie a mensagem novamente."
@@ -2265,7 +2293,19 @@
     "statusConnected": "Conectado",
     "statusFailed": "Falha na Conexão",
     "statusNeedsAuth": "Necessita Autenticação",
-    "needsAuthHint": "Execute /mcp no Claude Code para entrar e depois atualize o status do servidor.",
+    "needsAuthHint": "Execute /mcp no Claude Code para entrar. Se você já entrou, envie uma mensagem no chat desta aba e atualize logo em seguida o status do servidor.",
+    "errors": {
+      "access_unconfirmed": "O servidor está conectado, mas não foi possível confirmar a lista de ferramentas. Atualize para tentar novamente.",
+      "auth_required": "O servidor exige que você entre. Entre e depois atualize.",
+      "connection_failed": "Não foi possível conectar ao servidor. Verifique o endereço e a sua rede e depois atualize.",
+      "http": "O servidor respondeu com HTTP {{status}}. Verifique o servidor e as credenciais e depois atualize.",
+      "invalid_config": "A configuração do servidor não é válida. Corrija-a e depois atualize.",
+      "invalid_response": "O servidor enviou uma resposta inválida. Atualize para tentar novamente.",
+      "process_failed": "O processo do servidor não iniciou ou parou antes do esperado. Verifique o comando e depois atualize.",
+      "server_error": "O servidor informou um erro. Atualize para tentar novamente.",
+      "timeout": "O servidor não respondeu a tempo. Atualize para tentar novamente.",
+      "unknown": "A verificação do servidor falhou. Atualize para tentar novamente."
+    },
     "statusPending": "Conectando...",
     "statusUnknown": "Desconhecido",
     "errorDetails": "Detalhes do Erro",

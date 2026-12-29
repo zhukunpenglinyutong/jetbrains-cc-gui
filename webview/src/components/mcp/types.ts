@@ -62,6 +62,7 @@ export interface ServerToolsState {
   [serverId: string]: {
     tools: McpTool[];
     loading: boolean;
+    /** Failure code, never the raw message */
     error?: string;
   };
 }

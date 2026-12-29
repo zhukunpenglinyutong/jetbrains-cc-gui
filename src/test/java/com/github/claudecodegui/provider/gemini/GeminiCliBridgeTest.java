@@ -2,10 +2,12 @@ package com.github.claudecodegui.provider.gemini;
 
 import com.github.claudecodegui.provider.common.MarkerCliBridge;
 import com.github.claudecodegui.session.SessionProviderRouter;
+import com.google.gson.JsonObject;
 import org.junit.Test;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.List;
 
 import static org.junit.Assert.assertEquals;
@@ -20,6 +22,19 @@ import static org.junit.Assert.assertTrue;
  * stdin mode on the env key. A mismatch on either silently breaks every send.
  */
 public class GeminiCliBridgeTest {
+
+    /** History replay must clear the previous count without launching agy. */
+    @Test
+    public void replayWithoutDaemonClearsOnlyRequestedSession() {
+        var events = new ArrayList<JsonObject>();
+        GeminiCliBridge bridge = new GeminiCliBridge((event, data) -> events.add(data));
+        bridge.replayBackgroundTasks("session", "epoch");
+        assertEquals(1, events.size());
+        assertEquals("epoch", events.get(0).get("runtimeSessionEpoch").getAsString());
+        JsonObject snapshot = events.get(0).getAsJsonObject("taskEvent");
+        assertEquals("session", snapshot.get("session_id").getAsString());
+        assertTrue(snapshot.getAsJsonArray("tasks").isEmpty());
+    }
 
     @Test
     public void providerIdIsGeminiAndRegisteredAsCliProvider() {

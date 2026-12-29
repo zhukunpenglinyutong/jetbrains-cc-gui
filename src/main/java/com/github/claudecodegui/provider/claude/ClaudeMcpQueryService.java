@@ -3,12 +3,10 @@ package com.github.claudecodegui.provider.claude;
 import com.github.claudecodegui.bridge.EnvironmentConfigurator;
 import com.github.claudecodegui.bridge.NodeDetector;
 import com.github.claudecodegui.bridge.ProcessManager;
-import com.github.claudecodegui.handler.ClaudeCliPathHandler;
 import com.github.claudecodegui.util.PlatformUtils;
 import com.google.gson.Gson;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
-import com.intellij.ide.util.PropertiesComponent;
 import com.intellij.openapi.diagnostic.Logger;
 
 import java.io.BufferedReader;
@@ -17,7 +15,6 @@ import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -64,35 +61,41 @@ class ClaudeMcpQueryService {
      * The caller decides {@code projectTrusted} on the IDE's form of {@code cwd}, which is
      * already in the form Node runs in.
      */
-    static JsonObject buildStatusInput(String cwd, boolean projectTrusted) {
+    static JsonObject buildStatusInput(String cwd, boolean projectTrusted, JsonArray sessionStatuses) {
         JsonObject stdinInput = new JsonObject();
         stdinInput.addProperty("cwd", cwd != null ? cwd : "");
         stdinInput.addProperty("projectTrusted", projectTrusted);
+        stdinInput.add("sessionStatuses", sessionStatuses);
         return stdinInput;
     }
 
-    static JsonObject buildToolsInput(String serverId, String cwd, boolean projectTrusted) {
+    static JsonObject buildToolsInput(
+            String serverId, String cwd, boolean projectTrusted, JsonArray sessionStatuses) {
         JsonObject stdinInput = new JsonObject();
         stdinInput.addProperty("serverId", serverId != null ? serverId : "");
         if (cwd != null && !cwd.isEmpty()) {
             stdinInput.addProperty("cwd", cwd);
         }
         stdinInput.addProperty("projectTrusted", projectTrusted);
+        stdinInput.add("sessionStatuses", sessionStatuses);
         return stdinInput;
     }
 
-    /** The daemon sets the saved CLI path the same way, so both run the same Claude Code. */
-    static void applyClaudeCliPath(Map<String, String> environment, String claudeCliPath) {
-        if (claudeCliPath != null && !claudeCliPath.trim().isEmpty()) {
-            environment.put("CLAUDE_CODE_PATH", claudeCliPath.trim());
+    /** Read the list out of the daemon's answer; empty when the daemon does not know the command. */
+    static JsonArray readSessionStatuses(JsonObject response) {
+        if (response.get("result") instanceof JsonObject result
+                && result.get("statuses") instanceof JsonArray statuses) {
+            return statuses;
         }
+        return new JsonArray();
     }
 
-    CompletableFuture<List<JsonObject>> getMcpServerStatus(String cwd, boolean projectTrusted) {
+    CompletableFuture<List<JsonObject>> getMcpServerStatus(
+            String cwd, boolean projectTrusted, JsonArray sessionStatuses) {
         return CompletableFuture.supplyAsync(() -> {
             log.info("[McpStatus] Starting getMcpServerStatus, cwd=" + cwd);
 
-            JsonObject stdinInput = buildStatusInput(cwd, projectTrusted);
+            JsonObject stdinInput = buildStatusInput(cwd, projectTrusted, sessionStatuses);
 
             MarkerResult result = executeMarkerQuery(
                     MCP_STATUS_CHANNEL_ID,
@@ -154,11 +157,12 @@ class ClaudeMcpQueryService {
         });
     }
 
-    CompletableFuture<JsonObject> getMcpServerTools(String serverId, String cwd, boolean projectTrusted) {
+    CompletableFuture<JsonObject> getMcpServerTools(
+            String serverId, String cwd, boolean projectTrusted, JsonArray sessionStatuses) {
         return CompletableFuture.supplyAsync(() -> {
             log.info("[McpTools] Starting getMcpServerTools, serverId=" + serverId + ", cwd=" + cwd);
 
-            JsonObject stdinInput = buildToolsInput(serverId, cwd, projectTrusted);
+            JsonObject stdinInput = buildToolsInput(serverId, cwd, projectTrusted, sessionStatuses);
 
             MarkerResult result = executeMarkerQuery(
                     MCP_TOOLS_CHANNEL_ID,
@@ -235,8 +239,6 @@ class ClaudeMcpQueryService {
             pb.redirectErrorStream(true);
             envConfigurator.updateProcessEnvironment(pb, node);
             pb.environment().put("CLAUDE_USE_STDIN", "true");
-            applyClaudeCliPath(pb.environment(), PropertiesComponent.getInstance()
-                    .getValue(ClaudeCliPathHandler.CLAUDE_CLI_PATH_PROPERTY_KEY));
 
             process = pb.start();
             processManager.registerProcess(channelId, process);

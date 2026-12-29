@@ -39,13 +39,15 @@ import {
 
 /**
  * Get MCP server connection status.
- * Probes each MCP server and asks Claude Code about those that may need its OAuth token (via mcp-status-service module).
+ * Directly validates the actual connection status of each MCP server (via mcp-status-service module).
  * @param {string} [cwd=null] - Working directory (used to detect project-specific MCP configuration)
+ * @param {boolean} [projectTrusted=false] - Whether the IDE trusts the project
+ * @param {Object[]} [sessionStatuses] - MCP state of the project's running chat sessions
  */
-export async function getMcpServerStatus(cwd = null, projectTrusted = false) {
+export async function getMcpServerStatus(cwd = null, projectTrusted = false, sessionStatuses = []) {
   try {
     // Use the mcp-status-service module to get status, passing cwd for project-specific config
-    const mcpStatus = await getMcpServersStatus(cwd, projectTrusted);
+    const mcpStatus = await getMcpServersStatus(cwd, projectTrusted, sessionStatuses);
 
     // Output with [MCP_SERVER_STATUS] tag for fast identification on the Java side.
     // Also keep a compatible JSON format as fallback.
@@ -63,8 +65,9 @@ export async function getMcpServerStatus(cwd = null, projectTrusted = false) {
  * @param {string} serverId - MCP server ID
  * @param {string} [cwd=null] - Working directory (used to detect project-specific MCP configuration)
  * @param {boolean} [projectTrusted=false] - Whether the IDE trusts the project
+ * @param {Object[]} [sessionStatuses] - MCP state of the project's running chat sessions
  */
-export async function getMcpServerTools(serverId, cwd = null, projectTrusted = false) {
+export async function getMcpServerTools(serverId, cwd = null, projectTrusted = false, sessionStatuses = []) {
   try {
     console.log('[McpTools] Getting tools for MCP server:', serverId);
 
@@ -82,7 +85,7 @@ export async function getMcpServerTools(serverId, cwd = null, projectTrusted = f
     }
 
     // Call mcp-status-service to get the tools list
-    const toolsResult = await getClaudeMcpServerTools(serverId, targetServer.config, cwd, projectTrusted);
+    const toolsResult = await getClaudeMcpServerTools(serverId, targetServer.config, sessionStatuses);
 
     // Output results with a prefix tag for quick identification by the Java backend
     const tools = toolsResult.tools || [];
@@ -94,7 +97,8 @@ export async function getMcpServerTools(serverId, cwd = null, projectTrusted = f
       serverId,
       serverName: toolsResult.name,
       tools,
-      error: toolsResult.error
+      error: toolsResult.error,
+      errorCode: toolsResult.errorCode
     });
     console.log('[MCP_SERVER_TOOLS]', resultJson);
     console.log(resultJson);
