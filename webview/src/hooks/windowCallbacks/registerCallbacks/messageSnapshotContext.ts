@@ -18,6 +18,8 @@ export function createSnapshotContext(
     options,
     refreshRestoredHistoryIfPending,
     nativeStreamingIndexes,
+    fullSnapshotVersion: 0,
+    pendingReplayTranscript: null as string | null,
     setMessages: options.setMessages,
     isStreamingRef: options.isStreamingRef,
     streamingTurnIdRef: options.streamingTurnIdRef,

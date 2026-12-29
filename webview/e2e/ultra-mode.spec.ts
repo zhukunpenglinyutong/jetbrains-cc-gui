@@ -36,7 +36,6 @@ async function boot(page: Page, provider: 'claude' | 'codex', deferCatalog = fal
               .map(reasoningEffort => ({ reasoningEffort })) })),
         } })), 0);
       }
-      if (message.startsWith('send_message:')) setTimeout(() => bridge.updateLoadingStatus?.(false), 0);
     };
   }, { provider, version: APP_VERSION, deferCatalog });
   await page.goto('/');
@@ -100,7 +99,6 @@ test('Claude Ultracode preserves effort and native background work stays visible
     window.setSessionId?.('ultra-claude-session');
     window.onTaskEvent?.(JSON.stringify({ type: 'system', subtype: 'background_tasks_changed', session_id: 'ultra-claude-session',
       tasks: Array.from({ length: 80 }, (_, index) => ({ task_id: `workflow-${index}`, task_type: 'local_workflow', description: `Review module ${index}` })) }));
-    window.updateLoadingStatus?.(false);
   });
   const panel = page.locator('.claude-background-tasks');
   const pill = panel.locator('.claude-bg-pill');

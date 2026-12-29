@@ -1,13 +1,15 @@
 import { FALLBACK_SLOT, RequestRecords, useRequestRecords } from './RequestJournal';
-import { Fragment, memo, useState, useEffect, useLayoutEffect, useRef, useMemo, useCallback, forwardRef, useImperativeHandle } from 'react';
+import { Fragment, memo, useState, useEffect, useLayoutEffect, useRef, useMemo, useCallback, forwardRef, useImperativeHandle, useSyncExternalStore } from 'react';
 import type { TFunction } from 'i18next';
 import type { ClaudeMessage, ClaudeContentBlock, CodexHistoryPageInfo, ToolResultBlock } from '../types';
+import { getBackgroundSnapshot, subscribeBackgroundTasks } from '../utils/backgroundTasks';
 import { sendBridgeEvent } from '../utils/bridge';
 import { linkAddressForCopy } from '../utils/linkify';
 import { hasSameMessagePrefix } from '../utils/messageTail';
 import { MessageItem } from './MessageItem';
 import type { DirectoryPage } from '../hooks/useHistoryDirectory';
 import { ActivityChoices, activityTimeline, assistantLayout, type AssistantLayout } from './MessageItem/activityTimeline';
+import type { ToolBlock } from './MessageItem/groupBlocks';
 import WaitingIndicator from './WaitingIndicator';
 import { ContextMenu } from './ContextMenu';
 import { useContextMenu, copySelection } from '../hooks/useContextMenu.js';
@@ -117,7 +119,7 @@ interface MessageListProps {
   t: TFunction;
   getMessageText: (message: ClaudeMessage) => string;
   getContentBlocks: (message: ClaudeMessage) => ClaudeContentBlock[];
-  findToolResult: (toolId: string | undefined, messageIndex: number) => ToolResultBlock | null | undefined;
+  findToolResult: (toolId: string | undefined, messageIndex: number, block?: ToolBlock) => ToolResultBlock | null | undefined;
   extractMarkdownContent: (message: ClaudeMessage) => string;
   messagesEndRef: React.RefObject<HTMLDivElement | null>;
   onMessageNodeRef?: (id: string, node: HTMLDivElement | null) => void;
@@ -364,19 +366,29 @@ export const MessageList = memo(forwardRef<MessageListRevealHandle, MessageListP
     [messages, shouldCollapse, collapsedCount]
   );
   const activityChoices = useMemo(() => new Map<string, boolean>(), [sessionIdentity]);
+  const liveTasks = useSyncExternalStore(subscribeBackgroundTasks,
+    () => currentProvider === 'gemini' ? getBackgroundSnapshot('gemini', currentSessionId).tasks : undefined);
+  const taskStatuses = useMemo(() => liveTasks?.length
+    ? new Map(liveTasks.map(task => [task.taskId, task.status])) : undefined, [liveTasks]);
+  const taskResults = currentProvider === 'gemini' ? findToolResult : undefined;
   const layoutCache = useMemo(() => new WeakMap<ClaudeMessage, { streaming: boolean; layout: AssistantLayout }>(),
-    [getContentBlocks, sessionIdentity]);
+    [getContentBlocks, sessionIdentity, currentProvider]);
   const timeline = useMemo(() => activityTimeline(visibleMessages, collapsedCount, (message, index) => {
     const streaming = streamingActive && index === messages.length - 1;
     const cached = layoutCache.get(message);
     if (cached?.streaming === streaming) return cached.layout;
-    const layout = assistantLayout(cached?.layout.blocks ?? getContentBlocks(message), streaming);
-    layoutCache.set(message, { streaming, layout });
+    // Only task checks depend on a later receipt or a changing live list.
+    let dependsOnReceipt = false;
+    const layout = assistantLayout(cached?.layout.blocks ?? getContentBlocks(message), streaming, currentProvider, block => {
+      dependsOnReceipt = true;
+      return taskResults?.(block.id, index, block);
+    }, taskStatuses);
+    if (!dependsOnReceipt) layoutCache.set(message, { streaming, layout });
     return layout;
-  }), [visibleMessages, collapsedCount, streamingActive, messages.length, layoutCache, getContentBlocks]);
+  }), [visibleMessages, collapsedCount, streamingActive, messages.length, layoutCache, getContentBlocks, currentProvider, taskResults, taskStatuses]);
   const toolSignatureCache = useMemo(
     () => new WeakMap<ClaudeMessage, { messageIndex: number; signature: string }>(),
-    [getContentBlocks, findToolResult, currentSessionId],
+    [getContentBlocks, findToolResult, currentSessionId, taskStatuses],
   );
   const requests = useRequestRecords(
     sessionIdentity, messageKeys, userTurnStartIndexes, timeline.layouts,
@@ -446,7 +458,7 @@ export const MessageList = memo(forwardRef<MessageListRevealHandle, MessageListP
         if (!cachedSignature || cachedSignature.messageIndex !== messageIndex) {
           cachedSignature = {
             messageIndex,
-            signature: getMessageToolResultSignature(layout?.blocks ?? getContentBlocks(message), messageIndex, findToolResult),
+            signature: getMessageToolResultSignature(layout?.visible ?? getContentBlocks(message), messageIndex, findToolResult),
           };
           toolSignatureCache.set(message, cachedSignature);
         }

@@ -626,39 +626,16 @@ public class ClaudeMessageHandler implements MessageCallback {
                 return;
             }
 
-            // Extract uuid (used for rewind functionality)
-            String uuid = userMsg.has("uuid") ? userMsg.get("uuid").getAsString() : null;
-            if (uuid == null) {
-                LOG.debug("User message from SDK has no uuid, skipping update");
-                return;
-            }
-
             String userText = messageParser.extractMessageContent(userMsg);
             if (userText == null || userText.isEmpty()) {
                 LOG.debug("User message from SDK has no text content, skipping uuid patch");
                 return;
             }
 
-            // Find the latest unresolved matching user message and patch its uuid.
-            List<Message> messages = state.getMessagesReference();
-            for (int i = messages.size() - 1; i >= 0; i--) {
-                Message msg = messages.get(i);
-                if (msg.type != Message.Type.USER) {
-                    continue;
-                }
-                if (!userText.equals(msg.content)) {
-                    continue;
-                }
-                if (msg.raw == null) {
-                    msg.raw = new JsonObject();
-                }
-                if (msg.raw.has("uuid") && !msg.raw.get("uuid").isJsonNull()) {
-                    continue;
-                }
-                msg.raw.addProperty("uuid", uuid);
-                LOG.info("Updated user message with uuid: " + uuid);
-                callbackHandler.notifyUserMessageUuidPatched(msg.content != null ? msg.content : "", uuid);
-                break;
+            ClaudeSession.UserUuidPatch patch = ClaudeSession.patchUserPromptUuid(
+                    this.state.getMessagesReference(), userText, userMsg, this.clientMessageId);
+            if (patch != null) {
+                this.callbackHandler.notifyUserMessageUuidPatched(patch.content(), patch.uuid(), patch.clientMessageId());
             }
         } catch (Exception e) {
             LOG.warn("Failed to parse user message from SDK: " + e.getMessage());

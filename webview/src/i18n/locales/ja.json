@@ -526,7 +526,15 @@
     "backgroundTasksActive_one": "{{count}} 件実行中",
     "backgroundTasksActive_other": "{{count}} 件実行中",
     "backgroundTasksStopAfterAnswer": "回答終了後に停止できます",
+    "backgroundTaskActions": {
+      "kill": "タスクを停止",
+      "send_input": "入力を送信",
+      "status": "タスクの状態",
+      "list": "タスク一覧"
+    },
     "backgroundTaskDetails": {
+      "waiting": "待機中",
+      "background": "バックグラウンドでの経過時間",
       "type": "種類",
       "taskId": "タスク ID",
       "runId": "実行 ID",
@@ -534,6 +542,7 @@
       "elapsed": "実行時間"
     },
     "backgroundTaskTypes": {
+      "schedule": "スケジュール済みタスク",
       "local_bash": "コマンド",
       "local_agent": "サブエージェント",
       "remote_agent": "リモートエージェント",

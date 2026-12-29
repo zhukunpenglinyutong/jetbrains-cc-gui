@@ -1,3 +1,4 @@
+import { getTranscriptIdentity } from '../../../utils/sessionTransitionState';
 import { isOlderSequence, parseSequence } from '../parseSequence';
 import { applyFullSnapshot } from './fullMessageSnapshot';
 import { parseMessageSnapshot, type SnapshotContext } from './messageSnapshotContext';
@@ -182,6 +183,9 @@ export function registerSnapshotCallbacks(ctx: SnapshotContext): PendingSnapshot
     // we only parse the latest payload and yield to the browser between renders.
     if (isStreamingRef.current) {
       pending.queue(json, sequence);
+      // Stream end can consume just the final answer and discard the timer.
+      // A replay must restore the prefix and user IDs before that happens.
+      if (ctx.pendingReplayTranscript === getTranscriptIdentity()) pending.flush();
       return;
     }
 

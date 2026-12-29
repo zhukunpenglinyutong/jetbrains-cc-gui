@@ -918,7 +918,15 @@
     "backgroundTasksActive_one": "{{count}} running",
     "backgroundTasksActive_other": "{{count}} running",
     "backgroundTasksStopAfterAnswer": "Can stop after the answer",
+    "backgroundTaskActions": {
+      "kill": "Stop task",
+      "send_input": "Send input",
+      "status": "Task status",
+      "list": "Task list"
+    },
     "backgroundTaskDetails": {
+      "waiting": "Waiting",
+      "background": "Time in background",
       "type": "Type",
       "taskId": "Task ID",
       "runId": "Run ID",
@@ -926,6 +934,7 @@
       "elapsed": "Running for"
     },
     "backgroundTaskTypes": {
+      "schedule": "Scheduled task",
       "local_bash": "Command",
       "local_agent": "Subagent",
       "remote_agent": "Remote agent",

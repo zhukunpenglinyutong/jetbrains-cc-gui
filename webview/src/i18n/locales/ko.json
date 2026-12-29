@@ -526,7 +526,15 @@
     "backgroundTasksActive_one": "{{count}}개 실행 중",
     "backgroundTasksActive_other": "{{count}}개 실행 중",
     "backgroundTasksStopAfterAnswer": "답변이 끝나면 중지할 수 있음",
+    "backgroundTaskActions": {
+      "kill": "작업 중지",
+      "send_input": "입력 보내기",
+      "status": "작업 상태",
+      "list": "작업 목록"
+    },
     "backgroundTaskDetails": {
+      "waiting": "대기 중",
+      "background": "백그라운드 경과 시간",
       "type": "유형",
       "taskId": "작업 ID",
       "runId": "실행 ID",
@@ -534,6 +542,7 @@
       "elapsed": "실행 시간"
     },
     "backgroundTaskTypes": {
+      "schedule": "예약된 작업",
       "local_bash": "명령",
       "local_agent": "서브에이전트",
       "remote_agent": "원격 에이전트",

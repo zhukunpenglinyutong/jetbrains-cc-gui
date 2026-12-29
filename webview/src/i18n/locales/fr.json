@@ -528,7 +528,15 @@
     "backgroundTasksActive_one": "{{count}} en cours",
     "backgroundTasksActive_other": "{{count}} en cours",
     "backgroundTasksStopAfterAnswer": "Arrêt possible après la réponse",
+    "backgroundTaskActions": {
+      "kill": "Arrêter la tâche",
+      "send_input": "Envoyer une saisie",
+      "status": "État de la tâche",
+      "list": "Liste des tâches"
+    },
     "backgroundTaskDetails": {
+      "waiting": "En attente",
+      "background": "Temps en arrière-plan",
       "type": "Type",
       "taskId": "ID de tâche",
       "runId": "ID d'exécution",
@@ -536,6 +544,7 @@
       "elapsed": "En cours depuis"
     },
     "backgroundTaskTypes": {
+      "schedule": "Tâche planifiée",
       "local_bash": "Commande",
       "local_agent": "Sous-agent",
       "remote_agent": "Agent distant",

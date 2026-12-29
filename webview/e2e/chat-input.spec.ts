@@ -3605,6 +3605,68 @@ test('inline activity keeps the same paragraph gaps when hovered, expanded or co
   expect(await gaps()).toEqual(spacing);
 });
 
+test('agy background tasks stay visible between prompts without offering a foreground interrupt', async ({ page }) => {
+  await page.locator('.button-area-left .selector-button').nth(1).click();
+  await page.locator('[data-provider-id="gemini"]').click();
+  await expect(page.locator('.button-area').first()).toHaveAttribute('data-provider', 'gemini');
+  await page.evaluate(() => {
+    window.setSessionId?.('agy-session');
+    window.updateMessages?.(JSON.stringify([
+      { type: 'user', content: 'Check the build' },
+      { type: 'assistant', raw: { uuid: 'check', message: { content: [
+        { type: 'tool_use', id: 'list', name: 'manage_task', input: { Action: 'list' } },
+        { type: 'tool_use', id: 'check', name: 'manage_task', input: { Action: 'status', TaskId: 'agy-session/task-7' } },
+      ] } } },
+      { type: 'user', raw: { uuid: 'result', message: { content: [
+        { type: 'tool_result', tool_use_id: 'check', content: 'Task: agy-session/task-7\nStatus: RUNNING' },
+      ] } } },
+    ]));
+    window.onTaskEvent?.(JSON.stringify({ subtype: 'gemini_background_tasks_changed', session_id: 'agy-session',
+      tasks: [{ task_id: 'agy-session/task-7', task_type: 'run_command', description: 'Build packages' }] }));
+  });
+  await expect(page.locator('.message.user')).toContainText('Check the build');
+  await expect(page.locator('.message.assistant .inline-tool')).toHaveCount(0);
+  const pill = page.locator('.claude-bg-pill');
+  await expect(pill).toContainText('1 background task');
+  await pill.click();
+  const panel = page.getByRole('dialog', { name: 'Background tasks' });
+  await panel.getByRole('button', { name: /Build packages/ }).click();
+  await expect(panel).toContainText('agy-session/task-7');
+  await expect(page.locator('.claude-bg-stop, .button-area .stop-button')).toHaveCount(0);
+  await page.evaluate(() => window.onTaskEvent?.(JSON.stringify({
+    subtype: 'gemini_background_tasks_changed', session_id: 'agy-session', tasks: [],
+  })));
+  await expect(pill).toHaveCount(0);
+  await expect(panel).toHaveCount(0);
+  const receipt = page.locator('.message.assistant .inline-tool');
+  await expect(receipt).toHaveCount(1);
+  await receipt.locator('.task-header').click();
+  await expect(receipt).toContainText('Status: RUNNING');
+});
+
+test('agy background task failures remain inspectable when the receipt arrives later', async ({ page }) => {
+  await page.locator('.button-area-left .selector-button').nth(1).click();
+  await page.locator('[data-provider-id="gemini"]').click();
+  await expect(page.locator('.button-area').first()).toHaveAttribute('data-provider', 'gemini');
+  const calls = [
+    { type: 'user', content: 'Stop the build' },
+    { type: 'assistant', raw: { uuid: 'stop', message: { content: [
+      { type: 'tool_use', id: 'kill', name: 'manage_task', input: { Action: 'kill', TaskId: 'job' } },
+    ] } } },
+  ];
+  await page.evaluate(messages => window.updateMessages?.(JSON.stringify(messages)), calls);
+  const receipt = page.locator('.message.assistant .inline-tool');
+  await expect(receipt).toContainText('Stop task');
+  await page.evaluate(messages => window.updateMessages?.(JSON.stringify([...messages,
+    { type: 'user', raw: { uuid: 'denied', message: { content: [
+      { type: 'tool_result', tool_use_id: 'kill', is_error: true, content: 'Permission denied' },
+    ] } } },
+  ])), calls);
+  await expect(receipt.locator('.tool-status-indicator.error')).toHaveCount(1);
+  await receipt.locator('.task-header').click();
+  await expect(receipt).toContainText('Permission denied');
+});
+
 for (const [provider, name] of [
   ['claude', 'Bash'], ['codex', 'exec_command'], ['grok', 'run_terminal_cmd'], ['kimi', 'Shell'],
   ['opencode', 'bash'], ['pi', 'bash'], ['omp', 'bash'], ['dsh', 'shell_command'],

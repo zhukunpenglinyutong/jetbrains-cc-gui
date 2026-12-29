@@ -519,10 +519,19 @@ public class SessionCallbackAdapter implements ClaudeSession.SessionCallback {
 
     @Override
     public void onUserMessageUuidPatched(String content, String uuid) {
-        if (isInactive()) {
+        this.onUserMessageUuidPatched(content, uuid, null);
+    }
+
+    @Override
+    public void onUserMessageUuidPatched(String content, String uuid, String clientMessageId) {
+        if (this.isInactive()) {
             return;
         }
-        jsTarget.callJavaScript("patchMessageUuid", JsUtils.escapeJs(content), JsUtils.escapeJs(uuid));
+        if (clientMessageId != null && !clientMessageId.isBlank()) {
+            this.jsTarget.callJavaScript("patchMessageUuid", JsUtils.escapeJs(content), JsUtils.escapeJs(uuid), JsUtils.escapeJs(clientMessageId));
+        } else {
+            this.jsTarget.callJavaScript("patchMessageUuid", JsUtils.escapeJs(content), JsUtils.escapeJs(uuid));
+        }
     }
 
     @Override

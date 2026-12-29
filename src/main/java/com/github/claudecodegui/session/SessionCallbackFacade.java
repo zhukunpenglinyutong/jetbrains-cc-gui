@@ -91,7 +91,12 @@ public class SessionCallbackFacade {
     }
 
     public void notifyUserMessageUuidPatched(String content, String uuid) {
-        callbackHandler.notifyUserMessageUuidPatched(content, uuid);
+        this.callbackHandler.notifyUserMessageUuidPatched(content, uuid);
+    }
+
+    /** Forward the submission ID so identical prompts remain distinguishable. */
+    public void notifyUserMessageUuidPatched(String content, String uuid, String clientMessageId) {
+        this.callbackHandler.notifyUserMessageUuidPatched(content, uuid, clientMessageId);
     }
 
     public void notifyClaudeHistoryPageInfo(String sessionId, int fromTurn, int totalTurns, boolean hasMore, boolean cursorReset, String sessionTitle) {

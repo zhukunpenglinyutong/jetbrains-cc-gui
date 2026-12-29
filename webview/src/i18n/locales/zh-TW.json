@@ -870,7 +870,15 @@
     "backgroundTasksActive_one": "{{count}} 個執行中",
     "backgroundTasksActive_other": "{{count}} 個執行中",
     "backgroundTasksStopAfterAnswer": "回答結束後可停止",
+    "backgroundTaskActions": {
+      "kill": "停止工作",
+      "send_input": "傳送輸入",
+      "status": "工作狀態",
+      "list": "工作清單"
+    },
     "backgroundTaskDetails": {
+      "waiting": "等待中",
+      "background": "轉入背景後經過的時間",
       "type": "類型",
       "taskId": "工作 ID",
       "runId": "執行 ID",
@@ -878,6 +886,7 @@
       "elapsed": "已執行"
     },
     "backgroundTaskTypes": {
+      "schedule": "排程工作",
       "local_bash": "指令",
       "local_agent": "子代理",
       "remote_agent": "遠端代理",

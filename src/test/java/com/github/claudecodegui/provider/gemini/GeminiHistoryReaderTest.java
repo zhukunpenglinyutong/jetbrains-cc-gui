@@ -1202,6 +1202,20 @@ public class GeminiHistoryReaderTest {
     }
 
     @Test
+    public void waitingScheduleKeepsItsReceiptWithoutAnError() throws Exception {
+        Path home = cliHome();
+        byte[] call = concat(protoField(1, "timer"), protoField(2, "schedule"), protoField(3, "{}"));
+        byte[] payload = concat(protoMessage(5, protoMessage(4, call)),
+                protoMessage(140, protoField(2, "Scheduled for tomorrow")));
+        createLiveConversationDb(home, UUID_A, new LiveStep(132, 9, payload));
+
+        List<JsonObject> messages = new GeminiHistoryReader(home, new Gson()).getSessionMessages(UUID_A, PROJECT);
+        JsonObject receipt = findBlock(messages, "tool_result");
+        assertEquals("Scheduled for tomorrow", receipt.get("content").getAsString());
+        assertFalse(receipt.get("is_error").getAsBoolean());
+    }
+
+    @Test
     public void failedToolStepSetsIsErrorAndCleansTempFilesWithoutDeleteOnExit() throws Exception {
         // AC-3 & AC-4: steps.status error value propagates is_error = true onto tool_result,
         // and copyWithSidecarsToTemp / deleteTempCopy cleans up temp files.
@@ -1480,11 +1494,11 @@ public class GeminiHistoryReaderTest {
     }
 
     /** Live-shaped step: integer step_type, nested envelope payload. */
-    private record LiveStep(int stepType, byte[] payload) {
+    private record LiveStep(int stepType, int status, byte[] payload) {
     }
 
     private static LiveStep liveStep(int stepType, byte[] payload) {
-        return new LiveStep(stepType, payload);
+        return new LiveStep(stepType, 3, payload);
     }
 
     /** Live-schema conversation database: step_type is an INTEGER enum column. */
@@ -1499,10 +1513,11 @@ public class GeminiHistoryReaderTest {
             for (LiveStep step : steps) {
                 try (PreparedStatement insert = conn.prepareStatement(
                         "INSERT INTO steps (idx, step_type, status, step_payload) "
-                                + "VALUES (?, ?, 3, ?)")) {
+                                + "VALUES (?, ?, ?, ?)")) {
                     insert.setInt(1, idx++);
                     insert.setInt(2, step.stepType());
-                    insert.setBytes(3, step.payload());
+                    insert.setInt(3, step.status());
+                    insert.setBytes(4, step.payload());
                     insert.executeUpdate();
                 }
             }

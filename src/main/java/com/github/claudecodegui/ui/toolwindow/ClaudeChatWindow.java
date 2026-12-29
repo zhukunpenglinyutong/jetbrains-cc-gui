@@ -316,7 +316,11 @@ public class ClaudeChatWindow {
         this.openCodeCliBridge = new OpenCodeCliBridge();
         this.piCliBridge = new PiCliBridge();
         this.ompCliBridge = new OmpCliBridge();
-        this.geminiCliBridge = new GeminiCliBridge();
+        this.geminiCliBridge = new GeminiCliBridge((event, data) -> {
+            if ("task_event".equals(event)) {
+                this.forwardTaskEvent(data);
+            }
+        });
         this.miniMaxCliBridge = new MiniMaxCliBridge();
         // Grok uses GrokSDKBridge (persistent ACP / grok agent stdio), not MarkerCliBridge.
         // DshCliBridge is fieldless and constructed inside registerBundledCliBridges.
@@ -2739,14 +2743,7 @@ public class ClaudeChatWindow {
                     // (after the turn's result), so it cannot ride the normal [MESSAGE]
                     // stream -- route it to the frontend via onTaskEvent so the subagent
                     // list reflects completion/usage instead of staying on "running".
-                    // Capture the adapter before checking session ownership. If the
-                    // EDT replaces it during the check, onTaskEvent drops the event
-                    // through the old adapter's isInactive() guard.
-                    var adapter = sessionCallbackAdapter;
-                    String payload = taskEventPayload(session, data);
-                    if (adapter != null && payload != null) {
-                        adapter.onTaskEvent(payload);
-                    }
+                    this.forwardTaskEvent(data);
                 } else if ("claude_follow_up_activity".equals(event)) {
                     this.forwardClaudeFollowUpActivity(data);
                 } else if ("inter_turn_message".equals(event)) {
@@ -2909,23 +2906,39 @@ public class ClaudeChatWindow {
         }
     }
 
+    private void forwardTaskEvent(JsonObject data) {
+        // Capture the adapter before checking ownership so a concurrent switch deactivates the old target.
+        var adapter = this.sessionCallbackAdapter;
+        String payload = taskEventPayload(this.session, data);
+        if (adapter != null && payload != null) {
+            adapter.onTaskEvent(payload);
+        }
+    }
+
     static String taskEventPayload(ClaudeSession session, JsonObject data) {
-        if (!isClaudeRuntimeEventForSession(session, data)) {
+        if (!(data.get("taskEvent") instanceof JsonObject task)) {
             return null;
         }
-        JsonElement task = data.get("taskEvent");
-        return task == null || task.isJsonNull() ? null : task.toString();
+        JsonElement subtype = task.get("subtype");
+        String provider = subtype != null && subtype.isJsonPrimitive() && "gemini_background_tasks_changed".equals(subtype.getAsString())
+                ? "gemini" : "claude";
+        return matchesRuntimeSession(session, data, provider) ? task.toString() : null;
     }
 
     static boolean isClaudeRuntimeEventForSession(ClaudeSession current, JsonObject data) {
-        if (current == null || !"claude".equals(current.getProvider())) {
+        return matchesRuntimeSession(current, data, "claude");
+    }
+
+    private static boolean matchesRuntimeSession(ClaudeSession current, JsonObject data, String provider) {
+        JsonElement sessionId = data.get("sessionId");
+        if (current == null || !provider.equals(current.getProvider()) || sessionId == null
+                || !sessionId.isJsonPrimitive() || !sessionId.getAsString().equals(current.getSessionId())) {
             return false;
         }
-        JsonElement sessionId = data.get("sessionId");
+        // Only legacy Claude events predate runtime epochs.
         JsonElement epoch = data.get("runtimeSessionEpoch");
-        // The epoch distinguishes a reopened transcript from its retired runtime.
-        return sessionId != null && sessionId.isJsonPrimitive() && sessionId.getAsString().equals(current.getSessionId())
-                && (epoch == null || epoch.isJsonNull() || epoch.isJsonPrimitive() && epoch.getAsString().equals(current.getRuntimeSessionEpoch()));
+        return epoch == null || epoch.isJsonNull() ? "claude".equals(provider)
+                : epoch.isJsonPrimitive() && epoch.getAsString().equals(current.getRuntimeSessionEpoch());
     }
 
     /**
@@ -4114,6 +4127,11 @@ public class ClaudeChatWindow {
             @Override
             public void reloadActiveSessionMessages() {
                 ClaudeChatWindow.this.reloadActiveSessionMessages();
+            }
+
+            @Override
+            public void replayCurrentSessionSnapshot(String reason) {
+                ClaudeChatWindow.this.replayCurrentSessionSnapshot(reason);
             }
         };
     }

@@ -14,6 +14,7 @@ const EMPTY_INPUT: ToolInput = {};
 
 interface GenericToolBlockProps {
   name?: string;
+  title?: string;
   input?: ToolInput;
   result?: ToolResultBlock | null;
   /** Unique ID of the tool call, used to determine if the user denied permission */
@@ -21,7 +22,7 @@ interface GenericToolBlockProps {
   live?: boolean;
 }
 
-const GenericToolBlock = memo(function GenericToolBlock({ name, input = EMPTY_INPUT, result, toolId, live = true }: GenericToolBlockProps) {
+const GenericToolBlock = memo(function GenericToolBlock({ name, title, input = EMPTY_INPUT, result, toolId, live = true }: GenericToolBlockProps) {
   const { t } = useTranslation();
   const [expanded, setExpanded] = useState(false);
   // Hook order is load-bearing (useTranslation → useState → useIsToolDenied →
@@ -81,7 +82,7 @@ const GenericToolBlock = memo(function GenericToolBlock({ name, input = EMPTY_IN
           <span className={`codicon ${codicon} tool-title-icon`} />
 
           <span className="tool-title-text">
-            {isDryRun(input) ? t('tools.previewOnly') + ' · ' : ''}{displayName}
+            {isDryRun(input) ? t('tools.previewOnly') + ' · ' : ''}{title ?? displayName}
           </span>
           <ToolSummarySection
             summary={summary}

@@ -532,7 +532,15 @@
     "backgroundTasksActive_one": "Выполняется: {{count}}",
     "backgroundTasksActive_other": "Выполняется: {{count}}",
     "backgroundTasksStopAfterAnswer": "Можно остановить после ответа",
+    "backgroundTaskActions": {
+      "kill": "Остановить задачу",
+      "send_input": "Отправить ввод",
+      "status": "Состояние задачи",
+      "list": "Список задач"
+    },
     "backgroundTaskDetails": {
+      "waiting": "Ожидание",
+      "background": "Время в фоне",
       "type": "Тип",
       "taskId": "ID задачи",
       "runId": "ID запуска",
@@ -540,6 +548,7 @@
       "elapsed": "Выполняется"
     },
     "backgroundTaskTypes": {
+      "schedule": "Задача по расписанию",
       "local_bash": "Команда",
       "local_agent": "Субагент",
       "remote_agent": "Удалённый агент",

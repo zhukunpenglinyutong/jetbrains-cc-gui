@@ -249,3 +249,107 @@ it.each(['full', 'tail'])('uses the captured Claude segment for a %s even after 
   expect(state.streamingIndex.current).toBe(1);
   expect(state.patch).not.toHaveBeenCalled();
 });
+
+it('scopes patchMessageUuid to the matching clientMessageId even when a newer prompt shares text', () => {
+  const first: ClaudeMessage = { type: 'user', content: 'continue', raw: { clientMessageId: 'cm-1' } };
+  const second: ClaudeMessage = {
+    type: 'user', content: 'continue', isOptimistic: true, raw: { clientMessageId: 'cm-2' },
+  };
+  const state = register([first, answer('r1'), second]);
+  window.patchMessageUuid?.('continue', 'uuid-1', 'cm-1');
+  expect(state.rows()[0].raw).toEqual({ clientMessageId: 'cm-1', uuid: 'uuid-1' });
+  expect(state.rows()[2]).toBe(second);
+
+  // Also matches when reference expansion rewrote the display text after send.
+  window.patchMessageUuid?.('expanded content', 'uuid-2', 'cm-2');
+  expect(state.rows()[2].raw).toEqual({ clientMessageId: 'cm-2', uuid: 'uuid-2' });
+});
+
+function mockBridge() {
+  const sendToJava = vi.fn(() => true);
+  vi.stubGlobal('sendToJava', sendToJava);
+  return sendToJava;
+}
+
+it.each([true, false])('requests one replay when the prefix already includes the send (optimistic=%s)', async isOptimistic => {
+  const sendToJava = mockBridge();
+  const first = prompt('first');
+  const local = { ...prompt('second'), isOptimistic, raw: { clientMessageId: 'cm-2' } };
+  const confirmed = { ...prompt('second'), raw: { clientMessageId: 'cm-2', uuid: 'uuid-2' } };
+  const initial = [first, answer('folded'), local];
+  const state = register(initial);
+  // Java counts both assistant rows, so its cut includes the local send in the webview.
+  for (const sequence of [10, 11]) {
+    window.updateMessageTail!(JSON.stringify([confirmed]), 3, sequence);
+    await Promise.resolve();
+    expect(state.rows()).toBe(initial);
+  }
+  expect(sendToJava).toHaveBeenCalledExactlyOnceWith('request_transcript_replay:');
+
+  const restored = [first, answer('part-1'), answer('part-2'), confirmed];
+  window.updateMessages!(JSON.stringify(restored), 12);
+  expect(state.rows()).toEqual(restored);
+});
+
+it('keeps the visible rows until a full snapshot restores the rejected tail baseline', async () => {
+  const sendToJava = mockBridge();
+  const current = { ...prompt('second'), raw: { clientMessageId: 'cm-2' } };
+  const initial = [prompt('first'), answer('folded'), current, answer('live')];
+  const state = register(initial, true);
+  window.updateMessageTail!(JSON.stringify([current]), 3, 10);
+  window.updateMessageTail!(JSON.stringify([answer('revised')]), 4, 11);
+  state.commit();
+  await Promise.resolve();
+  expect(state.rows()).toBe(initial);
+  expect(sendToJava).toHaveBeenCalledExactlyOnceWith('request_transcript_replay:');
+
+  const restored = [prompt('first'), answer('a'), answer('b'), current, answer('revised')];
+  window.updateMessages!(JSON.stringify(restored), 12);
+  window.updateMessageTail!(JSON.stringify([answer('final')]), 4, 13);
+  state.commit();
+  expect(state.rows()).toEqual([...restored.slice(0, 4), answer('final')]);
+});
+
+it('accepts an identity correction in a streaming replay even when the blocks are unchanged', async () => {
+  mockBridge();
+  const initial = [prompt('first'), answer('live')];
+  const state = register(initial);
+  state.streaming.current = true;
+  window.updateMessageTail!(JSON.stringify([answer('gap')]), 3, 10);
+  await Promise.resolve();
+  const corrected = { ...initial[0], raw: { uuid: 'restored' } };
+  window.updateMessages!(JSON.stringify([corrected, initial[1]]), 11);
+  vi.advanceTimersByTime(16);
+  expect(state.rows()[0]).toEqual(corrected);
+});
+
+it('does not request replay for a deferred tail superseded by a full snapshot', async () => {
+  const sendToJava = mockBridge();
+  const initial = [prompt('first'), answer('folded'), prompt('second')];
+  const state = register(initial, true);
+  window.updateMessageTail!(JSON.stringify([answer('gap')]), 4, 10);
+  window.updateMessages!(JSON.stringify(initial), 11);
+  state.commit();
+  await Promise.resolve();
+  expect(sendToJava).not.toHaveBeenCalled();
+
+  window.updateMessageTail!(JSON.stringify([answer('another gap')]), 4, 12);
+  state.commit();
+  await Promise.resolve();
+  expect(sendToJava).toHaveBeenCalledExactlyOnceWith('request_transcript_replay:');
+});
+
+it('cancels a queued replay on clear and allows the next transcript to request its own replay', async () => {
+  const sendToJava = mockBridge();
+  const initial = [prompt('first')];
+  const state = register(initial);
+  window.updateMessageTail!(JSON.stringify([answer('gap')]), 2, 10);
+  window.clearMessages!(11);
+  await Promise.resolve();
+  expect(sendToJava).not.toHaveBeenCalled();
+
+  state.options.setMessages(initial);
+  window.updateMessageTail!(JSON.stringify([answer('next gap')]), 2, 12);
+  await Promise.resolve();
+  expect(sendToJava).toHaveBeenCalledExactlyOnceWith('request_transcript_replay:');
+});

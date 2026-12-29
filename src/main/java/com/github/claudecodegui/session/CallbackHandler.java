@@ -169,8 +169,13 @@ public class CallbackHandler {
      * Notify that a specific message received its provider UUID.
      */
     public void notifyUserMessageUuidPatched(String content, String uuid) {
-        if (callback != null) {
-            callback.onUserMessageUuidPatched(content, uuid);
+        this.notifyUserMessageUuidPatched(content, uuid, null);
+    }
+
+    /** Forward the submission ID so identical prompts remain distinguishable. */
+    public void notifyUserMessageUuidPatched(String content, String uuid, String clientMessageId) {
+        if (this.callback != null) {
+            this.callback.onUserMessageUuidPatched(content, uuid, clientMessageId);
         }
     }
 

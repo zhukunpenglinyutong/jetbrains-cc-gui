@@ -528,7 +528,15 @@
     "backgroundTasksActive_one": "{{count}} चल रहा है",
     "backgroundTasksActive_other": "{{count}} चल रहे हैं",
     "backgroundTasksStopAfterAnswer": "उत्तर के बाद रोका जा सकता है",
+    "backgroundTaskActions": {
+      "kill": "कार्य रोकें",
+      "send_input": "इनपुट भेजें",
+      "status": "कार्य की स्थिति",
+      "list": "कार्य सूची"
+    },
     "backgroundTaskDetails": {
+      "waiting": "प्रतीक्षारत",
+      "background": "पृष्ठभूमि में बीता समय",
       "type": "प्रकार",
       "taskId": "कार्य ID",
       "runId": "रन ID",
@@ -536,6 +544,7 @@
       "elapsed": "चलने का समय"
     },
     "backgroundTaskTypes": {
+      "schedule": "निर्धारित कार्य",
       "local_bash": "कमांड",
       "local_agent": "सबएजेंट",
       "remote_agent": "रिमोट एजेंट",

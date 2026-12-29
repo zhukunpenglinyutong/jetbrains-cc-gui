@@ -107,6 +107,7 @@ import {
   agentThinkingSummaries,
   checkpointSummaryText,
   checkpointTimestampMs,
+  decodeBackgroundTask,
   extractStepToolCalls,
   extractStepToolResultText,
   readStoredAgentUsageFields,
@@ -1113,7 +1114,7 @@ export function readStoredToolResultsSince(convId, cliHome, minStepIdx = -1) {
 /**
  * Read the stored result text for a specific `toolCallId` from a conversation's
  * SQLite database (`step_type = 132`). Used by ACP turns when `agy acp` omits
- * `rawOutput`/`content` on `invoke_subagent` `tool_call_update` notifications.
+ * `rawOutput`/`content` on subagent updates.
  *
  * @param {string} convId
  * @param {string} toolCallId
@@ -1127,7 +1128,33 @@ export function readStoredToolResultText(convId, toolCallId, cliHome, minStepIdx
   return readStoredToolResultsSince(convId, cliHome, minStepIdx).get(targetCallId) || '';
 }
 
-export function readTurnStoredSnapshot(convId, cliHome, { historyAfter } = {}) {
+// agy retains task_details after completion. Only RUNNING and WAITING are live.
+export function readBackgroundTasks(db, afterIdx, callIds, columns, stepIndices) {
+  // With no reliable boundary a call ID (ACP) or a streamed step index
+  // (print) must establish ownership.
+  if (callIds?.size === 0 || stepIndices?.size === 0 || (afterIdx == null && !callIds)) return [];
+  try {
+    const cols = columns ?? new Set(db.prepare('PRAGMA table_info(steps)').all().map(c => c.name));
+    if (!cols.has('task_details') || !cols.has('status') || !cols.has('step_payload')) return null;
+    const rows = db.prepare(`
+      SELECT idx, task_details, step_payload, status FROM steps
+      WHERE step_type = 132 AND idx > ? AND status IN (2, 9) AND task_details IS NOT NULL
+      ORDER BY idx
+    `).all(afterIdx ?? -1);
+    const tasks = [];
+    for (const row of rows) {
+      if (stepIndices && !stepIndices.has(row.idx)) continue;
+      const task = decodeBackgroundTask(row.task_details, row.step_payload, callIds);
+      if (task) tasks.push({ ...task, status: row.status === 9 ? 'waiting' : 'running' });
+    }
+    return tasks;
+  } catch {
+    // Optional task data must not discard the turn's reply, usage or tool inputs.
+    return null;
+  }
+}
+
+export function readTurnStoredSnapshot(convId, cliHome, { historyAfter, tasksAfter, taskCallIds, printTurn } = {}) {
   const normalizedId = normalizeConversationId(convId);
   if (!normalizedId) return null;
   const baseHome = cliHome || homedir();
@@ -1215,8 +1242,22 @@ export function readTurnStoredSnapshot(convId, cliHome, { historyAfter } = {}) {
         }
       }
 
+      let backgroundTasks;
+      if (printTurn) {
+        // A late write may follow the pre-send snapshot but precede this user.
+        // Without a known boundary only accept steps observed on this stream.
+        const { priorMaxIdx, userIdx, toolSteps } = printTurn;
+        const confirmed = priorMaxIdx === -1 || userIdx >= 0
+          || (Number.isInteger(priorMaxIdx) && maxUserIdx > priorMaxIdx);
+        const boundary = Math.max(priorMaxIdx ?? -1, userIdx, maxUserIdx);
+        backgroundTasks = readBackgroundTasks(db, boundary, undefined, cols, confirmed ? undefined : toolSteps);
+      } else if (taskCallIds || Number.isInteger(tasksAfter)) {
+        // ACP can still own jobs from earlier turns.
+        backgroundTasks = readBackgroundTasks(db, tasksAfter, taskCallIds, cols);
+      }
       return {
         conversationId: normalizedId,
+        ...(backgroundTasks !== undefined && { backgroundTasks }),
         maxUserIdx,
         maxStepIdx,
         latestReply,
@@ -1358,7 +1399,7 @@ export function thinkingSummaryDelta(previous, next) {
  * @param {string} [options.cliHome] Optional home directory override.
  * @param {unknown} [options.thinking] Plugin Thinking flag.
  * @param {number} [options.postResultKillDelayMs] Grace period in ms after terminal result before killing a lingering child.
- * @param {{signal?: AbortSignal}} [control] Cancellation for this turn.
+ * @param {{signal?: AbortSignal, onBackgroundTasks?: (sessionId: string, tasks: object[]) => void}} [control] Turn callbacks.
  * @returns {Promise<{outcome: string, sessionId?: string, error?: string}>} Result when the turn stream closes.
  */
 export async function sendMessage({
@@ -1375,7 +1416,7 @@ export async function sendMessage({
   cliHome = '',
   thinking,
   postResultKillDelayMs,
-} = {}, { signal } = {}) {
+} = {}, { signal, onBackgroundTasks } = {}) {
   if (signal?.aborted) return { outcome: 'cancelled' };
   const rejection = rejectInvalidGeminiResume(sessionId);
   if (rejection) return rejection;
@@ -1383,9 +1424,17 @@ export async function sendMessage({
   const showThinking = thinkingEnabled(thinking);
 
   let streamEnded = false;
+  let backgroundSession;
+  let backgroundSignature = '[]';
+  const clearBackgroundTasks = () => {
+    if (backgroundSession) onBackgroundTasks(backgroundSession, []);
+    backgroundSession = undefined;
+    backgroundSignature = '[]';
+  };
   const emitStreamEndOnce = () => {
     if (streamEnded) return;
     streamEnded = true;
+    clearBackgroundTasks();
     endStream();
   };
 
@@ -1616,15 +1665,18 @@ export async function sendMessage({
     let lastThinkingPollStamp = '';
     let lastThinkingReadAt = 0;
     let cachedDbSnapshot = null;
-    let preseededMaxStepIdx = -1;
+    // An unreadable resume database is distinct from a known empty one (-1).
+    let preseededMaxStepIdx;
+    const taskToolSteps = new Set();
+    let taskEvidenceChanged = false;
     const turnBoundary = (snapshot, convId = polledSessionId) => Math.max(
-      convId === requestedSessionId ? preseededMaxStepIdx : -1,
+      convId === requestedSessionId ? preseededMaxStepIdx ?? -1 : -1,
       convId === polledSessionId ? streamUserStepIdx : -1,
       snapshot?.conversationId === convId ? snapshot.maxUserIdx : -1,
     );
     // A row can commit after our pre-send read and still belong to the previous turn.
     const hasStoredTurnBoundary = (snapshot) => snapshot.conversationId !== requestedSessionId
-      || preseededMaxStepIdx < 0 || Math.max(snapshot.maxUserIdx, streamUserStepIdx) > preseededMaxStepIdx;
+      || (preseededMaxStepIdx ?? -1) < 0 || Math.max(snapshot.maxUserIdx, streamUserStepIdx) > preseededMaxStepIdx;
     let lastWatchedStepKey = '';
     // Every read copies the whole conversation DB, so reads are spaced out.
     const THINKING_POLL_MS = 500;
@@ -1851,7 +1903,7 @@ export async function sendMessage({
       const rawSig = getConversationDbSignature(convId, cliHome);
       if (!rawSig) return sameConversation ? cachedDbSnapshot : null;
       const stamp = `${convId}|${rawSig}`;
-      if (!force && stamp === lastThinkingPollStamp && cachedDbSnapshot) {
+      if (!force && !taskEvidenceChanged && stamp === lastThinkingPollStamp && cachedDbSnapshot) {
         // A new stdout step can settle usage already present in the last read.
         if (unthrottled) emitSettledDbUsages(cachedDbSnapshot);
         return cachedDbSnapshot;
@@ -1860,8 +1912,23 @@ export async function sendMessage({
         return cachedDbSnapshot;
       }
       lastThinkingReadAt = Date.now();
-      const stored = readTurnStoredSnapshot(convId, cliHome);
+      const stored = readTurnStoredSnapshot(convId, cliHome, {
+        printTurn: onBackgroundTasks && {
+          priorMaxIdx: convId === requestedSessionId ? preseededMaxStepIdx : -1,
+          userIdx: convId === polledSessionId ? streamUserStepIdx : -1,
+          toolSteps: taskToolSteps,
+        },
+      });
       if (!stored) return sameConversation ? cachedDbSnapshot : null;
+      taskEvidenceChanged = false;
+      if (stored.backgroundTasks && !streamEnded) {
+        const next = JSON.stringify(stored.backgroundTasks);
+        if (next !== backgroundSignature) {
+          onBackgroundTasks(convId, stored.backgroundTasks);
+          backgroundSession = stored.backgroundTasks.length ? convId : undefined;
+          backgroundSignature = next;
+        }
+      }
       const hadPriorStamp = Boolean(lastThinkingPollStamp);
       const stampChanged = stamp !== lastThinkingPollStamp;
       lastThinkingPollStamp = stamp;
@@ -1879,9 +1946,9 @@ export async function sendMessage({
       capturePreSendBoundary(requestedSessionId);
     }
 
-    // Every read copies the whole database. Without thinking, only an open tool
-    // needs the periodic poll for its stripped arguments.
-    const needsIdleDbReads = () => showThinking || emittedToolUseIds.size > emittedToolResultIds.size;
+    // DONE may precede the commit that moves a command to the background.
+    let watchTasks = false;
+    const needsIdleDbReads = () => showThinking || watchTasks || backgroundSession || emittedToolUseIds.size > emittedToolResultIds.size;
 
     // Print mode stays quiet while the model is only thinking or waiting on a tool,
     // so a poll updates stored thinking, enriched tool inputs, and step usage
@@ -1941,8 +2008,12 @@ export async function sendMessage({
         const finalSnapshot = pollStoredThinking(polledSessionId, emittedAgentText, true, true);
         finishConversationUsage(finalSnapshot?.conversationId === polledSessionId ? finalSnapshot : null);
         retiredConversationIds.add(polledSessionId);
+        clearBackgroundTasks();
         conversationGeneration += 1;
         toolStates.clear();
+        watchTasks = false;
+        taskToolSteps.clear();
+        taskEvidenceChanged = false;
         borrowedCallKeyByStep.clear();
         toolStderrStart.clear();
         pendingUnnamedToolIds.length = 0;
@@ -2140,7 +2211,7 @@ export async function sendMessage({
           // Stdout can also replay steps from before the current user turn.
           // Filter them before they can emit text, tools, or counters.
           const previousStep = numericIdx !== null && (step.step_type === 'user_input'
-            ? polledSessionId === requestedSessionId && numericIdx <= preseededMaxStepIdx
+            ? polledSessionId === requestedSessionId && numericIdx <= (preseededMaxStepIdx ?? -1)
             : numericIdx <= turnBoundary(cachedDbSnapshot));
           if (previousStep) return;
           const usageStepKey = stepUsage.record(step, terminal);
@@ -2148,6 +2219,14 @@ export async function sendMessage({
             const newUserBoundary = step.step_type === 'user_input' && step.step_index > streamUserStepIdx;
             const newModelStep = step.step_type === 'agent_response' && !streamAgentStepIndices.has(step.step_index);
             if (newUserBoundary) streamUserStepIdx = step.step_index;
+            if (onBackgroundTasks && requestedSessionId && polledSessionId === requestedSessionId) {
+              // The same DB bytes can now be attributed to this print turn.
+              if (newUserBoundary) taskEvidenceChanged = true;
+              if (streamUserStepIdx < 0 && step.step_type === 'tool' && !taskToolSteps.has(numericIdx)) {
+                taskToolSteps.add(numericIdx);
+                taskEvidenceChanged = true;
+              }
+            }
             if (step.step_type === 'agent_response') {
               streamAgentStepIndices.add(step.step_index);
             }
@@ -2254,6 +2333,9 @@ export async function sendMessage({
             });
             const toolName = streamToolName || storedCall?.name || 'tool';
             const normalizedToolName = toolName.toLowerCase().trim();
+            if (onBackgroundTasks && (normalizedToolName === 'run_command' || normalizedToolName === 'schedule')) {
+              watchTasks = true;
+            }
             if ((normalizedToolName === 'manage_subagent' || normalizedToolName === 'manage_subagents')
                 && terminal) {
               applyManageSubagentLiveness(

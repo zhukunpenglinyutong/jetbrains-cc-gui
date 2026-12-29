@@ -9,7 +9,7 @@
 
 import type { UseWindowCallbacksOptions } from '../../useWindowCallbacks';
 import type { ClaudeMessage } from '../../../types';
-import { getRawUuid } from '../messageSync';
+import { parseRawMessage } from '../../../utils/rawMessage';
 import { registerClaudeFollowUpCallbacks } from './claudeFollowUpCallbacks';
 import { registerHistoryPageCallbacks } from './historyPageCallbacks';
 import {
@@ -48,7 +48,7 @@ export function registerMessageCallbacks(
 }
 
 function registerMessageUuid({ setMessages, extractRawBlocks }: UseWindowCallbacksOptions) {
-  window.patchMessageUuid = (content, uuid) => {
+  window.patchMessageUuid = (content, uuid, clientMessageId) => {
     if (window.__sessionTransitioning) return;
     if (!content || !uuid) return;
 
@@ -56,31 +56,26 @@ function registerMessageUuid({ setMessages, extractRawBlocks }: UseWindowCallbac
       for (let i = prev.length - 1; i >= 0; i -= 1) {
         const message = prev[i];
         if (message.type !== 'user') continue;
-        if (getRawUuid(message)) continue;
+        const raw = parseRawMessage(message.raw);
+        if (typeof raw?.uuid === 'string' && raw.uuid) continue;
 
-        const rawTextParts: string[] = [];
-        for (const block of extractRawBlocks(message.raw)) {
-          if (block?.type === 'text' && typeof block.text === 'string') {
-            rawTextParts.push(String(block.text));
-          }
+        // Only sends without an ID can fall back to text shared by multiple turns.
+        if (clientMessageId) {
+          if (raw?.clientMessageId !== clientMessageId) continue;
+        } else if (message.content !== content) {
+          const text = extractRawBlocks(message.raw)
+            .flatMap(block => block?.type === 'text' && typeof block.text === 'string' ? [block.text] : [])
+            .join('\n');
+          if (text !== content) continue;
         }
-        const rawText = rawTextParts.join('\n');
-        if ((message.content || '') !== content && rawText !== content) continue;
-
-        const raw: ClaudeMessage['raw'] =
-          typeof message.raw === 'object' && message.raw
-            ? { ...message.raw, uuid }
-            : {
-                uuid,
-                message: {
-                  content: [{ type: 'text' as const, text: message.content || content }],
-                },
-              };
 
         const next = [...prev];
         next[i] = {
           ...message,
-          raw,
+          raw: raw ? { ...raw, uuid } : {
+            uuid,
+            message: { content: [{ type: 'text', text: message.content || content }] },
+          },
         };
         return next;
       }

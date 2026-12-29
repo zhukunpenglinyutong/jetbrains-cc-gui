@@ -520,7 +520,7 @@ async function processRequest(request, signal) {
     applyRequestEnvironment(params, savedEnv);
 
     const { provider, operation, returnsResult } = commandScope.run(
-      owner, startSerialCommand, method, params, signal
+      owner, startSerialCommand, method, params, signal, sendDaemonEvent
     );
     const result = await operation;
     const providerResult = returnsResult ? result : undefined;
