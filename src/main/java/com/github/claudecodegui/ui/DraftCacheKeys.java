@@ -4,6 +4,7 @@ import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 import com.intellij.ide.util.PropertiesComponent;
 
+import java.util.ArrayDeque;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
@@ -11,22 +12,35 @@ import java.util.function.Predicate;
 import java.util.function.Supplier;
 
 /**
- * Keys of the webview's persisted text drafts and the chat windows that own them.
- *
- * <p>A key is {@code scope:projectHash:window}. The window part is the chat window's random id,
- * which is never reused, so a closed window's draft can never be read again. The scope is a random
- * id kept in application properties: it is shared by every IDE process of this installation but
- * not by other installations whose pages share one client's storage (several Gateway hosts).
- * Pages delete the drafts in this scope that belong to no open window.</p>
+ * Only the tab UUID is saved with the project. Draft contents stay on the client.
+ * The installation scope separates different Gateway hosts sharing a client's storage.
  */
 public final class DraftCacheKeys {
 
     private static final String SCOPE_PROPERTY = "ccgui.draftCacheScope";
+    private static final int MAX_RECENT_CLOSURES = 32; // Matches DRAFT_MAX_ENTRIES on the client.
     private static final DraftCacheKeys INSTANCE = new DraftCacheKeys(DraftCacheKeys::loadPersistentScope);
 
     private final Supplier<String> scopeLoader;
-    private final Map<String, Predicate<String>> openWindows = new ConcurrentHashMap<>();
+    private final Map<String, Registration> openWindows = new ConcurrentHashMap<>();
+    // Repeat recent closures on page readiness. A closing tab can have no ready peer.
+    private final ArrayDeque<String> recentlyClosed = new ArrayDeque<>();
     private volatile String scope;
+
+    public static final class Registration {
+        private final String id;
+        private final String key;
+        private final Predicate<String> pruner;
+
+        private Registration(String id, String key, Predicate<String> pruner) {
+            this.id = id;
+            this.key = key;
+            this.pruner = pruner;
+        }
+
+        public String id() { return id; }
+        public String key() { return key; }
+    }
 
     DraftCacheKeys(Supplier<String> scopeLoader) {
         this.scopeLoader = scopeLoader;
@@ -36,39 +50,65 @@ public final class DraftCacheKeys {
         return INSTANCE;
     }
 
-    /**
-     * Registers an open chat window.
-     *
-     * @param pruner sends a {@link #openWindowsJson()} payload to the window's page and reports
-     *               whether the page could take it
-     * @return the window's draft key
-     */
-    public String register(String projectHash, String windowId, Predicate<String> pruner) {
-        String key = scope() + ":" + projectHash + ":" + windowId;
-        openWindows.put(key, pruner);
-        return key;
+    /** Duplicate saved IDs must never give two live editors the same draft. */
+    public Registration register(String projectHash, String restoredId, Predicate<String> pruner) {
+        String prefix = scope() + ":tab:" + projectHash + ":";
+        String id = validId(restoredId) ? restoredId : UUID.randomUUID().toString();
+        while (true) {
+            Registration tab = new Registration(id, prefix + id, pruner);
+            synchronized (recentlyClosed) {
+                if (!recentlyClosed.contains(tab.key) && openWindows.putIfAbsent(tab.key, tab) == null) {
+                    return tab;
+                }
+            }
+            id = UUID.randomUUID().toString();
+        }
     }
 
-    /** Forgets a closed window and lets the first ready page delete its draft. */
-    public void unregister(String key) {
-        if (key == null || openWindows.remove(key) == null) {
-            return;
+    private static boolean validId(String id) {
+        if (id == null || id.length() != 36) {
+            return false;
+        }
+        try {
+            return UUID.fromString(id).toString().equals(id);
+        } catch (IllegalArgumentException ignored) {
+            return false;
+        }
+    }
+
+    /** Releasing a project on IDE shutdown is not a request to discard its drafts. */
+    public void unregister(Registration tab, boolean explicitlyClosed) {
+        synchronized (recentlyClosed) {
+            if (tab == null || !openWindows.remove(tab.key, tab) || !explicitlyClosed) {
+                return;
+            }
+            recentlyClosed.addLast(tab.key);
+            if (recentlyClosed.size() > MAX_RECENT_CLOSURES) {
+                recentlyClosed.removeFirst();
+            }
         }
         String request = openWindowsJson();
-        for (Predicate<String> pruner : openWindows.values()) {
-            if (pruner.test(request)) {
+        for (Registration remaining : openWindows.values()) {
+            if (remaining.pruner.test(request)) {
                 return;
             }
         }
     }
 
-    /** The scope prefix and every open window's key, as consumed by {@code pruneClosedDrafts}. */
     public String openWindowsJson() {
+        // The page can receive this list after another window has registered and saved its draft.
+        long capturedAt = System.currentTimeMillis();
         JsonArray open = new JsonArray();
         openWindows.keySet().forEach(open::add);
         JsonObject request = new JsonObject();
         request.addProperty("scope", scope() + ":");
         request.add("open", open);
+        request.addProperty("capturedAt", capturedAt);
+        synchronized (recentlyClosed) {
+            JsonArray closed = new JsonArray();
+            recentlyClosed.forEach(closed::add);
+            request.add("closed", closed);
+        }
         return request.toString();
     }
 

@@ -10,18 +10,14 @@ interface PlaceholderSectionProps {
 const PlaceholderSection = ({ type, currentProvider }: PlaceholderSectionProps) => {
   const { t } = useTranslation();
 
+  if (type === 'mcp') return <McpSettingsSection currentProvider={currentProvider} />;
+
   const sectionConfig = {
     permissions: {
       title: t('settings.permissions'),
       desc: t('settings.permissionsDesc'),
       icon: 'codicon-shield',
       message: t('settings.permissionsComingSoon'),
-    },
-    mcp: {
-      title: t('settings.mcp'),
-      desc: t('settings.mcpDesc'),
-      icon: 'codicon-server',
-      message: null, // MCP has its own dedicated component
     },
     agents: {
       title: t('settings.agents'),
@@ -44,14 +40,10 @@ const PlaceholderSection = ({ type, currentProvider }: PlaceholderSectionProps) 
       <h3 className={styles.sectionTitle}>{config.title}</h3>
       <p className={styles.sectionDesc}>{config.desc}</p>
 
-      {type === 'mcp' ? (
-        <McpSettingsSection currentProvider={currentProvider} />
-      ) : (
-        <div className={styles.tempNotice}>
-          <span className={`codicon ${config.icon}`} />
-          <p>{config.message}</p>
-        </div>
-      )}
+      <div className={styles.tempNotice}>
+        <span className={`codicon ${config.icon}`} />
+        <p>{config.message}</p>
+      </div>
     </div>
   );
 };

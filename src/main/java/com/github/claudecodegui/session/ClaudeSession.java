@@ -16,6 +16,8 @@ import com.google.gson.JsonObject;
 import com.intellij.openapi.diagnostic.Logger;
 import com.intellij.openapi.project.Project;
 
+import java.time.Instant;
+import java.time.format.DateTimeParseException;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -194,6 +196,11 @@ public class ClaudeSession {
         }
 
         default void onUserMessageUuidPatched(String content, String uuid) {
+        }
+
+        /** Correlate delayed UUID updates with the original submission when its ID is known. */
+        default void onUserMessageUuidPatched(String content, String uuid, String clientMessageId) {
+            this.onUserMessageUuidPatched(content, uuid);
         }
 
         /**
@@ -1118,7 +1125,7 @@ public class ClaudeSession {
                         return sendService.sendMessageToProvider(chId, userMessage.content, attachments, files,
                                 agentPrompt, fileTagPaths, resolvedPrefs, turnOwner);
                     }).thenCompose(v -> sendService.canSend(turnOwner)
-                            ? syncUserMessageUuidsAfterSend() : CompletableFuture.completedFuture(null));
+                            ? this.messageOrchestrator.syncUserMessageUuidsAfterSend(turnOwner) : CompletableFuture.completedFuture(null));
         }).exceptionally(ex -> {
             if (execution != null) {
                 execution.observeFailure(ex);
@@ -1157,8 +1164,81 @@ public class ClaudeSession {
                 });
     }
 
-    private CompletableFuture<Void> syncUserMessageUuidsAfterSend() {
-        return messageOrchestrator.syncUserMessageUuidsAfterSend();
+    static String readClientMessageId(JsonObject raw) {
+        return primitiveField(raw, "clientMessageId");
+    }
+
+    /** Only the current prompt can own a new echo. Callers hold the message-state lock. */
+    static Message pendingUserPrompt(List<Message> messages) {
+        for (int i = messages.size() - 1; i >= 0; i--) {
+            Message message = messages.get(i);
+            if (message.type != Message.Type.USER || "[tool_result]".equals(message.content)
+                    || MessageParser.isCompactSummaryRaw(message.raw)
+                    || (message.raw != null && message.raw.has("steerId"))) {
+                continue;
+            }
+            return message.content != null && !message.content.isEmpty() && rawUuid(message) == null ? message : null;
+        }
+        return null;
+    }
+
+    /** Capture the callback arguments before releasing the message-state lock. */
+    record UserUuidPatch(String content, String uuid, String clientMessageId) { }
+
+    /** Both sources can repeat a previous UUID before the new prompt reaches history. */
+    static UserUuidPatch patchUserPromptUuid(List<Message> messages, String text, JsonObject row, String handlerClientId) {
+        Message prompt = pendingUserPrompt(messages);
+        String uuid = primitiveField(row, "uuid");
+        if (prompt == null || !prompt.content.equals(text) || uuid == null || uuid.isBlank()) {
+            return null;
+        }
+        String promptId = readClientMessageId(prompt.raw);
+        String rowId = readClientMessageId(row);
+        if ((handlerClientId != null && !handlerClientId.equals(promptId))
+                || (rowId != null && !rowId.equals(promptId))) {
+            return null;
+        }
+        boolean repeatedSend = false;
+        for (Message message : messages) {
+            if (message.type != Message.Type.USER) {
+                continue;
+            }
+            String existingUuid = primitiveField(message.raw, "uuid");
+            if (uuid.equals(existingUuid)) {
+                return null;
+            }
+            if (message != prompt && existingUuid == null && text.equals(message.content)) {
+                String earlierId = readClientMessageId(message.raw);
+                repeatedSend |= earlierId != null && !earlierId.equals(promptId);
+            }
+        }
+        // A handler identifies the current turn, but it can receive an earlier SDK echo.
+        // Only use local send times. Restored rows can be stamped at load time.
+        if (repeatedSend && rowId == null && promptId != null && !prompt.raw.has("timestamp")
+                && predatesPrompt(primitiveField(row, "timestamp"), prompt.timestamp)) {
+            return null;
+        }
+        if (prompt.raw == null) {
+            prompt.raw = SessionMessageOrchestrator.createDefaultUserRaw(prompt.content);
+        }
+        prompt.raw.addProperty("uuid", uuid);
+        return new UserUuidPatch(prompt.content, uuid, promptId);
+    }
+
+    private static boolean predatesPrompt(String timestamp, long sentAt) {
+        if (timestamp == null) {
+            return false;
+        }
+        if (timestamp.matches("[0-9]{13}")) {
+            return Long.parseLong(timestamp) < sentAt;
+        }
+        try {
+            long millis = Instant.parse(timestamp).toEpochMilli();
+            // A seconds-only timestamp cannot order two sends within the same second.
+            return timestamp.matches(".*\\.[0-9]{3}.*") ? millis < sentAt : millis / 1000 < sentAt / 1000;
+        } catch (DateTimeParseException | ArithmeticException ignored) {
+            return false;
+        }
     }
 
     private void initializeSupplierDefaults() {
@@ -1220,11 +1300,17 @@ public class ClaudeSession {
         }
 
         return CompletableFuture.runAsync(() -> {
+            // The worker can start after a successor has reused the same channel and runtime.
+            // Release the lock before the provider waits for a control acknowledgement.
+            synchronized (state.getMessageStateLock()) {
+                if (!ownsInterruptTarget(provider, channelId, turnOwner, runtimeSessionEpoch)) {
+                    return;
+                }
+            }
             try {
                 this.providerRouter.interruptChannel(provider, channelId, sessionId, runtimeSessionEpoch);
                 synchronized (this.state.getMessageStateLock()) {
-                    if (!this.isCurrentChannel(provider, channelId) || !this.state.isCurrentTurn(turnOwner)
-                            || !Objects.equals(runtimeSessionEpoch, this.state.getRuntimeSessionEpoch())) {
+                    if (!ownsInterruptTarget(provider, channelId, turnOwner, runtimeSessionEpoch)) {
                         return;
                     }
                     this.state.setError(null);
@@ -1239,8 +1325,7 @@ public class ClaudeSession {
                 }
             } catch (Exception e) {
                 synchronized (this.state.getMessageStateLock()) {
-                    if (this.isCurrentChannel(provider, channelId) && this.state.isCurrentTurn(turnOwner)
-                            && Objects.equals(runtimeSessionEpoch, this.state.getRuntimeSessionEpoch())) {
+                    if (ownsInterruptTarget(provider, channelId, turnOwner, runtimeSessionEpoch)) {
                         state.getExecutionState().stopFailed(executionTurn);
                         this.state.setError(e.getMessage());
                         this.state.setLoading(false);
@@ -1254,9 +1339,11 @@ public class ClaudeSession {
                 : java.util.concurrent.ForkJoinPool.commonPool());
     }
 
-    private boolean isCurrentChannel(String provider, String channelId) {
-        return Objects.equals(provider, this.state.getProvider())
-                && Objects.equals(channelId, this.state.getChannelId());
+    private boolean ownsInterruptTarget(String provider, String channelId, Object turnOwner, String runtimeSessionEpoch) {
+        return state.isCurrentTurn(turnOwner)
+                && Objects.equals(provider, state.getProvider())
+                && Objects.equals(channelId, state.getChannelId())
+                && Objects.equals(runtimeSessionEpoch, state.getRuntimeSessionEpoch());
     }
 
     /**

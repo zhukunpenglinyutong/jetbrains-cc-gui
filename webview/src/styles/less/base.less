@@ -31,6 +31,11 @@ html {
     height: 100vh;
 }
 
+/* Keep bundled CSS and the import map out of the chat layout if injected styles reveal the head. */
+html > head {
+    display: none !important;
+}
+
 #app {
     /* 
      * 当使用 zoom 缩放时，容器的渲染尺寸会变大。

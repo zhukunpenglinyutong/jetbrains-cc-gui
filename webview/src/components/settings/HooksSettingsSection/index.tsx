@@ -4,7 +4,9 @@ import type { HookEditorTarget, HookItem } from '../../../types/hooks';
 import ConfirmDialog from '../../ConfirmDialog';
 import type { UseHookManagementReturn } from '../hooks';
 import HookEditorDialog from './HookEditorDialog';
-import { HookGroup, HookToolbar, type ProviderFilter, type ScopeFilter } from './HookList';
+import { FilterEmpty, ListGroup, ListSummary } from '../shared/GroupedList';
+import list from '../shared/grouped-list.module.less';
+import { HookRow, HookToolbar, type ProviderFilter, type ScopeFilter } from './HookList';
 import styles from './style.module.less';
 import { hookOperationMessage, isHookItem, matchesHookQuery, PROVIDER_ORDER, targetLocation } from './utils';
 import { preserveHookLineEndings } from '../hooks/hookSourceDiff';
@@ -40,6 +42,7 @@ export default function HooksSettingsSection({ management }: HooksSettingsSectio
   const [scope, setScope] = useState<ScopeFilter>('all');
   const [query, setQuery] = useState('');
   const deferredQuery = useDeferredValue(query);
+  const [expanded, setExpanded] = useState<string | null>(null);
   const [selected, setSelected] = useState<HookEditorTarget | null>(null);
   const [draft, setDraft] = useState('');
   const [showDiff, setShowDiff] = useState(false);
@@ -132,11 +135,18 @@ export default function HooksSettingsSection({ management }: HooksSettingsSectio
     [provider, scopedAndSearchedItems],
   );
 
-  const visibleProviders = provider === 'all' ? PROVIDER_ORDER : [provider];
-  const visibleGroups = visibleProviders.map((groupProvider) => ({
-    provider: groupProvider,
-    items: filteredItems.filter((item) => item.provider === groupProvider),
-  })).filter((group) => group.items.length > 0);
+  const groups = useMemo(() => {
+    const events = new Map<string, HookItem[]>();
+    for (const source of PROVIDER_ORDER) {
+      for (const item of filteredItems) {
+        if (item.provider !== source) continue;
+        const rows = events.get(item.event) ?? [];
+        rows.push(item);
+        events.set(item.event, rows);
+      }
+    }
+    return events;
+  }, [filteredItems]);
   const sourceIssueCount = catalog.sources.filter((source) => source.exists
     && source.validationIssues.length > 0).length;
 
@@ -155,12 +165,7 @@ export default function HooksSettingsSection({ management }: HooksSettingsSectio
   }, [toggleHook]);
 
   return (
-    <section className={styles.container}>
-      <header className={styles.pageHeader}>
-        <h3 className={styles.title}>{t('settings.hooks.title')}</h3>
-        <p className={styles.description}>{t('settings.hooks.description')}</p>
-      </header>
-
+    <section className={list.panel}>
       <HookToolbar
         provider={provider}
         scope={scope}
@@ -173,48 +178,45 @@ export default function HooksSettingsSection({ management }: HooksSettingsSectio
         onRefresh={onRefresh}
       />
 
-      {toggleError && (
-        <div className={styles.pageNotice} role="alert">
-          <span className="codicon codicon-error" aria-hidden="true" />
-          <span>{t('settings.hooks.toggleFailed')}: {hookOperationMessage(toggleError, t)}</span>
-        </div>
-      )}
-      {filteredItems.some(item => item.scope === 'PROJECT') && (
-        <div className={styles.pageNotice} role="status">
-          <span className="codicon codicon-warning" aria-hidden="true" />
-          <span>{t('settings.hooks.sharedProjectWarning')}</span>
-        </div>
-      )}
-      {sourceIssueCount > 0 && (
-        <div className={styles.pageNotice} role="status">
-          <span className="codicon codicon-warning" aria-hidden="true" />
-          <span>{t('settings.hooks.sourceNotice', { count: sourceIssueCount })}</span>
-        </div>
-      )}
+      <div className={list.body} key={JSON.stringify([provider, scope, deferredQuery])}>
+        {toggleError && (
+          <div className={styles.pageNotice} role="alert">
+            <span className="codicon codicon-error" aria-hidden="true" />
+            <span>{t('settings.hooks.toggleFailed')}: {hookOperationMessage(toggleError, t)}</span>
+          </div>
+        )}
+        {filteredItems.some(item => item.scope === 'PROJECT') && (
+          <div className={styles.pageNotice} role="status">
+            <span className="codicon codicon-warning" aria-hidden="true" />
+            <span>{t('settings.hooks.sharedProjectWarning')}</span>
+          </div>
+        )}
+        {sourceIssueCount > 0 && (
+          <div className={styles.pageNotice} role="status">
+            <span className="codicon codicon-warning" aria-hidden="true" />
+            <span>{t('settings.hooks.sourceNotice', { count: sourceIssueCount })}</span>
+          </div>
+        )}
 
-      {loading ? (
-        <div className={styles.loadingList} aria-label={t('settings.hooks.loading')}>
-          {[0, 1, 2].map((row) => <span key={row} />)}
-        </div>
-      ) : visibleGroups.length === 0 ? (
-        <div className={styles.emptyState}>
-          <span className="codicon codicon-search" aria-hidden="true" />
-          <span>{query ? t('settings.hooks.noMatches') : t('settings.hooks.empty')}</span>
-        </div>
-      ) : (
-        <div className={styles.groups}>
-          {visibleGroups.map((group) => (
-            <HookGroup
-              key={group.provider}
-              provider={group.provider}
-              items={group.items}
-              toggleLoadingId={toggleLoadingId}
-              onEdit={openEditor}
-              onToggle={toggleHook ? requestToggle : NOOP_TOGGLE}
-            />
-          ))}
-        </div>
-      )}
+        {loading ? (
+          <div className={styles.loadingList} aria-label={t('settings.hooks.loading')}>
+            {[0, 1, 2].map(row => <span key={row} />)}
+          </div>
+        ) : groups.size === 0 ? (
+          query || scope !== 'all' || provider !== 'all'
+            ? <FilterEmpty onReset={() => { setProvider('all'); setScope('all'); setQuery(''); }} />
+            : <div className={list.empty}>{t('settings.hooks.empty')}</div>
+        ) : Array.from(groups, ([event, items]) => (
+          <ListGroup key={event} title={event} count={items.length}>
+            {items.map(item => <HookRow key={item.sourceId} item={item}
+              expanded={expanded === item.sourceId} onExpand={setExpanded}
+              toggleLoading={toggleLoadingId === item.sourceId}
+              toggleDisabled={Boolean(toggleLoadingId) || !toggleHook}
+              onEdit={openEditor} onToggle={toggleHook ? requestToggle : NOOP_TOGGLE} />)}
+          </ListGroup>
+        ))}
+      </div>
+      <ListSummary total={filteredItems.length} active={filteredItems.filter(item => item.enabled).length} />
 
       {selected && (
         <HookEditorDialog

@@ -1,10 +1,8 @@
 package com.github.claudecodegui.util;
 
-import com.intellij.openapi.application.ApplicationManager;
 import com.intellij.openapi.diagnostic.Logger;
 
 import java.io.File;
-import java.lang.management.ManagementFactory;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -133,80 +131,10 @@ public class PlatformUtils {
         // Double-checked locking to ensure single computation
         synchronized (PlatformUtils.class) {
             if (cachedDevMode == null) {
-                cachedDevMode = computeDevMode();
+                cachedDevMode = PlatformDevMode.detect(PlatformUtils.class, LOG);
             }
         }
         return cachedDevMode;
-    }
-
-    /**
-     * Compute whether the plugin is running in development mode.
-     * This method performs the actual detection logic.
-     *
-     * @return true if running in development mode
-     */
-    private static boolean computeDevMode() {
-        try {
-            // Check if IDE is running in Internal Mode
-            var app = ApplicationManager.getApplication();
-            if (app != null && app.isInternal()) {
-                LOG.info("Dev mode detected: IDE Internal Mode enabled");
-                return true;
-            }
-
-            // Check if a debugger is attached to the JVM
-            if (isDebuggerAttached()) {
-                LOG.info("Dev mode detected: debugger attached");
-                return true;
-            }
-
-            // Check if system path contains sandbox (typical for runIde)
-            String systemPath = System.getProperty("idea.system.path");
-            if (systemPath != null && systemPath.contains("sandbox")) {
-                LOG.info("Dev mode detected: sandbox system path");
-                return true;
-            }
-
-            // Check if plugins path contains build
-            String pluginsPath = System.getProperty("idea.plugins.path");
-            if (pluginsPath != null && pluginsPath.contains("build")) {
-                LOG.info("Dev mode detected: build plugins path");
-                return true;
-            }
-
-            // Check plugin actual path using the current classpath location.
-            File pluginDir = PluginMetadata.getPluginDirectory(PlatformUtils.class);
-            if (pluginDir != null) {
-                String pluginPath = pluginDir.getAbsolutePath();
-                if (pluginPath.contains("build")) {
-                    LOG.info("Dev mode detected: plugin path contains build");
-                    return true;
-                }
-            }
-        } catch (Exception e) {
-            LOG.warn("Failed to detect plugin dev mode: " + e.getMessage());
-        }
-
-        LOG.info("Dev mode not detected, running in production mode");
-        return false;
-    }
-
-    /**
-     * Check if a debugger is attached to the JVM.
-     * Detection is based on common debug agent flags in JVM input arguments.
-     *
-     * @return true if debugger is detected
-     */
-    private static boolean isDebuggerAttached() {
-        try {
-            return ManagementFactory.getRuntimeMXBean().getInputArguments().stream()
-                           .anyMatch(arg -> arg.contains("-agentlib:jdwp") ||
-                                                    arg.contains("-Xdebug") ||
-                                                    arg.contains("-Xrunjdwp"));
-        } catch (Exception e) {
-            LOG.warn("Failed to check debugger attachment: " + e.getMessage());
-        }
-        return false;
     }
 
     // ==================== Environment Variable Handling ====================

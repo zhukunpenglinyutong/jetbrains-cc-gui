@@ -6,6 +6,7 @@ import com.github.claudecodegui.cli.CliToolStatus;
 import com.github.claudecodegui.dependency.CliUpdateChecker;
 import com.github.claudecodegui.handler.core.BaseMessageHandler;
 import com.github.claudecodegui.handler.core.HandlerContext;
+import com.github.claudecodegui.provider.codex.CodexCliNoticeHistory;
 import com.google.gson.Gson;
 import com.google.gson.JsonObject;
 import com.intellij.openapi.application.ApplicationManager;
@@ -26,6 +27,7 @@ import java.util.concurrent.CompletableFuture;
  *   <li>{@code get_cli_status:} — probe all known CLIs, push {@code window.updateCliStatus}</li>
  *   <li>{@code check_cli_update:} — check one CLI, push {@code window.onCliUpdateCheck}</li>
  *   <li>{@code install_cli_update:} — apply a previously offered Codex cask update after a user action</li>
+ *   <li>{@code codex_cli_notice_shown:} — remember a visible compatibility warning</li>
  * </ul>
  */
 public class CliStatusHandler extends BaseMessageHandler {
@@ -40,7 +42,7 @@ public class CliStatusHandler extends BaseMessageHandler {
     private record UpdateRequest(String id, String requestId, boolean manual, String currentVersion, String latestVersion) {}
 
     private static final String[] SUPPORTED_TYPES = {
-            "get_cli_status", "check_cli_update", "install_cli_update",
+            "get_cli_status", "check_cli_update", "install_cli_update", "codex_cli_notice_shown",
     };
 
     private final Gson gson = new Gson();
@@ -59,6 +61,10 @@ public class CliStatusHandler extends BaseMessageHandler {
 
     @Override
     public boolean handle(String type, String content) {
+        if ("codex_cli_notice_shown".equals(type)) {
+            CodexCliNoticeHistory.record(content);
+            return true;
+        }
         if ("check_cli_update".equals(type) || "install_cli_update".equals(type)) {
             handleUpdate(content, "install_cli_update".equals(type));
             return true;

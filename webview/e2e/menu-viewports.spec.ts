@@ -685,8 +685,9 @@ test('large model selector remains searchable and capped', async ({ page }) => {
   expect(significantErrors(errors)).toEqual([]);
 });
 
-for (const fontSizeLevel of [2, 3, 6]) {
-  test(`reasoning submenu stays attached at font level ${fontSizeLevel}`, async ({ page }, testInfo) => {
+for (const [fontSizeLevel, alignEnd] of [[2, false], [3, false], [6, false], [6, true]] as const) {
+  const alignment = alignEnd ? ' after bottom alignment' : '';
+  test(`reasoning submenu stays attached at font level ${fontSizeLevel}${alignment}`, async ({ page }, testInfo) => {
     const errors = collectPageErrors(page);
     await page.setViewportSize({ width: 496, height: 340 });
     await page.addInitScript((level) => {
@@ -697,6 +698,12 @@ for (const fontSizeLevel of [2, 3, 6]) {
       }));
     }, fontSizeLevel);
     await page.goto('/');
+    if (alignEnd) {
+      // A click retry may scroll the compact toolbar to the bottom edge.
+      await page.getByTestId('model-config-trigger').evaluate(trigger => {
+        trigger.scrollIntoView({ block: 'end', inline: 'end' });
+      });
+    }
     await page.getByTestId('model-config-trigger').click();
     const effortRow = page.getByTestId('model-config-option-effort');
     await effortRow.click();
@@ -713,6 +720,7 @@ for (const fontSizeLevel of [2, 3, 6]) {
     await expect(async () => {
       await expectInsideViewport(page, submenu, 'resized reasoning submenu');
       await expectSubmenuAnchoredToRow(page, effortRow, submenu, 'resized reasoning submenu');
+      await expectInsideViewport(page, page.getByTestId('model-config-dropdown'), 'resized model menu');
     }).toPass({ timeout: 5_000 });
     await submenu.locator('.selector-option').last().click();
     await expect(submenu).toHaveCount(0);

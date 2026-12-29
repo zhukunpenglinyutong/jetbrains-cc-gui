@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import {
+  agyTaskAction,
   normalizeToolName,
   isToolName,
   FILE_MODIFY_TOOL_NAMES,
@@ -11,6 +12,16 @@ describe('local Promise computations', () => {
   it.each([false, true])('keeps orchestration out of tool rows with streaming=%s', isStreaming => {
     expect(isNonRenderedToolUse({ type: 'tool_use', name: 'Promise.resolve', input: { code: 'Promise.resolve(ALL_TOOLS)' } }, isStreaming)).toBe(true);
     expect(isNonRenderedToolUse({ type: 'tool_use', name: 'exec_command', input: { cmd: 'pwd' } }, isStreaming)).toBe(false);
+  });
+});
+
+describe('manage_task visibility', () => {
+  it('requires Gemini and a native tool even for bare names', () => {
+    expect(agyTaskAction('gemini', 'Manage Task', { Action: 'status' })).toBe('status');
+    expect(agyTaskAction('gemini', 'manage_task')).toBe('');
+    expect(agyTaskAction('gemini', 'manage_task', { server: 'tracker' })).toBeUndefined();
+    expect(agyTaskAction('gemini', 'mcp__tracker__manage_task')).toBeUndefined();
+    expect(agyTaskAction('codex', 'manage_task')).toBeUndefined();
   });
 });
 

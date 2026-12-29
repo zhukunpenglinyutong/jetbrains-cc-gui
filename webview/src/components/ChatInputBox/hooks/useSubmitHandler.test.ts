@@ -60,7 +60,7 @@ describe('useSubmitHandler', () => {
     } finally { vi.useRealTimers(); }
   });
 
-  it('preserves the text and attachment draft while restored Ultra awaits native capabilities', () => {
+  it.each(['keep this draft', '/compact', '/review'])('preserves %s and attachments while restored Ultra awaits native capabilities', content => {
     vi.useFakeTimers();
     try {
       const clearInput = vi.fn();
@@ -73,7 +73,7 @@ describe('useSubmitHandler', () => {
       const close = vi.fn();
       const attachments = [{ ...createAttachment('a1'), fileName: 'a1.png', mediaType: 'image/png' }];
       const { result } = renderHook(() => useSubmitHandler({
-        getTextContent: () => 'keep this draft', invalidateCache: vi.fn(), attachments,
+        getTextContent: () => content, invalidateCache: vi.fn(), attachments,
         sdkStatusLoading: false, sdkInstalled: true, currentProvider: 'codex',
         selectedModel: 'native-model', reasoningEffort: 'ultra',
         clearInput, externalAttachments: undefined, setInternalAttachments,
@@ -90,11 +90,11 @@ describe('useSubmitHandler', () => {
       updateCodexReasoningCapabilities([{ id: 'native-model', supportedReasoningEfforts: ['high', 'ultra'] }]);
       result.current();
       vi.runAllTimers();
-      expect(onSubmit).toHaveBeenCalledWith('keep this draft', attachments);
+      expect(onSubmit).toHaveBeenCalledWith(content, attachments);
     } finally { vi.useRealTimers(); }
   });
 
-  it.each(['/new', '/resume', '/plan', '/compact', '/review', '/context'])('does not block local/native control %s during Ultra lookup', command => {
+  it.each(['/new', '/resume', '/plan', '/diff', '/approvals', '/context', '/review extra', '/compact extra'])('does not block local/native control %s during Ultra lookup', command => {
     vi.useFakeTimers();
     try {
       const onSubmit = vi.fn();

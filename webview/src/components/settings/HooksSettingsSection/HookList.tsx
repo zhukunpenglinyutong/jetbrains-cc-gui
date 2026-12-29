@@ -1,7 +1,14 @@
-import { memo } from 'react';
+import Alert from 'kubai-icons-react/line/icons/triangle-alert';
+import SquareTerminal from 'kubai-icons-react/line/icons/square-terminal';
+import Zap from 'kubai-icons-react/line/icons/zap';
+import Lock from 'kubai-icons-react/line/icons/lock';
+import Pencil from 'kubai-icons-react/line/icons/pencil-line';
+import { memo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { HookItem, HookProvider, HookScope } from '../../../types/hooks';
-import styles from './style.module.less';
+import { PreviewTrigger } from '../preview/SettingRow';
+import { ListEntry, ListHeader, ListSearch, ListSwitch, ListTabs } from '../shared/GroupedList';
+import styles from '../shared/grouped-list.module.less';
 import { issueLabel, PROVIDER_LABELS, scopeLabel } from './utils';
 
 export type ProviderFilter = 'all' | HookProvider;
@@ -19,195 +26,89 @@ interface HookToolbarProps {
   onRefresh: () => void;
 }
 
-const PROVIDER_FILTERS: ProviderFilter[] = ['all', 'codex', 'claude'];
-
-const PROVIDER_ICON_CLASSES: Record<HookProvider, string> = {
-  codex: 'codicon-terminal',
-  claude: 'codicon-symbol-event',
-};
-
-const PROVIDER_ICON_STYLES: Record<HookProvider, string> = {
-  codex: styles.providerIconCodex,
-  claude: styles.providerIconClaude,
-};
-
 export function HookToolbar({
-  provider,
-  scope,
-  query,
-  counts,
-  loading,
-  onProviderChange,
-  onScopeChange,
-  onQueryChange,
-  onRefresh,
+  provider, scope, query, counts, loading, onProviderChange, onScopeChange, onQueryChange, onRefresh,
 }: HookToolbarProps) {
   const { t } = useTranslation();
-
-  return (
-    <div className={styles.toolbar}>
-      <div className={styles.providerFilter} role="group" aria-label={t('settings.hooks.provider')}>
-        {PROVIDER_FILTERS.map((value) => (
-          <button
-            key={value}
-            type="button"
-            className={`${styles.providerFilterButton} ${provider === value ? styles.providerFilterButtonActive : ''}`}
-            aria-pressed={provider === value}
-            onClick={() => onProviderChange(value)}
-          >
-            <span>{value === 'all' ? t('settings.hooks.all') : PROVIDER_LABELS[value]}</span>
-            <span className={styles.filterCount}>{counts[value]}</span>
-          </button>
-        ))}
-      </div>
-
-      <div className={styles.toolbarActions}>
-        <label className={styles.searchField}>
-          <span className="codicon codicon-search" aria-hidden="true" />
-          <span className={styles.visuallyHidden}>{t('settings.hooks.search')}</span>
-          <input
-            type="search"
-            value={query}
-            placeholder={t('settings.hooks.searchPlaceholder')}
-            onChange={(event) => onQueryChange(event.target.value)}
-          />
-        </label>
-        <select
-          className={styles.scopeFilter}
-          value={scope}
-          aria-label={t('settings.hooks.scope')}
-          onChange={(event) => onScopeChange(event.target.value as ScopeFilter)}
-        >
-          <option value="all">{t('settings.hooks.allScopes')}</option>
-          <option value="GLOBAL">{t('settings.hooks.global')}</option>
-          <option value="PROJECT">{t('settings.hooks.project')}</option>
-          <option value="PROJECT_LOCAL">{t('settings.hooks.projectLocal')}</option>
-        </select>
-        <button
-          type="button"
-          className={styles.iconButton}
-          onClick={onRefresh}
-          disabled={loading}
-          title={t('settings.hooks.refresh')}
-          aria-label={t('settings.hooks.refresh')}
-        >
-          <span className={`codicon codicon-refresh ${loading ? 'codicon-modifier-spin' : ''}`} aria-hidden="true" />
-        </button>
-      </div>
-    </div>
-  );
+  const [help, setHelp] = useState(false);
+  return <div className={styles.header}>
+    <ListHeader title={t('settings.hooks.title')} help={t('settings.hooks.description')} onHelp={() => setHelp(!help)}
+      refresh={t('settings.hooks.refresh')} onRefresh={onRefresh} loading={loading} />
+    {help && <div className={styles.help} role="status">
+      {t('settings.hooks.description')} {t('settings.hooks.nativeToggleHint')}
+    </div>}
+    <ListTabs<ProviderFilter> value={provider} label={t('settings.hooks.provider')} onChange={onProviderChange}
+      options={[
+        { value: 'all', label: t('settings.hooks.all'), count: counts.all },
+        { value: 'codex', label: PROVIDER_LABELS.codex, count: counts.codex },
+        { value: 'claude', label: PROVIDER_LABELS.claude, count: counts.claude },
+      ]} />
+    <ListSearch<ScopeFilter> query={query} onQueryChange={onQueryChange} searchLabel={t('settings.hooks.search')}
+      placeholder={t('settings.hooks.searchPlaceholder')} label={t('settings.hooks.scope')}
+      value={scope} onChange={onScopeChange} options={[
+        { value: 'all', label: t('settings.hooks.allScopes') },
+        { value: 'GLOBAL', label: t('settings.hooks.global') },
+        { value: 'PROJECT', label: t('settings.hooks.project') },
+        { value: 'PROJECT_LOCAL', label: t('settings.hooks.projectLocal') },
+      ]} />
+  </div>;
 }
-
-interface HookGroupProps {
-  provider: HookProvider;
-  items: HookItem[];
-  toggleLoadingId?: string | null;
-  onEdit: (target: HookItem) => void;
-  onToggle: (item: HookItem, enabled: boolean) => void;
-}
-
-export const HookGroup = memo(function HookGroup({
-  provider,
-  items,
-  toggleLoadingId,
-  onEdit,
-  onToggle,
-}: HookGroupProps) {
-  const { t } = useTranslation();
-  return (
-    <section className={styles.hookGroup} aria-labelledby={`hook-group-${provider}`}>
-      <div className={styles.groupHeader}>
-        <h4 id={`hook-group-${provider}`}>{PROVIDER_LABELS[provider]}</h4>
-        <span>{items.length}</span>
-      </div>
-      {provider === 'codex' && items.some((item) => item.toggleSupported) && (
-        <p className={styles.groupHint}>{t('settings.hooks.nativeToggleHint')}</p>
-      )}
-      <div className={styles.groupList}>
-        {items.map((item) => (
-          <HookRow
-            key={item.sourceId}
-            item={item}
-            toggleLoading={toggleLoadingId === item.sourceId}
-            toggleDisabled={Boolean(toggleLoadingId)}
-            onEdit={onEdit}
-            onToggle={onToggle}
-          />
-        ))}
-      </div>
-    </section>
-  );
-});
 
 interface HookRowProps {
   item: HookItem;
+  expanded: boolean;
+  onExpand: (id: string | null) => void;
   toggleLoading: boolean;
   toggleDisabled: boolean;
   onEdit: (item: HookItem) => void;
   onToggle: (item: HookItem, enabled: boolean) => void;
 }
 
-const HookRow = memo(function HookRow({ item, toggleLoading, toggleDisabled, onEdit, onToggle }: HookRowProps) {
+// Shorten only simple script invocations. Leave arguments and shell expressions intact.
+function commandLabel(command: string) {
+  const match = /^(?:(?:bash|sh|node|python3?)\s+)?(?:[^\s"';&|]+[/\\])?([^/\\\s"';&|]+\.(?:[cm]?js|py|sh|ts|ps1))$/i.exec(command.trim());
+  return match?.[1] ?? command;
+}
+
+export const HookRow = memo(function HookRow({
+  item, expanded, onExpand, toggleLoading, toggleDisabled, onEdit, onToggle,
+}: HookRowProps) {
   const { t } = useTranslation();
-  const validationSummary = item.validationIssues.map((issue) => issueLabel(issue, t)).join('; ');
   const toggleSupported = item.toggleSupported || item.managedToggleSupported;
   const editSupported = item.editSupported !== false;
-  const summary = [item.command || t('settings.hooks.noCommand'), item.matcher].filter(Boolean).join(' · ');
-
+  const validation = item.validationIssues.map(issue => issueLabel(issue, t)).join(' · ');
+  const provider = PROVIDER_LABELS[item.provider];
+  const scope = scopeLabel(item.scope, t);
+  const command = item.command || t('settings.hooks.noCommand');
+  const summary = [provider, scope, command, item.matcher].filter(Boolean).join(' · ');
+  const Icon = item.provider === 'codex' ? SquareTerminal : Zap;
   return (
-    <article className={`${styles.hookCard} ${!item.enabled ? styles.hookCardDisabled : ''}`}>
-      {toggleSupported && (
-        <button
-          type="button"
-          className={`${styles.toggleButton} ${item.enabled ? styles.toggleButtonEnabled : styles.toggleButtonDisabled}`}
-          onClick={() => onToggle(item, !item.enabled)}
-          disabled={toggleDisabled}
-          aria-busy={toggleLoading}
-          aria-pressed={item.enabled}
-          aria-label={item.enabled ? t('settings.hooks.disable') : t('settings.hooks.enable')}
-          title={item.enabled ? t('settings.hooks.disable') : t('settings.hooks.enable')}
-        >
-          <span
-            className={`codicon ${toggleLoading
-              ? 'codicon-loading codicon-modifier-spin'
-              : item.enabled ? 'codicon-check' : 'codicon-circle-slash'}`}
-            aria-hidden="true"
-          />
-        </button>
-      )}
-      <button
-        type="button"
-        className={`${styles.hookCardMain} ${toggleSupported ? styles.hookCardMainWithToggle : ''}`}
-        onClick={() => onEdit(item)}
-        disabled={!editSupported}
-        title={editSupported ? t('settings.hooks.editSource') : issueLabel(item.readOnlyReason ?? 'LINKED_SOURCE_READ_ONLY', t)}
-        aria-label={`${editSupported ? t('settings.hooks.editSource') : t('settings.hooks.readOnly')}: ${item.event}`}
-      >
-        <span className={`${styles.providerIcon} ${PROVIDER_ICON_STYLES[item.provider]}`} aria-hidden="true">
-          <span className={`codicon ${PROVIDER_ICON_CLASSES[item.provider]}`} />
-        </span>
-        <span className={styles.rowIdentity}>
-          <span className={styles.rowTitleLine}>
-            <strong>{item.event}</strong>
-            <span className={styles.scopeBadge}>{scopeLabel(item.scope, t)}</span>
-            {item.validationIssues.length > 0 && (
-              <span className={styles.warningStatus} title={validationSummary}>
-                <span className="codicon codicon-warning" aria-hidden="true" />
-                {t('settings.hooks.validationWarning')}
-              </span>
-            )}
-            {!editSupported && <span className={styles.readOnlyBadge}>{t('settings.hooks.readOnly')}</span>}
-          </span>
-          <span className={styles.rowSummary} title={summary}>
-            <code>{item.command || t('settings.hooks.noCommand')}</code>
-            {item.matcher && <><span aria-hidden="true">·</span><span>{item.matcher}</span></>}
-          </span>
-        </span>
-        <span
-          className={`codicon ${editSupported ? 'codicon-chevron-right' : 'codicon-lock'} ${styles.rowIndicator}`}
-          aria-hidden="true"
-        />
-      </button>
-    </article>
+    <ListEntry enabled={item.enabled} expanded={expanded} title={summary}
+      onExpand={() => onExpand(expanded ? null : item.sourceId)} icon={<Icon size={15} trigger="none" />}
+      label={<>
+        <code className={styles.name}>{commandLabel(command)}</code>
+        {validation && <Alert className={styles.warning} size={14} trigger="none" aria-label={validation} />}
+        <span className={styles.meta}>{provider}</span>
+        {!editSupported && <Lock size={14} trigger="none" aria-label={t('settings.hooks.readOnly')} />}
+      </>}
+      controls={toggleSupported && <ListSwitch enabled={item.enabled} busy={toggleLoading} disabled={toggleDisabled}
+        title={t(item.enabled ? 'settings.hooks.disable' : 'settings.hooks.enable')}
+        label={`${item.event} · ${summary}`} onToggle={() => onToggle(item, !item.enabled)} />}>
+      {() => <>
+        <p>{provider} · {scope}</p>
+        <code>{command}</code>
+        {item.matcher && <p className={styles.hint}>{t('settings.hooks.matcher')} · {item.matcher}</p>}
+        {validation && <p className={styles.warning}>{validation}</p>}
+        {item.provider === 'codex' && item.toggleSupported && <p className={styles.hint}>{t('settings.hooks.nativeToggleHint')}</p>}
+        {!editSupported && <p className={styles.hint}>{issueLabel(item.readOnlyReason ?? 'LINKED_SOURCE_READ_ONLY', t)}</p>}
+        <div className={styles.actions}>
+          {toggleSupported && <PreviewTrigger id="hook" label={t('settings.lists.preview')} />}
+          {editSupported && <button type="button" onClick={() => onEdit(item)}
+            title={t('settings.hooks.editSource')} aria-label={`${t('settings.hooks.editSource')}: ${item.event}`}>
+            <Pencil size={14} trigger="none" aria-hidden />{t('settings.hooks.editSource')}
+          </button>}
+        </div>
+      </>}
+    </ListEntry>
   );
 });

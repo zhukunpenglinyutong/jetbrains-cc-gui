@@ -49,12 +49,18 @@ test('Behavior persists repository-name session matching across reloads', async 
     await page.locator('.header button:has(.codicon-settings-gear)').click();
     await page.getByRole('button', { name: /Behavior$/ }).click();
   };
-  const section = page.locator('[class*="streamingSection"]')
-    .filter({ hasText: 'Match sessions by Git remote repository' });
+  const section = page.locator('[data-setting="repo"]');
   const toggle = section.locator('input[type="checkbox"]');
   await page.goto('/repository-setting');
   await openBehavior();
   await expect(toggle).not.toBeChecked();
+  await section.locator('[data-preview]').click();
+  const dialog = page.locator('dialog[data-sample=repo]');
+  await expect(dialog).toBeVisible();
+  await dialog.locator('.sp-tabs button').first().click();
+  await page.keyboard.press('Escape');
+  await expect(dialog).toHaveCount(0);
+  expect(await page.evaluate(() => localStorage.getItem('fixture-repository-matching'))).toBeNull();
   await section.locator('label').click();
   await expect.poll(() => page.evaluate(() => localStorage.getItem('fixture-repository-matching'))).toBe('true');
   await page.reload();

@@ -35,13 +35,15 @@ export const HistoryTurn = memo(function HistoryTurn({ selection, provider, sess
         if (block?.type === 'tool_result' && block.tool_use_id) rawByTool.set(block.tool_use_id, raw);
       }
     }
+    const findToolResult = displayToolResults(new Set(rawByTool.keys()), messages, mergedMessages, getContentBlocks, () => null);
     return {
       keys: reconcileMessageKeys(mergedMessages, undefined, `history:${prompt.id}`).keys,
-      layouts: activityTimeline(mergedMessages, 0, row => assistantLayout(getContentBlocks(row), false)).layouts,
-      findToolResult: displayToolResults(new Set(rawByTool.keys()), messages, mergedMessages, getContentBlocks, () => null),
+      layouts: activityTimeline(mergedMessages, 0, (row, index) => assistantLayout(getContentBlocks(row), false, provider,
+        block => findToolResult(block.id, index, block))).layouts,
+      findToolResult,
       getRaw: (id: string) => rawByTool.get(id) ?? null,
     };
-  }, [messages, mergedMessages, getContentBlocks, prompt.id]);
+  }, [messages, mergedMessages, getContentBlocks, prompt.id, provider]);
   return (
     <section className="directory-history-turn">
       <ToolResultRawContext.Provider value={getRaw}>

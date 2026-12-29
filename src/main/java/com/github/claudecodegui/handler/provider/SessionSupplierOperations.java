@@ -1,14 +1,20 @@
 package com.github.claudecodegui.handler.provider;
 
 import com.github.claudecodegui.handler.core.HandlerContext;
+import com.github.claudecodegui.provider.codex.CodexSDKBridge;
 import com.github.claudecodegui.session.SessionState;
 import com.github.claudecodegui.settings.SessionSupplierCatalog;
+import com.github.claudecodegui.util.JsUtils;
 import com.google.gson.Gson;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 
+import java.util.Objects;
+import java.util.concurrent.TimeUnit;
+
 /** Conversation-only supplier selection; never mutates the globally active supplier. */
 final class SessionSupplierOperations {
+    private static final String CHECK_FAILED = "CODEX_PROVIDER_CHECK_FAILED";
     private final HandlerContext context;
     private final Gson gson = new Gson();
 
@@ -29,32 +35,37 @@ final class SessionSupplierOperations {
             String engine = SessionSupplierCatalog.text(request, "provider");
             reply.addProperty("provider", engine);
             reply.addProperty("requestId", SessionSupplierCatalog.text(request, "requestId"));
-            if (context.getSession() == null || !engine.equals(context.getSession().getProvider()) || !SessionSupplierCatalog.supports(engine)) {
+            var session = context.getSession();
+            if (session == null || !engine.equals(session.getProvider()) || !SessionSupplierCatalog.supports(engine)) {
                 throw new SelectionException("Session engine changed; refresh the supplier selection.");
             }
-            SessionState state = context.getSession().getState();
+            SessionState state = session.getState();
+            CodexSelection pending = null;
             synchronized (state.getMessageStateLock()) {
-                if (!engine.equals(state.getProvider()) || context.getSession().getState() != state) {
+                if (!engine.equals(state.getProvider()) || context.getSession() != session) {
                     throw new SelectionException("Session engine changed; refresh the supplier selection.");
                 }
                 if (selecting) {
                     String expectedSession = request.has("sessionId") && !request.get("sessionId").isJsonNull()
                             ? request.get("sessionId").getAsString() : null;
-                    if (!java.util.Objects.equals(expectedSession, state.getSessionId())
+                    if (!Objects.equals(expectedSession, state.getSessionId())
                             || !state.getRuntimeSessionEpoch().equals(SessionSupplierCatalog.text(request, "bindingToken"))) {
                         throw new SelectionException("Session changed; refresh the supplier selection.");
                     }
                     String id = SessionSupplierCatalog.text(request, "supplierId");
-                    if (!SessionSupplierCatalog.available(context.getSettingsService(), engine, id)) {
-                        throw new SelectionException("This supplier is unavailable. Select a configured supplier.");
+                    if ("codex".equals(engine) && !Objects.equals(id, state.getSupplierId(engine))) {
+                        if (expectedSession != null && !expectedSession.isBlank()) {
+                            pending = new CodexSelection(state, state.getChannelId(), state.getRuntimeSessionEpoch(),
+                                    expectedSession, state.getCwd(), state.getSupplierId(engine), id,
+                                    context.getSessionTransitionGeneration());
+                        } else if (state.isBusy() || state.getExecutionState().hasLiveTurn()) {
+                            // The first turn has chosen a supplier but has no thread to validate yet.
+                            reply.addProperty("errorCode", CHECK_FAILED);
+                            throw new SelectionException("Wait for Codex to create the conversation and try again.");
+                        }
                     }
-                    var codexBridge = context.getCodexSDKBridge();
-                    if ("codex".equals(engine) && !java.util.Objects.equals(id, state.getSupplierId(engine))
-                            && !SessionSupplierCatalog.isNativeMode(id)
-                            && !id.equals(SessionSupplierCatalog.defaultId(context.getSettingsService(), engine))
-                            && codexBridge != null && codexBridge.hasReservedRecordedProvider(state.getSessionId())) {
-                        reply.addProperty("errorCode", "CODEX_PROVIDER_SWITCH_UNSUPPORTED");
-                        throw new SelectionException("Keep the current supplier or start a new Codex conversation.");
+                    if (pending == null && !SessionSupplierCatalog.available(context.getSettingsService(), engine, id)) {
+                        throw new SelectionException("This supplier is unavailable. Select a configured supplier.");
                     }
                     if (request.has("thinkingEnabled")) {
                         if (!"claude".equals(engine) || !request.get("thinkingEnabled").isJsonPrimitive()
@@ -68,32 +79,21 @@ final class SessionSupplierOperations {
                             throw new SelectionException("This supplier is unavailable. Select a configured supplier.");
                         }
                     }
-                    state.setSupplierId(engine, id);
-                    context.sessionPreferencesChanged();
+                    if (pending == null) {
+                        state.setSupplierId(engine, id);
+                        context.sessionPreferencesChanged();
+                    }
                 }
-                reply.addProperty("supplierId", state.getSupplierId(engine));
-                reply.addProperty("activeSupplierId", state.getRuntimeSupplierId(engine));
-                reply.addProperty("busy", state.isBusy() || state.getExecutionState().hasLiveTurn());
-                reply.addProperty("sessionId", state.getSessionId());
-                reply.addProperty("bindingToken", state.getRuntimeSessionEpoch());
+                if (pending == null) {
+                    addState(reply, state, engine);
+                }
             }
-            JsonArray entries = new JsonArray();
+            if (pending != null) {
+                validateCodexSelection(pending, reply);
+                return;
+            }
             String defaultId = SessionSupplierCatalog.defaultId(context.getSettingsService(), engine);
-            JsonObject selected = null;
-            for (JsonObject provider : SessionSupplierCatalog.providers(context.getSettingsService(), engine)) {
-                String id = SessionSupplierCatalog.text(provider, "id");
-                if (id.equals(SessionSupplierCatalog.text(reply, "supplierId"))) {
-                    selected = provider;
-                }
-                JsonObject safe = new JsonObject();
-                safe.addProperty("id", id);
-                String name = SessionSupplierCatalog.text(provider, "name");
-                safe.addProperty("name", name.isBlank() ? id : name);
-                safe.addProperty("available", SessionSupplierCatalog.supportsConfiguration(engine, provider)
-                        && (!SessionSupplierCatalog.isNativeMode(id) || id.equals(defaultId)));
-                entries.add(safe);
-            }
-            reply.add("suppliers", entries);
+            JsonObject selected = addSuppliers(reply, engine, defaultId);
             if ("claude".equals(engine)) {
                 JsonObject modelEnv = new JsonObject();
                 boolean thinking = true;
@@ -135,6 +135,114 @@ final class SessionSupplierOperations {
                     : "Could not read conversation suppliers. Refresh and try again.");
         }
         context.callJavaScript("window.onSessionSuppliers", context.escapeJs(gson.toJson(reply)));
+    }
+
+    private record CodexSelection(SessionState state, String channel, String epoch, String thread,
+                                  String cwd, String previous, String target, long generation) {
+        boolean current(HandlerContext context) {
+            var session = context.getSession();
+            return !context.isDisposed() && !context.isSessionTransitionPending()
+                    && generation == context.getSessionTransitionGeneration()
+                    && session != null && session.getState() == state && "codex".equals(state.getProvider())
+                    && Objects.equals(channel, state.getChannelId()) && epoch.equals(state.getRuntimeSessionEpoch())
+                    && thread.equals(state.getSessionId()) && Objects.equals(cwd, state.getCwd())
+                    && Objects.equals(previous, state.getSupplierId("codex"));
+        }
+    }
+
+    private void validateCodexSelection(CodexSelection selection, JsonObject reply) {
+        var bridge = context.getCodexSDKBridge();
+        if (bridge == null || context.isSessionTransitionPending()) {
+            reply.addProperty("errorCode", CHECK_FAILED);
+            throw new SelectionException("Could not check the Codex supplier. Try again.");
+        }
+        HandlerContext.JsSender sender = context.captureJavaScriptExecutor();
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(20);
+        bridge.validateSupplier(selection.channel(), selection.epoch(), selection.thread(), selection.cwd(), selection.target())
+                .thenApplyAsync(result -> checkResult(result, selection.target()), CodexSDKBridge.codexControlExecutor())
+                .orTimeout(20, TimeUnit.SECONDS)
+                .whenCompleteAsync((checked, failure) -> {
+                    String code = failure == null ? checked.errorCode() : CHECK_FAILED;
+                    if (code == null) {
+                        var state = selection.state();
+                        synchronized (state.getMessageStateLock()) {
+                            if (selection.current(context) && System.nanoTime() - deadline < 0) {
+                                state.setSupplierId("codex", selection.target());
+                                context.sessionPreferencesChanged();
+                                addState(reply, state, "codex");
+                                reply.add("suppliers", checked.suppliers());
+                            } else {
+                                code = CHECK_FAILED;
+                            }
+                        }
+                    }
+                    if (code != null) {
+                        reply.addProperty("errorCode", code);
+                        reply.addProperty("error", "Could not switch the Codex supplier. The selection is unchanged.");
+                    }
+                    sender.send(JsUtils.buildJsCall("window.onSessionSuppliers", JsUtils.escapeJs(gson.toJson(reply))));
+                }, CodexSDKBridge.codexControlExecutor());
+    }
+
+    private record CheckedSuppliers(JsonArray suppliers, String errorCode) {}
+
+    private CheckedSuppliers checkResult(JsonObject result, String target) {
+        var supported = result == null ? null : result.get("supported");
+        if (supported == null || !supported.isJsonPrimitive() || !supported.getAsJsonPrimitive().isBoolean()
+                || !supported.getAsBoolean() || result.has("error") || result.has("errorCode")) {
+            String code = result == null ? "" : string(result, "errorCode");
+            return new CheckedSuppliers(null, switch (code) {
+                case "CODEX_PROVIDER_SWITCH_UNSUPPORTED", "CODEX_PROVIDER_HEADERS_CONFLICT" -> code;
+                default -> CHECK_FAILED;
+            });
+        }
+        // Recheck availability before committing. The supplier may have been deleted
+        // or lost native authorization while the daemon was checking the thread.
+        try {
+            JsonObject snapshot = new JsonObject();
+            snapshot.addProperty("supplierId", target);
+            String defaultId = SessionSupplierCatalog.defaultId(context.getSettingsService(), "codex");
+            JsonObject selected = addSuppliers(snapshot, "codex", defaultId);
+            if (selected != null && available("codex", selected, defaultId)) {
+                return new CheckedSuppliers(snapshot.getAsJsonArray("suppliers"), null);
+            }
+        } catch (java.io.IOException ignored) {
+            // Configuration diagnostics may contain credentials.
+        }
+        return new CheckedSuppliers(null, CHECK_FAILED);
+    }
+
+    private static void addState(JsonObject reply, SessionState state, String engine) {
+        reply.addProperty("supplierId", state.getSupplierId(engine));
+        reply.addProperty("activeSupplierId", state.getRuntimeSupplierId(engine));
+        reply.addProperty("busy", state.isBusy() || state.getExecutionState().hasLiveTurn());
+        reply.addProperty("sessionId", state.getSessionId());
+        reply.addProperty("bindingToken", state.getRuntimeSessionEpoch());
+    }
+
+    private static boolean available(String engine, JsonObject entry, String defaultId) {
+        String id = SessionSupplierCatalog.text(entry, "id");
+        return SessionSupplierCatalog.supportsConfiguration(engine, entry)
+                && (!SessionSupplierCatalog.isNativeMode(id) || id.equals(defaultId));
+    }
+
+    private JsonObject addSuppliers(JsonObject reply, String engine, String defaultId) throws java.io.IOException {
+        JsonArray entries = new JsonArray();
+        JsonObject selected = null;
+        for (JsonObject provider : SessionSupplierCatalog.providers(context.getSettingsService(), engine)) {
+            String id = SessionSupplierCatalog.text(provider, "id");
+            if (id.equals(SessionSupplierCatalog.text(reply, "supplierId"))) {
+                selected = provider;
+            }
+            JsonObject safe = new JsonObject();
+            safe.addProperty("id", id);
+            String name = SessionSupplierCatalog.text(provider, "name");
+            safe.addProperty("name", name.isBlank() ? id : name);
+            safe.addProperty("available", available(engine, provider, defaultId));
+            entries.add(safe);
+        }
+        reply.add("suppliers", entries);
+        return selected;
     }
 
     /** Match the native picker contract while returning display fields only. */

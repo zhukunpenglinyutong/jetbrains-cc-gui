@@ -30,6 +30,7 @@ test('IDE wallpaper is opt-in and falls back to the saved chat color', async ({ 
   };
   const toggleWallpaper = async (enabled: boolean) => {
     await page.getByRole('button', { name: 'Settings', exact: true }).click();
+    await page.getByRole('button', { name: 'Appearance', exact: true }).click();
     const checkbox = page.getByLabel('Use IDEA background image', { exact: true });
     await expect(checkbox).toBeChecked({ checked: !enabled });
     await page.locator('label').filter({ has: checkbox }).click();

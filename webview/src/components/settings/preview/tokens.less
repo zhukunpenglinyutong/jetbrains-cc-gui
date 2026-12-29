@@ -1,0 +1,24 @@
+.settingsTokens() {
+  --sp-bar: var(--bg-secondary);
+  --sp-layer: var(--bg-tertiary);
+  --sp-text: color-mix(in srgb, var(--text-secondary) 55%, white);
+  --sp-body: color-mix(in srgb, var(--text-primary) 90%, #dae7ff);
+  --sp-sub: color-mix(in srgb, var(--text-primary) 70%, #394964);
+  --sp-blue: color-mix(in srgb, var(--accent-secondary) 67%, white);
+  --sp-active: color-mix(in srgb, var(--accent-secondary) 22%, var(--bg-primary));
+  --sp-field: color-mix(in srgb, var(--bg-primary) 80%, #000817);
+  --sp-line: color-mix(in srgb, var(--border-primary) 90%, #425287);
+  --sp-warning: #f1bb79;
+  [data-theme='light'] & {
+    --sp-text: #1b202a;
+    --sp-bar: #fcfcfd;
+    --sp-layer: #eef0f4;
+    --sp-body: #394352;
+    --sp-sub: #5e6879;
+    --sp-blue: #145dbc;
+    --sp-active: #e0edff;
+    --sp-field: var(--bg-primary);
+    --sp-line: #e1e4ea;
+    --sp-warning: #9e5700;
+  }
+}

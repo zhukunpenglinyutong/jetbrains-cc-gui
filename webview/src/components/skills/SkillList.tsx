@@ -1,9 +1,13 @@
 import { useTranslation } from 'react-i18next';
+import { FilterEmpty, ListGroup, ListSummary } from '../settings/shared/GroupedList';
+import styles from '../settings/shared/grouped-list.module.less';
 import type { Skill } from '../../types/skill';
 import { SkillListItem } from './SkillListItem';
 
 interface SkillListProps {
   skills: Skill[];
+  filtered: boolean;
+  onReset: () => void;
   loading: boolean;
   expandedSkills: Set<string>;
   togglingSkills: Set<string>;
@@ -13,11 +17,8 @@ interface SkillListProps {
   onDelete: (skill: Skill) => void;
 }
 
-/**
- * Skills list: renders skill cards plus empty / loading states
- */
 export function SkillList({
-  skills,
+  skills, filtered, onReset,
   loading,
   expandedSkills,
   togglingSkills,
@@ -28,37 +29,27 @@ export function SkillList({
 }: SkillListProps) {
   const { t } = useTranslation();
 
-  return (
-    <div className="skill-list">
-      {skills.map((skill) => (
-        <SkillListItem
-          key={skill.id}
-          skill={skill}
-          expanded={expandedSkills.has(skill.id)}
-          toggling={togglingSkills.has(skill.id)}
-          onToggleExpand={onToggleExpand}
-          onToggle={onToggle}
-          onOpen={onOpen}
-          onDelete={onDelete}
-        />
-      ))}
-
-      {/* Empty state */}
-      {skills.length === 0 && !loading && (
-        <div className="empty-state">
-          <span className="codicon codicon-extensions"></span>
-          <p>{t('skills.noMatchingSkills')}</p>
-          <p className="hint">{t('skills.importHint')}</p>
-        </div>
-      )}
-
-      {/* Loading state */}
-      {loading && skills.length === 0 && (
-        <div className="loading-state">
-          <span className="codicon codicon-loading codicon-modifier-spin"></span>
-          <p>{t('common.loading')}</p>
-        </div>
-      )}
+  const scopes = ['repo', 'local', 'user', 'global'] as const;
+  return <>
+    <div className={styles.body}>
+      {scopes.map(scope => {
+        const items = skills.filter(skill => skill.scope === scope);
+        return items.length > 0 && (
+          <ListGroup key={scope} title={t(`skills.${scope}`)} count={items.length}>
+            {items.map(skill => (
+              <SkillListItem key={skill.id} skill={skill}
+                expanded={expandedSkills.has(skill.id)}
+                toggling={togglingSkills.has(skill.id)}
+                onToggleExpand={onToggleExpand} onToggle={onToggle}
+                onOpen={onOpen} onDelete={onDelete} />
+            ))}
+          </ListGroup>
+        );
+      })}
+      {!skills.length && (loading ? <div className={styles.empty}>{t('common.loading')}</div>
+        : filtered ? <FilterEmpty onReset={onReset} />
+        : <div className={styles.empty}>{t('skills.noSkills')}<p>{t('skills.importHint')}</p></div>)}
     </div>
-  );
+    <ListSummary total={skills.length} active={skills.filter(skill => skill.enabled).length} />
+  </>;
 }

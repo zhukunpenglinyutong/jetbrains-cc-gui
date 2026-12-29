@@ -1,4 +1,224 @@
 {
+  "preview": {
+    "skill": {
+      "name": "スキルを有効化"
+    },
+    "hook": {
+      "name": "フックを有効化"
+    },
+    "stream": {
+      "name": "応答を順次表示"
+    },
+    "files": {
+      "name": "エディター情報を添付",
+      "hint": "パスや選択したコードを送る場合があります"
+    },
+    "usage": {
+      "name": "料金とキャッシュヒットを表示"
+    },
+    "title": {
+      "name": "AI でセッションに名前を付ける",
+      "hint": "初回応答後のモデル呼び出しで料金が発生する場合があります"
+    },
+    "confirm": {
+      "name": "新規セッションの開始を確認"
+    },
+    "restore": {
+      "name": "起動時に会話を復元"
+    },
+    "repo": {
+      "name": "フォルダー間でセッションを検索",
+      "hint": "同じ Git リモートのみ"
+    },
+    "suggest": {
+      "name": "履歴から入力を補完"
+    },
+    "status": {
+      "name": "ステータスバーにモデルを表示"
+    },
+    "wall": {
+      "name": "IDE の背景を使用"
+    },
+    "ask": {
+      "name": "質問時に通知",
+      "event": "Claude の質問"
+    },
+    "askSound": {
+      "name": "質問時に音を鳴らす"
+    },
+    "done": {
+      "name": "完了時に通知",
+      "event": "タスク完了"
+    },
+    "doneSound": {
+      "name": "完了時に音を鳴らす"
+    },
+    "focus": {
+      "name": "IDE 外でのみ通知",
+      "event": "IDE が非アクティブ"
+    },
+    "quiet": {
+      "name": "IDE 外でのみ音を鳴らす"
+    },
+    "selectionToolbar": {
+      "name": "コード選択時にツールバーを表示",
+      "keywords": "フローティングツールバー ポップアップ エディター クイックアクション Send to CC GUI Ask CC GUI",
+      "hint": "現在のプロジェクトにのみ適用",
+      "off": "コードを選択しても CC GUI のツールバーは表示されません。",
+      "on": "選択したコードの参照を送信したり、CC GUI に質問したりできます。",
+      "note": "オフにしてもエディターの右クリックメニューとショートカットは使えます。",
+      "send": "CC GUI に送信",
+      "ask": "CC GUI に質問"
+    },
+    "diff": {
+      "name": "差分を展開"
+    },
+    "expand": {
+      "name": "ツールグループを展開",
+      "hint": "下の折りたたみ設定が優先"
+    },
+    "tools": {
+      "name": "ツール概要を折りたたむ"
+    },
+    "batch": {
+      "name": "一括編集を折りたたむ"
+    },
+    "commit": {
+      "name": "AI でコミットメッセージを生成",
+      "hint": "コミット画面に生成ボタンを表示"
+    },
+    "review": {
+      "name": "プレビューでコメント",
+      "hint": "有効にしたらプレビューを開き直してください"
+    },
+    "draft": {
+      "name": "下書きにコメントを追加"
+    },
+    "orphan": {
+      "name": "参照先を失ったコメントを削除",
+      "hint": "参照箇所がすべて消えた場合のみ"
+    },
+    "keep": {
+      "name": "再起動後もコメントを保持",
+      "hint": "未送信の下書きも含みます"
+    },
+    "context": {
+      "name": "1M コンテキスト",
+      "hint": "対応モデルのみ"
+    },
+    "thinking": {
+      "name": "思考モード"
+    },
+    "ultra": {
+      "name": "サブタスクの自動委任",
+      "hint": "Claude が分割方法を選びます"
+    },
+    "sandbox": {
+      "name": "Gemini サンドボックス",
+      "hint": "次のターンから有効"
+    },
+    "updates": {
+      "name": "CLI 更新通知",
+      "hint": "6 時間ごとに確認、自動インストールなし"
+    },
+    "visible": {
+      "name": "メニューに CLI を表示"
+    },
+    "dsh": {
+      "name": "必要時に DSH を起動"
+    },
+    "mcp": {
+      "name": "MCP サーバーを有効化",
+      "hint": "接続したサーバーのツールを使用可能"
+    },
+    "pet": {
+      "name": "ペットを表示"
+    },
+    "dot": {
+      "name": "状態を表示"
+    },
+    "bubble": {
+      "name": "吹き出しを表示"
+    },
+    "background": {
+      "name": "バックグラウンドでも表示"
+    },
+    "remove": {
+      "name": "ペットの削除前に確認",
+      "hint": "削除は取り消せません"
+    },
+    "idle": {
+      "name": "Gemini 無操作タイムアウト"
+    },
+    "fast": {
+      "name": "Codex 高速モード"
+    },
+    "enhance": {
+      "name": "プロンプトの改善"
+    },
+    "plaintext": {
+      "name": "平文でのエクスポートを許可"
+    },
+    "scope": {
+      "name": "Codex のアクセス範囲"
+    },
+    "permission": {
+      "name": "質問と許可",
+      "hint": "時間切れで質問を取り消し、許可はスキップ"
+    },
+    "history": {
+      "name": "履歴の読み込み",
+      "hint": "時間切れ後に再試行できます"
+    },
+    "shortcut": {
+      "name": "送信キー"
+    },
+    "reviewKey": {
+      "name": "コメント保存"
+    },
+    "groups": {
+      "skills": "Skills",
+      "hooks": "Hooks",
+      "replies": "送信と応答",
+      "sessions": "セッションと履歴",
+      "alerts": "通知とサウンド",
+      "time": "タイムアウト",
+      "tools": "コードとツール",
+      "markdown": "Markdown コメント",
+      "appearance": "外観",
+      "model": "モデル設定",
+      "cli": "CLI 設定",
+      "mcp": "MCP サーバー",
+      "other": "その他の設定",
+      "pets": "ペット",
+      "permissions": "権限",
+      "promptEnhancer": "プロンプトの改善",
+      "providers": "プロバイダー"
+    },
+    "show": "{{name}}のプレビュー",
+    "tip": "名前でプレビュー",
+    "search": "設定を検索",
+    "clear": "検索をクリア",
+    "results": "検索結果 · {{count}}",
+    "empty": "設定が見つかりません",
+    "when": "タイミング",
+    "notification": "通知",
+    "audio": "サウンド",
+    "close": "プレビューを閉じる",
+    "ok": "閉じる",
+    "safe": "プレビューのみ。設定は変わりません。",
+    "off": "オフ",
+    "on": "オン",
+    "state": "プレビュー状態",
+    "replay": "再生",
+    "reset": "リセット",
+    "listen": "試聴",
+    "soundError": "音声を再生できません",
+    "shiftBreak": "Shift + Enter で改行",
+    "enterBreak": "Enter で改行",
+    "timeout": "タイムアウトを試す",
+    "retry": "再試行"
+  },
   "startupHistory": {
     "unloaded": "復元したセッションの履歴はまだ読み込まれていません。",
     "loading": "セッション履歴を読み込み中…",
@@ -306,7 +526,15 @@
     "backgroundTasksActive_one": "{{count}} 件実行中",
     "backgroundTasksActive_other": "{{count}} 件実行中",
     "backgroundTasksStopAfterAnswer": "回答終了後に停止できます",
+    "backgroundTaskActions": {
+      "kill": "タスクを停止",
+      "send_input": "入力を送信",
+      "status": "タスクの状態",
+      "list": "タスク一覧"
+    },
     "backgroundTaskDetails": {
+      "waiting": "待機中",
+      "background": "バックグラウンドでの経過時間",
       "type": "種類",
       "taskId": "タスク ID",
       "runId": "実行 ID",
@@ -314,6 +542,7 @@
       "elapsed": "実行時間"
     },
     "backgroundTaskTypes": {
+      "schedule": "スケジュール済みタスク",
       "local_bash": "コマンド",
       "local_agent": "サブエージェント",
       "remote_agent": "リモートエージェント",
@@ -357,6 +586,16 @@
     }
   },
   "settings": {
+    "lists": {
+      "tip": "行を開いてプレビュー",
+      "total": "全 {{count}} 件",
+      "import": "インポート",
+      "preview": "プレビュー",
+      "allStates": "すべての状態",
+      "serverSearch": "サーバーまたはツールを検索",
+      "empty": "該当する項目がありません",
+      "clear": "絞り込みを解除"
+    },
     "title": "設定",
     "basic": {
       "bashGroupCollapsed": {
@@ -655,7 +894,32 @@
       "installPolicyTip": "インストールに問題がある場合、エラーをターミナルCLI AIにコピーして解決できます",
       "claudeSdkName": "Claude Code SDK",
       "claudeSdkDescription": "Claude AI機能に必要です。Claude Code SDKと関連依存関係が含まれます。",
-      "codexMigratedTitle": "Codex は「プロバイダー管理 → CLI」に移動しました",
+      "codexMigratedTitle": "「プロバイダー管理 → CLI」に移動しました",
+      "manage": "管理画面へ",
+      "version": "バージョン",
+      "upToDate": "最新版です",
+      "latestStable": "最新の安定版",
+      "rollback": "戻す",
+      "more": "その他の操作",
+      "copyPackage": "パッケージ名をコピー",
+      "installHelp": "インストールのヘルプ",
+      "copyLogs": "ログをコピー",
+      "noLogs": "インストールログはまだありません。",
+      "configure": "設定する",
+      "uninstallTitle": "{{name}} をアンインストールしますか？",
+      "uninstallWarning": "再インストールするまで、この SDK を必要とする Claude の機能は使用できません。Codex CLI には影響しません。",
+      "operationFailed": "操作に失敗しました。インストールログを確認して再試行してください。",
+      "installVersion": "{{version}} をインストール",
+      "updateToVersion": "{{version}} に更新",
+      "rollbackToVersion": "{{version}} に戻す",
+      "currentVersionAction": "現在のバージョン",
+      "targetVersion": "対象バージョン",
+      "loadingVersions": "バージョンを取得中",
+      "installedVersion": "現在のバージョン {{version}}",
+      "latestStableVersion": "最新の安定版 {{version}}",
+      "targetVersionValue": "対象バージョン {{version}}",
+      "versionSourceFallback": "バージョン一覧を取得できないため、組み込みの推奨バージョンを表示しています。",
+      "rollbackWarning": "以前のバージョンに戻します。変更後に Claude の動作を確認してください。",
       "codexMigratedDesc": "Codex はここで SDK をインストールする必要がなくなり、お使いのマシンにインストール済みの Codex CLI（@openai/codex）を直接使います。チャットは公式の app-server 経由で実行されます。「プロバイダー管理 → CLI」で検出状態を確認してください。未インストールの場合はターミナルで npm install -g @openai/codex を実行し、そのページで Re-check を押してください。",
       "loading": "依存関係の状態を読み込み中...",
       "install": "インストール",
@@ -1502,6 +1766,7 @@
       "queued": "待機中: {{count}}"
     },
     "timedOut": "タイムアウト",
+    "receiptGroup": "{{count}} 件の権限記録",
     "allowSession": "このセッションで許可",
     "dialogTitle": "権限リクエスト",
     "allow": "1回のみ許可",
@@ -1515,6 +1780,9 @@
       "Read": "ファイルを読み取る",
       "ReadBatch": "ファイルを一括読み取り",
       "Bash": "コマンドを実行",
+      "codexCommandExecution": "コマンドを実行",
+      "codexFileChange": "ファイルを編集",
+      "codexPermissions": "追加の権限",
       "TodoWrite": "TODOを書き込む",
       "TodoRead": "TODOを読み取る",
       "WebSearch": "ウェブ検索",
@@ -1525,9 +1793,14 @@
     },
     "userCancelled": "Permission request cancelled",
     "previewUnavailable": "Native file preview is unavailable. You can deny or cancel this request.",
-    "requestedPermissions": "Requested native permissions",
-    "allowWithRule": "Allow with this command rule",
-    "allowWithNetworkRule": "Allow with this network rule",
+    "requestedPermissions": "要求されたネイティブ権限",
+    "allowWithRule": "このコマンドルールで許可",
+    "allowWithNetworkRule": "このネットワークルールで許可",
+    "denyWithNetworkRule": "このネットワークルールで拒否",
+    "scopeNetwork": "ネットワーク",
+    "scopeRead": "ファイルシステム（読み取り）",
+    "scopeWrite": "ファイルシステム（書き込み）",
+    "scopeNone": "追加の権限なし",
     "codexDeliveryRetry": "Codex があなたの選択を受け取れませんでした（{{error}}）。もう一度選択してください。",
     "codexDeliveryFailed": "Codex があなたの選択を受け取れませんでした（{{error}}）。会話が進まない場合は、停止してからもう一度送信してください。",
     "codexDeliveryUnconfirmed": "Codex はまだあなたの選択の受け取りを確認していません（{{error}}）。選択はまだ反映される可能性があるため、もう一度回答しないでください。会話が進まない場合は、停止してからもう一度送信してください。"

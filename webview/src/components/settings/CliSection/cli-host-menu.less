@@ -1,0 +1,246 @@
+/* ── DSH host: sub-row under the DeepSeek Harness row ───── */
+
+/* Row inset (10px) + icon (24px) + gap (8px): the label lines up with the tool name. */
+.hostRow {
+  padding: 0 0 6px 32px;
+
+  /* Actions drop to a second line only when the label would get less than 100px. */
+  .cliRow {
+    flex-wrap: wrap;
+    row-gap: 2px;
+    min-height: 32px;
+  }
+
+  .cliMain {
+    flex-basis: 100px;
+  }
+
+  .cliActions {
+    margin-left: auto;
+  }
+
+  .cliName {
+    font-size: 12px;
+    font-weight: 500;
+    color: var(--text-primary);
+  }
+
+  .cliDetails {
+    padding: 0 4px 4px 10px;
+  }
+}
+
+/* ── Width-dependent layout (measured on the list, not the viewport) ── */
+
+@container (max-width: 519px) {
+  .cliPath {
+    display: none;
+  }
+}
+
+/* The binary name is repeated in the install dialog; drop it before the tool name gets cut. */
+@container (max-width: 420px) {
+  .missing .binaryChip {
+    display: none;
+  }
+}
+
+@container (max-width: 479px) {
+  .primaryBtn svg {
+    display: none;
+  }
+}
+
+/* Very narrow list: the install button keeps only its icon (its name stays in aria-label). */
+@container (max-width: 300px) {
+  .cliItem > .cliRow > .cliActions > .primaryBtn {
+    width: 26px;
+    padding: 0;
+    justify-content: center;
+
+    svg {
+      display: inline-block;
+    }
+  }
+
+  .primaryBtnLabel {
+    display: none;
+  }
+}
+
+/*
+ * Same breakpoint as COMPACT_MEDIA_QUERY in useCliMetaOverflow, which keeps the
+ * disclosure button available whenever the host-row preview text is hidden.
+ */
+@media (max-width: 560px) {
+  .cliMeta:not(.cliMetaButton),
+  .cliMetaText {
+    display: none;
+  }
+}
+
+.moreMenu {
+  position: relative;
+  flex-shrink: 0;
+}
+
+.menuButton {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border-radius: 6px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-secondary);
+  cursor: pointer;
+  transition: background 0.15s, color 0.15s, border-color 0.15s;
+
+  &:hover,
+  &[aria-expanded='true'] {
+    background: var(--bg-hover);
+    border-color: var(--border-secondary);
+    color: var(--text-primary);
+  }
+
+  :global(.codicon) {
+    font-size: 15px;
+  }
+}
+
+.dropdownMenu {
+  position: absolute;
+  top: calc(100% + 4px);
+  right: 0;
+  z-index: 100;
+  min-width: 220px;
+  padding: 4px 0;
+  background: var(--bg-elevated, var(--bg-primary));
+  border: 1px solid var(--border-secondary);
+  border-radius: 8px;
+  box-shadow: var(--shadow-md, 0 4px 12px rgba(0, 0, 0, 0.2));
+  overflow: hidden;
+}
+
+.menuItem {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 8px 12px;
+  background: transparent;
+  border: none;
+  color: var(--text-secondary);
+  font-size: 13px;
+  line-height: 1.3;
+  cursor: pointer;
+  text-align: left;
+  white-space: nowrap;
+  transition: background 0.15s, color 0.15s;
+
+  &:hover:not(:disabled) {
+    background: var(--bg-hover);
+    color: var(--text-primary);
+  }
+
+  &:disabled {
+    opacity: 0.55;
+    cursor: not-allowed;
+  }
+
+  &.danger {
+    color: var(--error-color, #f44336);
+
+    &:hover:not(:disabled) {
+      background: rgba(244, 67, 54, 0.1);
+    }
+  }
+
+  :global(.codicon) {
+    font-size: 14px;
+  }
+}
+
+.menuDivider {
+  height: 1px;
+  margin: 4px 8px;
+  background: var(--border-secondary);
+  opacity: 0.85;
+}
+
+.menuCheckItem {
+  display: block;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  box-sizing: border-box;
+  padding: 8px 12px;
+  color: var(--text-secondary);
+  font-size: 13px;
+  line-height: 1.3;
+  cursor: pointer;
+  user-select: none;
+  white-space: nowrap;
+
+  &:hover {
+    background: var(--bg-hover);
+    color: var(--text-primary);
+  }
+
+  input {
+    margin: 0;
+    accent-color: var(--interactive-primary, #4f8ef7);
+  }
+}
+
+/* ── Gemini idle-reap window (inside the Antigravity row details) ── */
+
+.idleReapField {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.idleReapRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+}
+
+.idleReapRow [data-preview] { min-width: 110px; }
+
+.idleReapHelp {
+  margin: 0;
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--text-tertiary);
+  overflow-wrap: anywhere;
+}
+
+.idleReapInput {
+  width: 72px;
+  min-height: 26px;
+  padding: 2px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--border-primary, var(--border-secondary));
+  background: var(--bg-primary, var(--bg-secondary));
+  color: var(--text-primary);
+  font-size: 12px;
+  font-family: var(
+    --idea-editor-font-family,
+    var(--font-mono, ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace)
+  );
+  text-align: right;
+
+  &:focus {
+    outline: none;
+    border-color: var(--interactive-primary, #4f8ef7);
+  }
+
+  &:disabled {
+    opacity: 0.6;
+  }
+}

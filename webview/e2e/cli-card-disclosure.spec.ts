@@ -53,7 +53,7 @@ test('CLI rows stay usable when the settings window narrows', async ({ page }, t
 
   // Connected + adopted is the widest host badge.
   const hostLabel = host.getByText('Local host', { exact: true });
-  for (const width of [720, 400, 360]) {
+  for (const width of [720, 400, 360, 320]) {
     await page.setViewportSize({ width, height: 800 });
     await expect(toggle).toBeVisible();
     // A very long version and path give way before the name. At 360 the list is

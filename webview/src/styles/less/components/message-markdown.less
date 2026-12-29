@@ -1,0 +1,414 @@
+/* Message Content */
+.message-content {
+    font-size: var(--idea-editor-font-size, 13.5px);
+    line-height: 1.6;
+    color: var(--text-primary);
+    min-width: 0; /* Allow flex items to shrink below content size */
+}
+
+/* Content Block */
+.content-block {
+    word-wrap: break-word;
+    overflow-wrap: break-word;
+    min-width: 0; /* Allow flex items to shrink below content size */
+}
+
+/* Text Block */
+.text-block {
+    white-space: pre-wrap;
+    word-wrap: break-word;
+    word-break: break-word;
+    overflow-wrap: break-word;
+}
+
+/* Markdown Content */
+.markdown-content {
+    font-size: var(--idea-editor-font-size, 13.5px);
+    line-height: 1.6;
+    color: var(--text-primary);
+    word-wrap: break-word;
+    word-break: break-word;
+    overflow-wrap: break-word;
+    cursor: text;
+}
+
+.message.assistant .content-block > .markdown-content {
+    color: var(--text-secondary);
+}
+
+.message.user .markdown-content {
+    color: var(--color-message-user-text);
+    word-wrap: break-word;
+    word-break: break-word;
+    overflow-wrap: break-word;
+}
+
+/* Resolve hard breaks and nested prose independently, including mixed table cells. */
+.markdown-content :is(p, h1, h2, h3, h4, h5, h6, li, th, td) {
+    unicode-bidi: plaintext;
+}
+
+.markdown-content p {
+    margin-bottom: 10px;
+    word-wrap: break-word;
+    word-break: break-word;
+    overflow-wrap: break-word;
+    max-width: 100%;
+}
+
+.markdown-content p:last-child {
+    margin-bottom: 0;
+}
+
+/* Block-memoized streaming render: each top-level markdown block is wrapped
+   in .md-block. Keep paragraph spacing between blocks identical to the old
+   single-document render — only the message's final paragraph drops its
+   bottom margin. */
+.markdown-content .md-block > p:last-child {
+    margin-bottom: 10px;
+}
+
+.markdown-content > .md-block:last-child > p:last-child {
+    margin-bottom: 0;
+}
+
+/* Avoid a lone character before the next block without reflowing the streaming tail. */
+.message.assistant .content-block:not(:last-child) > .markdown-content > .md-block:last-child > p {
+    text-wrap: pretty;
+}
+
+.thinking-content .markdown-content .md-block > p:last-child {
+    margin-bottom: 0;
+}
+
+.markdown-content pre {
+    background-color: var(--color-code-block-bg);
+    border: 1px solid var(--color-code-block-border);
+    border-radius: 6px;
+    padding: 12px;
+    overflow-x: auto;
+    margin: 10px 0;
+    /* Code is direction-neutral: keep it LTR inside RTL messages too. */
+    direction: ltr;
+    text-align: left;
+    unicode-bidi: isolate;
+    font-family: var(--cc-gui-code-font-family, var(--idea-editor-font-family, 'JetBrains Mono', 'Consolas', monospace));
+    font-size: var(--idea-editor-font-size, 12.5px);
+    line-height: var(--idea-editor-line-spacing, 1.5);
+    max-width: 100%; /* 防止超出容器 */
+    box-sizing: border-box; /* 包含 padding 在宽度内 */
+    cursor: default;
+
+    code {
+        cursor: text;
+    }
+}
+
+.code-block-wrapper {
+    position: relative;
+    margin: 10px 0;
+    cursor: default;
+
+    pre {
+        margin: 0;
+        padding-right: 40px;
+    }
+}
+
+.code-block-wrapper.latex-code-block-wrapper {
+    background-color: var(--color-code-block-bg);
+    border: 1px solid var(--color-code-block-border);
+    border-radius: 6px;
+    padding: 12px;
+    box-sizing: border-box;
+
+    pre {
+        display: none;
+    }
+}
+
+.latex-code-block-preview {
+    max-width: 100%;
+    overflow-x: auto;
+    overflow-y: hidden;
+}
+
+.copy-code-btn {
+    position: absolute;
+    top: 6px;
+    right: 6px;
+    width: 28px;
+    height: 28px;
+    background: var(--bg-secondary);
+    border: 1px solid var(--border-primary);
+    border-radius: 4px;
+    cursor: pointer;
+    padding: 4px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    color: var(--text-secondary);
+    transition: opacity 0.2s ease, background 0.2s ease, color 0.2s ease, border-color 0.2s ease;
+    z-index: 10;
+    opacity: 0.7;
+
+    &:hover {
+        background: var(--bg-hover);
+        color: var(--text-primary);
+        opacity: 1;
+        border-color: var(--border-hover);
+    }
+}
+
+.copy-icon {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+}
+
+.copy-tooltip {
+    position: absolute;
+    top: -30px;
+    right: 0;
+    background: var(--bg-elevated);
+    color: var(--text-primary);
+    border: 1px solid var(--border-secondary);
+    box-shadow: var(--shadow-sm);
+    padding: 4px 8px;
+    border-radius: 4px;
+    font-size: 12px;
+    opacity: 0;
+    visibility: hidden;
+    transition: opacity 0.2s ease, visibility 0.2s ease;
+    pointer-events: none;
+    white-space: nowrap;
+    z-index: 20;
+
+    &::after {
+        content: '';
+        position: absolute;
+        bottom: -4px;
+        right: 10px;
+        border-width: 4px 4px 0;
+        border-style: solid;
+        border-color: var(--border-secondary) transparent transparent transparent;
+    }
+}
+
+.copy-code-btn.copied .copy-tooltip {
+    opacity: 1;
+    visibility: visible;
+    transform: translateY(-2px);
+}
+
+/* Mermaid Diagram Styles */
+.mermaid-diagram {
+    padding: 16px;
+    background: var(--color-code-block-bg);
+    border-radius: 6px;
+    overflow-x: auto;
+    display: flex;
+    justify-content: center;
+
+    svg {
+        max-width: 100%;
+        height: auto;
+    }
+}
+
+.code-block-wrapper.mermaid-rendered {
+    .copy-code-btn {
+        z-index: 11;
+    }
+}
+
+.markdown-content code {
+    font-family: var(--cc-gui-code-font-family, var(--idea-editor-font-family, 'JetBrains Mono', 'Consolas', monospace));
+    background-color: var(--color-code-inline-bg);
+    padding: 2px 4px;
+    border-radius: 3px;
+    font-size: inherit;
+    /* Inline code also reads LTR and must not reorder around RTL neighbors. */
+    direction: ltr;
+    unicode-bidi: isolate;
+    word-wrap: break-word;
+    overflow-wrap: break-word;
+}
+
+.markdown-content pre code {
+    background-color: transparent;
+    padding: 0;
+    color: var(--text-secondary);
+    font-family: inherit;
+    font-size: inherit;
+}
+
+/* Ensure syntax-highlighting spans inside code blocks inherit the monospace
+ * font from <pre>.  The global * { font-family: … } rule in base.less cuts
+ * the inheritance chain — every element gets the UI font.  Without this
+ * override, highlight.js <span> tokens would render in the proportional font. */
+.markdown-content pre code span {
+    font-family: inherit;
+}
+
+/* KaTeX renders with its own font stack (KaTeX_Main / KaTeX_Math / KaTeX_Size*
+ * / KaTeX_AMS / ...) chosen per element — do NOT override font-family here,
+ * or math italics, large delimiters and AMS symbols break. Only adjust size
+ * and color. */
+.markdown-content .katex {
+    font-size: 1.04em;
+    color: var(--text-primary);
+}
+
+.markdown-content .katex-display {
+    max-width: 100%;
+    overflow-x: auto;
+    overflow-y: hidden;
+    padding: 4px 0;
+    margin: 12px 0;
+}
+
+.markdown-content .katex-display > .katex {
+    display: inline-block;
+    max-width: 100%;
+    white-space: nowrap;
+}
+
+/* User message code blocks - ensure they fit within bubble */
+.message.user .markdown-content pre {
+    background-color: var(--color-message-user-code-bg);
+    border: 1px solid var(--color-message-user-code-border);
+    max-width: 100%;
+    overflow-x: auto;
+}
+
+.message.user .markdown-content code {
+    background-color: var(--color-message-user-code-bg);
+    word-break: break-all;
+}
+
+.message.user .markdown-content pre code {
+    background-color: transparent;
+    word-break: normal;
+}
+
+.markdown-content ul, .markdown-content ol {
+    margin: 10px 0;
+    padding-inline: 0;
+    max-width: 100%;
+}
+
+.markdown-content li {
+    /* Each item needs marker space on its own start side in a mixed list. */
+    margin-inline-start: 24px;
+    margin-bottom: 4px;
+    word-wrap: break-word;
+    overflow-wrap: break-word;
+}
+
+.markdown-content blockquote {
+    margin: 10px 0;
+    /* Logical side: the quote bar sits where an RTL quote starts, on the right. */
+    padding-inline-start: 16px;
+    border-inline-start: 4px solid var(--color-message-blockquote);
+    color: var(--text-tertiary);
+    word-wrap: break-word;
+    overflow-wrap: break-word;
+    max-width: 100%;
+}
+
+.markdown-content h1, .markdown-content h2, .markdown-content h3,
+.markdown-content h4, .markdown-content h5, .markdown-content h6 {
+    font-weight: 600;
+    margin-top: 16px;
+    margin-bottom: 8px;
+    color: var(--text-secondary);
+    word-wrap: break-word;
+    overflow-wrap: break-word;
+}
+
+.markdown-content h1 { font-size: 1.5em; }
+.markdown-content h2 { font-size: 1.3em; }
+.markdown-content h3 { font-size: 1.2em; }
+
+.markdown-content a {
+    color: var(--accent-primary, #4ea1ff);
+    text-decoration-line: underline;
+    text-decoration-thickness: 1px;
+    text-underline-offset: 2px;
+    text-decoration-color: currentColor;
+    word-wrap: break-word;
+    overflow-wrap: break-word;
+    pointer-events: auto;
+    cursor: pointer;
+    transition: color 0.15s ease, text-decoration-thickness 0.15s ease, opacity 0.15s ease;
+}
+
+.markdown-content a:hover {
+    text-decoration-thickness: 2px;
+    opacity: 0.95;
+}
+
+.markdown-content a.file-link {
+    text-decoration-style: dotted;
+    color: var(--color-tool-file-link, var(--accent-primary, #4ea1ff));
+}
+
+.markdown-content a.class-link {
+    text-decoration-style: dashed;
+    color: var(--color-tool-class-link, var(--accent-primary, #4ea1ff));
+}
+
+.markdown-content a.url-link {
+    text-decoration-style: solid;
+}
+
+.message.user .markdown-content a {
+    color: inherit;
+}
+
+/* @ file-reference links rendered by CollapsibleTextBlock live in
+   .plain-text-content, not .markdown-content — give them the same
+   treatment: inherit the bubble text color, dotted underline, pointer. */
+.message.user .plain-text-content a.file-link {
+    color: inherit;
+    text-decoration-style: dotted;
+    cursor: pointer;
+}
+
+.message.user .plain-text-content a.file-link:hover {
+    text-decoration-thickness: 2px;
+    opacity: 0.95;
+}
+
+/* 表格容器 - 处理溢出 */
+.markdown-content table {
+    border-collapse: collapse;
+    width: 100%;
+    margin: 10px 0;
+    display: block; /* 使表格可以滚动 */
+    max-width: 100%;
+    overflow-x: auto; /* 表格内部滚动 */
+}
+
+.markdown-content thead,
+.markdown-content tbody,
+.markdown-content tr {
+    display: table;
+    width: 100%;
+    table-layout: fixed; /* 固定表格布局 */
+}
+
+.markdown-content th, .markdown-content td {
+    border: 1px solid var(--border-secondary);
+    padding: 8px 12px;
+    /* Logical alignment: follows the table's text direction (RTL messages). */
+    text-align: start;
+    word-wrap: break-word; /* 单元格内文字换行 */
+    overflow-wrap: break-word;
+}
+
+.markdown-content th {
+    background-color: var(--background-tertiary);
+    font-weight: 600;
+}

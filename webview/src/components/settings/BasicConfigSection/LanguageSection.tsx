@@ -1,3 +1,4 @@
+import GlobeIcon from 'kubai-icons-react/line/icons/globe';
 import { useState, useEffect } from 'react';
 import styles from './style.module.less';
 import { useTranslation } from 'react-i18next';
@@ -67,7 +68,7 @@ const LanguageSection = () => {
   return (
     <div className={styles.languageSection}>
       <div className={styles.fieldHeader}>
-        <span className="codicon codicon-globe" />
+        <GlobeIcon size={16} trigger="none" />
         <span className={styles.fieldLabel}>{t('settings.basic.language.label')}</span>
       </div>
       <ListboxSelect

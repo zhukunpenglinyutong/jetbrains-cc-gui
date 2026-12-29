@@ -2,6 +2,8 @@ import { act, cleanup, fireEvent, renderHook, waitFor } from '@testing-library/r
 import { useLayoutEffect } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { useSessionSuppliers } from './useSessionSuppliers';
+import { getCodexSupplierSwitchPending } from '../utils/codexSupplierSwitch';
+import { isCodexUltraCapabilityUnconfirmed, updateCodexReasoningCapabilities } from '../utils/codexReasoningCapabilities';
 import { getClaudeModelMappingPending, readClaudeModelMapping, readGlobalClaudeModelMapping,
   setSessionClaudeModelMapping, writeClaudeModelMapping } from '../utils/claudeModelMapping';
 import { getSessionClaudeModelCatalog } from '../utils/sessionClaudeModelCatalog';
@@ -10,6 +12,7 @@ import { useReasoningEffortGuard } from '../components/ChatInputBox/reasoningUti
 const bridge = vi.hoisted(() => vi.fn());
 const session = vi.hoisted(() => ({
   currentSessionId: 'history-a' as string | null,
+  currentView: 'chat',
   get currentSessionIdRef() { return { get current() { return session.currentSessionId; } }; },
 }));
 vi.mock('../utils/bridge', () => ({ sendBridgeEvent: bridge }));
@@ -18,7 +21,7 @@ const { addToast, translate } = vi.hoisted(() => ({
   addToast: vi.fn(),
   translate: (key: string, fallback?: string) => fallback ?? key,
 }));
-vi.mock('../contexts/UIStateContext', () => ({ useUIState: () => ({ currentView: 'chat', addToast }) }));
+vi.mock('../contexts/UIStateContext', () => ({ useUIState: () => ({ currentView: session.currentView, addToast }) }));
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: translate }) }));
 
 const suppliers = [
@@ -35,7 +38,9 @@ function reply(data: Record<string, unknown> = {}) {
 
 beforeEach(() => {
   bridge.mockReset();
+  addToast.mockReset();
   session.currentSessionId = 'history-a';
+  session.currentView = 'chat';
   window.sendToJava = vi.fn();
 });
 afterEach(() => {
@@ -46,6 +51,29 @@ afterEach(() => {
 });
 
 describe('session supplier selection', () => {
+  it.each([
+    ['CODEX_PROVIDER_SWITCH_UNSUPPORTED', 'toast.codexSupplierSwitchUnsupported'],
+    ['CODEX_PROVIDER_HEADERS_CONFLICT', 'toast.codexSupplierHeadersConflict'],
+    ['CODEX_PROVIDER_CHECK_FAILED', 'toast.codexSupplierCheckFailed'],
+  ])('retains the last confirmed supplier and warns once on %s', async (errorCode, message) => {
+    vi.useFakeTimers();
+    const { result } = renderHook(() => useSessionSuppliers('codex', false));
+    act(() => vi.advanceTimersByTime(0));
+    expect(getCodexSupplierSwitchPending()).toBe(false);
+    reply();
+    let selected!: Promise<boolean>;
+    act(() => { selected = result.current.selectSupplier('b'); });
+    act(() => vi.advanceTimersByTime(20_000));
+    expect(getCodexSupplierSwitchPending()).toBe(true);
+    expect(result.current.pending).toBe(true);
+    reply({ errorCode, error: 'Cannot switch', supplierId: 'b' });
+    reply({ errorCode, error: 'Duplicate', supplierId: 'b' });
+    expect(await selected).toBe(false);
+    expect(getCodexSupplierSwitchPending()).toBe(false);
+    expect(result.current).toMatchObject({ supplierId: 'a', activeSupplierId: 'a', pending: false, error: true });
+    expect(addToast).toHaveBeenCalledExactlyOnceWith(message, 'warning');
+  });
+
   it('hides the previous binding on the first commit of a Codex history switch', async () => {
     const committedBindings: Array<string | undefined> = [];
     const view = renderHook(() => {
@@ -92,7 +120,7 @@ describe('session supplier selection', () => {
       await waitFor(() => expect(bridge).toHaveBeenCalled());
       reply({ supplierId: 'b', busy: true });
       const detail = (received.mock.calls.at(-1)?.[0] as CustomEvent<unknown>).detail;
-      expect(detail).toEqual({ provider: 'codex', supplierId: 'b', bindingToken: 'binding-a', busy: true });
+      expect(detail).toEqual({ provider: 'codex', supplierId: 'b', activeSupplierId: 'a', bindingToken: 'binding-a', busy: true });
     } finally {
       window.removeEventListener('session-supplier-snapshot', received);
     }
@@ -158,6 +186,42 @@ describe('session supplier selection', () => {
     expect(view.result.current.supplierId).toBe('b');
   });
 
+  it('preserves a pending Codex selection across history and refreshes after confirmation', async () => {
+    vi.useFakeTimers();
+    const view = renderHook(() => useSessionSuppliers('codex', false));
+    act(() => vi.advanceTimersByTime(0));
+    reply();
+    let selected!: Promise<boolean>;
+    act(() => { selected = view.result.current.selectSupplier('b'); });
+    session.currentView = 'history';
+    view.rerender();
+    session.currentView = 'chat';
+    view.rerender();
+    act(() => vi.advanceTimersByTime(1_000));
+    expect(getCodexSupplierSwitchPending()).toBe(true);
+    expect(bridge.mock.calls.at(-1)?.[0]).toBe('set_session_supplier');
+    reply({ supplierId: 'b', activeSupplierId: 'b' });
+    expect(await selected).toBe(true);
+    expect(bridge.mock.calls.at(-1)?.[0]).toBe('get_session_suppliers');
+    expect(view.result.current.supplierId).toBe('b');
+    expect(getCodexSupplierSwitchPending()).toBe(false);
+  });
+
+  it('revokes Ultra if the new supplier is confirmed while settings has unmounted the picker', () => {
+    vi.useFakeTimers();
+    const view = renderHook(() => useSessionSuppliers('codex', false));
+    act(() => vi.advanceTimersByTime(0));
+    reply();
+    updateCodexReasoningCapabilities([{ id: 'model', supportedReasoningEfforts: ['ultra'] }]);
+    act(() => { void view.result.current.selectSupplier('b'); });
+    session.currentView = 'settings';
+    view.rerender();
+    reply({ supplierId: 'b', activeSupplierId: 'a', busy: true });
+    expect(view.result.current.supplierId).toBe('b');
+    expect(isCodexUltraCapabilityUnconfirmed('model', 'ultra')).toBe(true);
+    expect(getCodexSupplierSwitchPending()).toBe(false);
+  });
+
   it('routes the thinking toggle through the selected conversation supplier and preserves the binding fence', async () => {
     const { result } = renderHook(() => useSessionSuppliers('claude', false));
     await waitFor(() => expect(bridge).toHaveBeenCalled());
@@ -186,16 +250,22 @@ describe('session supplier selection', () => {
     expect(getSessionClaudeModelCatalog()?.models).toEqual([]);
   });
 
-  it('settles a timed out choice as failed and ignores its late acknowledgement before retrying', async () => {
+  it.each([['codex', 30_000], ['claude', 10_000]] as const)('rejects a timed out %s choice and ignores its late acknowledgement', async (provider, timeout) => {
     vi.useFakeTimers();
-    const { result } = renderHook(() => useSessionSuppliers('codex', false));
-    act(() => vi.advanceTimersByTime(0));
+    const { result } = renderHook(() => useSessionSuppliers(provider, false));
+    act(() => vi.advanceTimersByTime(10_000));
+    expect(result.current).toMatchObject({ pending: false, error: true });
+    act(() => result.current.refresh());
     reply();
     let outcome!: Promise<boolean>;
     act(() => { outcome = result.current.selectSupplier('b'); });
     const previous = JSON.parse(bridge.mock.calls.at(-1)?.[1] as string) as Record<string, unknown>;
-    act(() => vi.advanceTimersByTime(10000));
+    act(() => vi.advanceTimersByTime(timeout - 1));
+    expect(getCodexSupplierSwitchPending()).toBe(provider === 'codex');
+    expect(result.current.pending).toBe(true);
+    act(() => vi.advanceTimersByTime(1));
     expect(await outcome).toBe(false);
+    expect(getCodexSupplierSwitchPending()).toBe(false);
     expect(result.current.pending).toBe(false);
     expect(result.current.error).toBe(true);
     act(() => window.onSessionSuppliers?.(JSON.stringify({ ...previous, supplierId: 'b' })));

@@ -76,6 +76,7 @@ import java.awt.event.WindowAdapter;
 import java.awt.event.WindowEvent;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.BooleanSupplier;
@@ -116,7 +117,7 @@ public class ClaudeChatWindow {
     // the bridges actually route permission requests to.
     private String permissionServiceKey = null;
     private boolean permissionServiceDisposed = false;
-    private String draftCacheKey = null;
+    private final DraftCacheKeys.Registration draftTab;
 
     private volatile JBCefBrowser browser;
     // volatile: read from the daemon reader thread by the session_updated listener
@@ -142,6 +143,8 @@ public class ClaudeChatWindow {
             Disposer.newDisposable("ccgui-osr-frame-fence-timeout");
     private final Alarm surfaceRefreshAlarm =
             new Alarm(Alarm.ThreadToUse.SWING_THREAD, surfaceRefreshAlarmDisposable);
+    private final WindowedTabRepaint windowedTabRepaint =
+            new WindowedTabRepaint(surfaceRefreshAlarm::addRequest, surfaceRefreshAlarm::cancelRequest);
     private final SurfaceAttemptTimeoutOwner surfaceAttemptTimeoutOwner =
             new SurfaceAttemptTimeoutOwner();
     private final Map<SurfaceFrameFence.Attempt, SurfaceFrameFence.Attempt>
@@ -302,6 +305,11 @@ public class ClaudeChatWindow {
 
     /** Restore inactive tabs without allocating a browser until activation or an explicit startup request. */
     public ClaudeChatWindow(Project project, boolean skipRegister, boolean initializeWebview) {
+        this(project, skipRegister, initializeWebview, null);
+    }
+
+    ClaudeChatWindow(Project project, boolean skipRegister, boolean initializeWebview,
+                     TabStateService.TabSessionState restoredTab) {
         this.project = project;
         this.claudeSDKBridge = new ClaudeSDKBridge();
         this.claudeSDKBridge.setProjectTrustSupplier(
@@ -315,7 +323,11 @@ public class ClaudeChatWindow {
         this.openCodeCliBridge = new OpenCodeCliBridge();
         this.piCliBridge = new PiCliBridge();
         this.ompCliBridge = new OmpCliBridge();
-        this.geminiCliBridge = new GeminiCliBridge();
+        this.geminiCliBridge = new GeminiCliBridge((event, data) -> {
+            if ("task_event".equals(event)) {
+                this.forwardTaskEvent(data);
+            }
+        });
         this.miniMaxCliBridge = new MiniMaxCliBridge();
         // Grok uses GrokSDKBridge (persistent ACP / grok agent stdio), not MarkerCliBridge.
         // DshCliBridge is fieldless and constructed inside registerBundledCliBridges.
@@ -412,6 +424,7 @@ public class ClaudeChatWindow {
                 () -> frontendReady,
                 () -> webviewInitializer != null && webviewInitializer.canRecoverWebview()
         );
+        this.webviewWatchdog.setWindowId(System.identityHashCode(this));
         this.webviewWatchdog.setStartupFailureHandler(() -> this.webviewInitializer.showStartupFailureNotice());
 
         this.session = new ClaudeSession(
@@ -441,8 +454,10 @@ public class ClaudeChatWindow {
             ClaudeSession owner = current.session;
             return owner == null ? null : owner.getState().currentExecutionOwnership();
         });
-        this.draftCacheKey = DraftCacheKeys.getInstance().register(
-                project.getLocationHash(), permissionServiceKey, this::requestClosedDraftPrune);
+        String restoredDraft = TabSessionRestorePolicy.matchesProjectIdentity(
+                restoredTab, project.getBasePath(), session.getCwd()) ? restoredTab.draftId : null;
+        this.draftTab = DraftCacheKeys.getInstance().register(
+                project.getLocationHash(), restoredDraft, this::requestClosedDraftPrune);
 
         this.sessionLifecycleManager = new SessionLifecycleManager(new SessionLifecycleManager.SessionHost() {
             @Override
@@ -893,6 +908,9 @@ public class ClaudeChatWindow {
                     requestCurrentWindowedSurfaceRefresh("tab_activated");
                     if (!JBCefBrowserFactory.isRemoteDevelopmentBrowser(currentBrowser.getCefBrowser())) {
                         callJavaScript("window.onTabActivated");
+                        if (SystemInfo.isWindows && frontendReady) {
+                            retryWindowedTabRepaint(currentBrowser);
+                        }
                     }
                     break;
                 default:
@@ -904,6 +922,25 @@ public class ClaudeChatWindow {
         // JCEF child. Waiting one EDT turn is essential for empty tabs because they
         // have no later DOM update that would incidentally repaint the native surface.
         ApplicationManager.getApplication().invokeLater(repaint);
+    }
+
+    private void retryWindowedTabRepaint(JBCefBrowser owner) {
+        int generation = activePageGeneration;
+        long epoch = frontendReadyTransitions.currentEpoch();
+        BooleanSupplier current = () -> !disposed && browser == owner && activePageGeneration == generation
+                && frontendReadyTransitions.isCurrentReady(epoch) && isSelectedContent()
+                && mainPanel.isShowing() && observedSurfaceWindow != null && observedSurfaceWindow.isActive();
+        windowedTabRepaint.start(current, webviewWatchdog::hasVisibleFrameSinceActivation, () -> {
+            if (!isSurfaceRefreshEligible(owner)) {
+                return;
+            }
+            WindowedTabRepaint.restore(owner.getCefBrowser(), () -> {
+                if (current.getAsBoolean()) {
+                    requestCurrentWindowedSurfaceRefresh("tab_repaint_retry");
+                    callJavaScript("window.onTabActivated");
+                }
+            });
+        });
     }
 
     private void onWindowActivation(String trigger) {
@@ -1030,6 +1067,9 @@ public class ClaudeChatWindow {
             LOG.info("[WebviewSurface] Consumed pending surface refresh"
                     + ", reason=" + pendingReason
                     + ", trigger=" + trigger
+                    + ", windowId=" + System.identityHashCode(this)
+                    + ", browserId=" + System.identityHashCode(currentBrowser)
+                    + ", pageGeneration=" + activePageGeneration
                     + ", project=" + project.getName());
         }
         return consumed;
@@ -1463,6 +1503,7 @@ public class ClaudeChatWindow {
         surfaceFrameFence.invalidate();
         surfacePresentationCoordinator.invalidate();
         surfaceAttemptTimeoutOwner.clear();
+        windowedTabRepaint.cancel();
         surfaceRefreshAlarm.cancelAllRequests();
     }
 
@@ -1522,6 +1563,8 @@ public class ClaudeChatWindow {
             chatWindowDelegate.markTabReadIfVisible();
             ensureWebviewInitialized(false);
             resumePendingSurfaceWork("hierarchy_showing");
+        } else {
+            windowedTabRepaint.cancel();
         }
     }
 
@@ -2738,14 +2781,7 @@ public class ClaudeChatWindow {
                     // (after the turn's result), so it cannot ride the normal [MESSAGE]
                     // stream -- route it to the frontend via onTaskEvent so the subagent
                     // list reflects completion/usage instead of staying on "running".
-                    // Capture the adapter before checking session ownership. If the
-                    // EDT replaces it during the check, onTaskEvent drops the event
-                    // through the old adapter's isInactive() guard.
-                    var adapter = sessionCallbackAdapter;
-                    String payload = taskEventPayload(session, data);
-                    if (adapter != null && payload != null) {
-                        adapter.onTaskEvent(payload);
-                    }
+                    this.forwardTaskEvent(data);
                 } else if ("claude_follow_up_activity".equals(event)) {
                     this.forwardClaudeFollowUpActivity(data);
                 } else if ("inter_turn_message".equals(event)) {
@@ -2908,23 +2944,39 @@ public class ClaudeChatWindow {
         }
     }
 
+    private void forwardTaskEvent(JsonObject data) {
+        // Capture the adapter before checking ownership so a concurrent switch deactivates the old target.
+        var adapter = this.sessionCallbackAdapter;
+        String payload = taskEventPayload(this.session, data);
+        if (adapter != null && payload != null) {
+            adapter.onTaskEvent(payload);
+        }
+    }
+
     static String taskEventPayload(ClaudeSession session, JsonObject data) {
-        if (!isClaudeRuntimeEventForSession(session, data)) {
+        if (!(data.get("taskEvent") instanceof JsonObject task)) {
             return null;
         }
-        JsonElement task = data.get("taskEvent");
-        return task == null || task.isJsonNull() ? null : task.toString();
+        JsonElement subtype = task.get("subtype");
+        String provider = subtype != null && subtype.isJsonPrimitive() && "gemini_background_tasks_changed".equals(subtype.getAsString())
+                ? "gemini" : "claude";
+        return matchesRuntimeSession(session, data, provider) ? task.toString() : null;
     }
 
     static boolean isClaudeRuntimeEventForSession(ClaudeSession current, JsonObject data) {
-        if (current == null || !"claude".equals(current.getProvider())) {
+        return matchesRuntimeSession(current, data, "claude");
+    }
+
+    private static boolean matchesRuntimeSession(ClaudeSession current, JsonObject data, String provider) {
+        JsonElement sessionId = data.get("sessionId");
+        if (current == null || !provider.equals(current.getProvider()) || sessionId == null
+                || !sessionId.isJsonPrimitive() || !sessionId.getAsString().equals(current.getSessionId())) {
             return false;
         }
-        JsonElement sessionId = data.get("sessionId");
+        // Only legacy Claude events predate runtime epochs.
         JsonElement epoch = data.get("runtimeSessionEpoch");
-        // The epoch distinguishes a reopened transcript from its retired runtime.
-        return sessionId != null && sessionId.isJsonPrimitive() && sessionId.getAsString().equals(current.getSessionId())
-                && (epoch == null || epoch.isJsonNull() || epoch.isJsonPrimitive() && epoch.getAsString().equals(current.getRuntimeSessionEpoch()));
+        return epoch == null || epoch.isJsonNull() ? "claude".equals(provider)
+                : epoch.isJsonPrimitive() && epoch.getAsString().equals(current.getRuntimeSessionEpoch());
     }
 
     /**
@@ -3240,19 +3292,42 @@ public class ClaudeChatWindow {
         ClaudeSDKToolWindow.registerWindow(project, this);
     }
 
-    private void interruptDueToPermissionDenial() {
-        this.session.interrupt().thenRun(() -> ApplicationManager.getApplication().invokeLater(() -> {
-            callJavaScript("onPermissionDenied");
-            callJavaScript("onStreamEnd");
-            callJavaScript("showLoading", "false");
-            com.github.claudecodegui.notifications.ClaudeNotifier.clearStatus(project);
+    private void interruptDueToPermissionDenial(ClaudeSession owner) {
+        interruptDeniedTurn(owner, () -> !disposed && session == owner,
+                task -> ApplicationManager.getApplication().invokeLater(task), () -> {
+                    callJavaScript("onPermissionDenied");
+                    callJavaScript("onStreamEnd");
+                    callJavaScript("showLoading", "false");
+                    com.github.claudecodegui.notifications.ClaudeNotifier.clearStatus(project);
+                });
+    }
+
+    static void interruptDeniedTurn(ClaudeSession owner, BooleanSupplier currentSession,
+                                    Consumer<Runnable> schedule, Runnable publish) {
+        SessionState state = owner.getState();
+        Object turn;
+        CompletableFuture<Void> interrupted;
+        synchronized (state.getMessageStateLock()) {
+            if (!currentSession.getAsBoolean()) {
+                return;
+            }
+            turn = state.getTurnOwner();
+            interrupted = owner.interrupt();
+        }
+        interrupted.thenRun(() -> schedule.accept(() -> {
+            // A queued send can already own this window when the interrupt reaches the EDT.
+            synchronized (state.getMessageStateLock()) {
+                if (currentSession.getAsBoolean() && state.isCurrentTurn(turn)) {
+                    publish.run();
+                }
+            }
         }));
     }
 
     private int getTabIndex() {
         Content content = this.parentContent;
         if (content == null) {
-            return -1;
+            return draftTab == null ? -1 : TabStateService.getInstance(project).detachedTabIndex(draftTab.id());
         }
         ContentManager contentManager = content.getManager();
         if (contentManager == null) {
@@ -3281,7 +3356,7 @@ public class ClaudeChatWindow {
         }
     }
 
-    private void persistTabSessionState() {
+    void persistTabSessionState() {
         if (project == null || project.isDisposed() || session == null) {
             return;
         }
@@ -3308,6 +3383,7 @@ public class ClaudeChatWindow {
         snapshot.claudeUltracode = session.isClaudeUltracode();
         snapshot.geminiSandbox = session.getGeminiSandbox();
         snapshot.reviewTargetId = reviewTargetId;
+        snapshot.draftId = draftTab.id();
 
         TabStateService.getInstance(project).saveTabSessionState(tabIndex, snapshot);
     }
@@ -3348,6 +3424,10 @@ public class ClaudeChatWindow {
 
     public String getReviewTargetId() {
         return reviewTargetId;
+    }
+
+    public String getDraftId() {
+        return draftTab.id();
     }
 
     public void addArtifactReview(com.github.claudecodegui.markdown.ReviewBatch batch) {
@@ -3439,6 +3519,15 @@ public class ClaudeChatWindow {
     // ==================== Dispose ====================
 
     public void dispose() {
+        dispose(false);
+    }
+
+    /** Only a confirmed tab removal abandons its unsent text. */
+    public void closeTab() {
+        dispose(true);
+    }
+
+    private void dispose(boolean explicitlyClosed) {
         // Begin teardown under the dispatch gate: this waits for any in-flight dispatch to finish
         // (so no handler side effect - e.g. an async session.send - can start after this point) and
         // blocks new dispatch from entering. The gate monitor is released before the heavy teardown
@@ -3463,8 +3552,7 @@ public class ClaudeChatWindow {
             }
             disposePermissionService();
             try {
-                // Other pages may now delete this window's persisted draft.
-                DraftCacheKeys.getInstance().unregister(this.draftCacheKey);
+                DraftCacheKeys.getInstance().unregister(draftTab, explicitlyClosed);
             } catch (Exception | LinkageError error) {
                 LOG.warn("Failed to release the draft cache key", error);
             }
@@ -3697,7 +3785,7 @@ public class ClaudeChatWindow {
 
             @Override
             public String getDraftCacheKey() {
-                return draftCacheKey;
+                return draftTab.key();
             }
 
             @Override
@@ -4024,7 +4112,12 @@ public class ClaudeChatWindow {
 
             @Override
             public void interruptDueToPermissionDenial() {
-                ClaudeChatWindow.this.interruptDueToPermissionDenial();
+                interruptDueToPermissionDenial(session);
+            }
+
+            @Override
+            public void interruptDueToPermissionDenial(ClaudeSession owner) {
+                ClaudeChatWindow.this.interruptDueToPermissionDenial(owner);
             }
 
             @Override
@@ -4085,6 +4178,11 @@ public class ClaudeChatWindow {
             @Override
             public void reloadActiveSessionMessages() {
                 ClaudeChatWindow.this.reloadActiveSessionMessages();
+            }
+
+            @Override
+            public void replayCurrentSessionSnapshot(String reason) {
+                ClaudeChatWindow.this.replayCurrentSessionSnapshot(reason);
             }
         };
     }

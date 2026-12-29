@@ -6,22 +6,6 @@
 import type { McpServer, McpServerStatusInfo } from '../types';
 
 // ============================================================================
-// Icon color configuration
-// ============================================================================
-
-/** Server icon color list */
-export const iconColors = [
-  '#3B82F6', // blue
-  '#10B981', // green
-  '#8B5CF6', // purple
-  '#F59E0B', // amber
-  '#EF4444', // red
-  '#06B6D4', // cyan
-  '#EC4899', // pink
-  '#6366F1', // indigo
-];
-
-// ============================================================================
 // Server status query functions
 // ============================================================================
 
@@ -91,7 +75,7 @@ export function getStatusIcon(
   isCodexMode: boolean
 ): string {
   // Show disabled icon if the server is disabled
-  if (!isServerEnabled(server, isCodexMode)) {
+  if (status === 'disabled' || !isServerEnabled(server, isCodexMode)) {
     return 'codicon-circle-slash';
   }
 
@@ -122,7 +106,7 @@ export function getStatusColor(
   isCodexMode: boolean
 ): string {
   // Show gray if the server is disabled
-  if (!isServerEnabled(server, isCodexMode)) {
+  if (status === 'disabled' || !isServerEnabled(server, isCodexMode)) {
     return '#9CA3AF';
   }
 
@@ -154,12 +138,16 @@ export function getStatusText(
   isCodexMode: boolean,
   t: (key: string) => string
 ): string {
-  // Show "Disabled" if the server is disabled
-  if (!isServerEnabled(server, isCodexMode)) {
-    return t('mcp.disabled');
-  }
+  return getStatusLabel(isServerEnabled(server, isCodexMode) ? status : 'disabled', t);
+}
 
+export function getStatusLabel(
+  status: McpServerStatusInfo['status'] | 'unknown' | undefined,
+  t: (key: string) => string,
+): string {
   switch (status) {
+    case 'disabled':
+      return t('mcp.disabled');
     case 'connected':
       return t('mcp.statusConnected');
     case 'failed':
@@ -171,33 +159,6 @@ export function getStatusText(
     default:
       return t('mcp.statusUnknown');
   }
-}
-
-// ============================================================================
-// Server display utility functions
-// ============================================================================
-
-/**
- * Get the server icon color
- * @param serverId - Server ID
- * @returns Color value
- */
-export function getIconColor(serverId: string): string {
-  let hash = 0;
-  for (let i = 0; i < serverId.length; i++) {
-    hash = serverId.charCodeAt(i) + ((hash << 5) - hash);
-  }
-  return iconColors[Math.abs(hash) % iconColors.length];
-}
-
-/**
- * Get the server initial letter
- * @param server - Server object
- * @returns Initial letter
- */
-export function getServerInitial(server: McpServer): string {
-  const name = server.name || server.id;
-  return name.charAt(0).toUpperCase();
 }
 
 // ============================================================================

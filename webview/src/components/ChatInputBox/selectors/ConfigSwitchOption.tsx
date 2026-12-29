@@ -1,18 +1,8 @@
+import { PreviewTrigger } from '../../settings/preview/SettingRow';
 import Switch from 'antd/es/switch';
 
-const SWITCH_OPTION_STYLE: React.CSSProperties = {
-  justifyContent: 'space-between',
-  cursor: 'pointer',
-};
-
-const SWITCH_LABEL_STYLE: React.CSSProperties = {
-  display: 'flex',
-  alignItems: 'center',
-  gap: 8,
-};
-
 interface ConfigSwitchOptionProps {
-  icon: string;
+  preview: 'stream' | 'thinking';
   label: string;
   value?: boolean;
   defaultChecked: boolean;
@@ -22,13 +12,8 @@ interface ConfigSwitchOptionProps {
   onMouseEnter: () => void;
 }
 
-/**
- * ConfigSwitchOption - A switch row inside the ConfigSelect dropdown
- * (Streaming / Thinking): icon + label on the left, small Switch on the
- * right. Clicking the row toggles the current raw value.
- */
 export const ConfigSwitchOption = ({
-  icon,
+  preview,
   label,
   value,
   defaultChecked,
@@ -41,27 +26,12 @@ export const ConfigSwitchOption = ({
     className={`selector-option${disabled ? ' disabled' : ''}`}
     aria-disabled={disabled}
     title={title}
-    role="button"
-    tabIndex={disabled ? -1 : 0}
-    onClick={(e) => {
-      e.stopPropagation();
-      if (!disabled) onChange?.(!value);
-    }}
-    onKeyDown={(e) => {
-      if (e.key === 'Enter' || e.key === ' ') {
-        e.preventDefault();
-        e.stopPropagation();
-        if (!disabled) onChange?.(!value);
-      }
-    }}
     onMouseEnter={onMouseEnter}
-    style={SWITCH_OPTION_STYLE}
+    style={{ justifyContent: 'space-between', cursor: 'default' }}
   >
-    <div style={SWITCH_LABEL_STYLE}>
-      <span className={`codicon ${icon}`} />
-      <span>{label}</span>
-    </div>
+    <PreviewTrigger id={preview} label={label} />
     <Switch
+      aria-label={label}
       size="small"
       disabled={disabled}
       checked={value ?? defaultChecked}

@@ -253,67 +253,58 @@ public class SessionMessageOrchestrator {
         this.uuidRetryDelayMs = uuidRetryDelayMs;
     }
 
+    /**
+     * Asynchronously backfill the latest Claude user message UUID after send.
+     */
     public CompletableFuture<Void> syncUserMessageUuidsAfterSend() {
-        String provider = state.getProvider();
+        return this.syncUserMessageUuidsAfterSend(this.state.getTurnOwner());
+    }
+
+    CompletableFuture<Void> syncUserMessageUuidsAfterSend(Object expectedTurnOwner) {
+        String provider = this.state.getProvider();
         if ("codex".equals(provider)
                 || SessionProviderRouter.isCliProvider(provider)
-                || findLatestUnresolvedUserMessage() == null) {
+                || !this.state.isCurrentTurn(expectedTurnOwner)
+                || !this.needsPromptUuid()) {
             return CompletableFuture.completedFuture(null);
         }
 
         return CompletableFuture.runAsync(() -> {
-            sleep(initialUuidSyncDelayMs);
-            updateUserMessageUuids();
+            this.sleep(this.initialUuidSyncDelayMs);
+            this.updateUserMessageUuids(expectedTurnOwner);
         });
     }
 
-    void updateUserMessageUuids() {
-        String sessionId = state.getSessionId();
-        String cwd = state.getCwd();
+    void updateUserMessageUuids(Object expectedTurnOwner) {
+        String sessionId = this.state.getSessionId();
+        String cwd = this.state.getCwd();
 
         if (sessionId == null || sessionId.isEmpty()) {
             return;
         }
-
-        if (findLatestUnresolvedUserMessage() == null) {
-            return;
-        }
-
         for (int attempt = 1; attempt <= MAX_UUID_SYNC_RETRIES; attempt++) {
+            if (!this.state.isCurrentTurn(expectedTurnOwner) || !this.needsPromptUuid()) {
+                return;
+            }
             try {
-                JsonObject latestClaudeUserMessage = historyAccess.getLatestClaudeUserMessage(sessionId, cwd);
-                if (latestClaudeUserMessage == null) {
-                    if (attempt < MAX_UUID_SYNC_RETRIES) {
-                        sleep(uuidRetryDelayMs);
-                        continue;
+                JsonObject latest = this.historyAccess.getLatestClaudeUserMessage(sessionId, cwd);
+                ClaudeSession.UserUuidPatch patch;
+                synchronized (this.state.getMessageStateLock()) {
+                    // A newer turn may have started during the history read.
+                    if (!this.state.isCurrentTurn(expectedTurnOwner)) {
+                        return;
                     }
+                    patch = this.patchMatchingUserMessage(latest);
+                }
+                if (patch != null) {
+                    this.callbackFacade.notifyUserMessageUuidPatched(patch.content(), patch.uuid(), patch.clientMessageId());
                     return;
-                }
-
-                String patchedContent = null;
-                String patchedUuid = null;
-                synchronized (state.getMessageStateLock()) {
-                    // One lock window covers the patch and the read-back: a non-null
-                    // return already guarantees the uuid was stamped.
-                    ClaudeSession.Message matchedMessage = patchMatchingUserMessage(latestClaudeUserMessage);
-                    if (matchedMessage != null) {
-                        patchedContent = matchedMessage.content != null ? matchedMessage.content : "";
-                        patchedUuid = matchedMessage.raw.get("uuid").getAsString();
-                    }
-                }
-                if (patchedUuid != null) {
-                    callbackFacade.notifyUserMessageUuidPatched(patchedContent, patchedUuid);
-                    return;
-                }
-
-                if (attempt < MAX_UUID_SYNC_RETRIES) {
-                    sleep(uuidRetryDelayMs);
                 }
             } catch (Exception e) {
                 LOG.warn("[Rewind] Failed to update user message UUIDs (attempt " + attempt + "): " + e.getMessage());
-                if (attempt < MAX_UUID_SYNC_RETRIES) {
-                    sleep(uuidRetryDelayMs);
-                }
+            }
+            if (attempt < MAX_UUID_SYNC_RETRIES) {
+                this.sleep(this.uuidRetryDelayMs);
             }
         }
     }
@@ -1275,41 +1266,12 @@ public class SessionMessageOrchestrator {
      * Stamp the matching unresolved local user message with the history row uuid.
      * Caller must hold the message-state lock: this walks and mutates the live list.
      */
-    private ClaudeSession.Message patchMatchingUserMessage(JsonObject historyMessage) {
-        if (!historyMessage.has("type") || !"user".equals(historyMessage.get("type").getAsString())) {
+    private ClaudeSession.UserUuidPatch patchMatchingUserMessage(JsonObject historyMessage) {
+        if (historyMessage == null || !historyMessage.has("type") || !"user".equals(historyMessage.get("type").getAsString())) {
             return null;
         }
-        if (!historyMessage.has("uuid") || historyMessage.get("uuid").isJsonNull()) {
-            return null;
-        }
-
-        String historyContent = extractMessageContentForMatching(historyMessage);
-        if (historyContent == null || historyContent.isEmpty()) {
-            return null;
-        }
-
-        String uuid = historyMessage.get("uuid").getAsString();
-        List<ClaudeSession.Message> localMessages = state.getMessagesReference();
-        for (int i = localMessages.size() - 1; i >= 0; i--) {
-            ClaudeSession.Message localMsg = localMessages.get(i);
-            if (localMsg.type != ClaudeSession.Message.Type.USER) {
-                continue;
-            }
-            if (localMsg.raw != null && localMsg.raw.has("uuid") && !localMsg.raw.get("uuid").isJsonNull()) {
-                continue;
-            }
-            if (!historyContent.equals(localMsg.content)) {
-                continue;
-            }
-
-            if (localMsg.raw == null) {
-                localMsg.raw = createDefaultUserRaw(localMsg.content);
-            }
-            localMsg.raw.addProperty("uuid", uuid);
-            return localMsg;
-        }
-
-        return null;
+        return ClaudeSession.patchUserPromptUuid(this.state.getMessagesReference(),
+                this.extractMessageContentForMatching(historyMessage), historyMessage, null);
     }
 
     static JsonObject createDefaultUserRaw(String content) {
@@ -1325,31 +1287,9 @@ public class SessionMessageOrchestrator {
         return raw;
     }
 
-    /**
-     * Return the newest user message still missing a uuid. Self-locking so the
-     * lockless pre-checks at the call sites — which merely decide whether the
-     * async uuid sync is worth starting — stay race-free against concurrent
-     * message appends.
-     */
-    private ClaudeSession.Message findLatestUnresolvedUserMessage() {
-        synchronized (state.getMessageStateLock()) {
-            List<ClaudeSession.Message> messages = state.getMessagesReference();
-            for (int i = messages.size() - 1; i >= 0; i--) {
-                ClaudeSession.Message message = messages.get(i);
-                if (message.type != ClaudeSession.Message.Type.USER) {
-                    continue;
-                }
-                if (message.content == null || message.content.isEmpty() || "[tool_result]".equals(message.content)) {
-                    continue;
-                }
-                if (message.raw == null) {
-                    return message;
-                }
-                if (!message.raw.has("uuid") || message.raw.get("uuid").isJsonNull()) {
-                    return message;
-                }
-            }
-            return null;
+    private boolean needsPromptUuid() {
+        synchronized (this.state.getMessageStateLock()) {
+            return ClaudeSession.pendingUserPrompt(this.state.getMessagesReference()) != null;
         }
     }
 

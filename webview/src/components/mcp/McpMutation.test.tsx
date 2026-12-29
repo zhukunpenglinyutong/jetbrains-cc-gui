@@ -16,7 +16,7 @@ afterEach(() => {
 
 const options = {
   isCodexMode: false, messagePrefix: '', sourceToken: 'profile-a',
-  addToast: vi.fn(), loadServers: vi.fn(), closeDropdown: vi.fn(), t: (key: string) => key,
+  addToast: vi.fn(), loadServers: vi.fn(), t: (key: string) => key,
 };
 const server: McpServer = {
   id: 'a', sourceToken: 'profile-a', enabled: false, server: { command: 'one' },

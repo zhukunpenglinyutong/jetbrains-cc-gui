@@ -1,4 +1,224 @@
 {
+  "preview": {
+    "skill": {
+      "name": "स्किल चालू करें"
+    },
+    "hook": {
+      "name": "हुक चालू करें"
+    },
+    "stream": {
+      "name": "बनते ही जवाब दिखाएँ"
+    },
+    "files": {
+      "name": "एडिटर की जानकारी जोड़ें",
+      "hint": "पाथ और चुना कोड भेजा जा सकता है।"
+    },
+    "usage": {
+      "name": "लागत और कैश हिट दिखाएँ"
+    },
+    "title": {
+      "name": "AI से सत्र का नाम बनाएँ",
+      "hint": "पहले जवाब के बाद मॉडल कॉल पर शुल्क लग सकता है।"
+    },
+    "confirm": {
+      "name": "नए सत्र की पुष्टि करें"
+    },
+    "restore": {
+      "name": "शुरुआत में चैट वापस लाएँ"
+    },
+    "repo": {
+      "name": "दूसरे फ़ोल्डर में सत्र खोजें",
+      "hint": "केवल उसी Git रिमोट के लिए।"
+    },
+    "suggest": {
+      "name": "इतिहास से इनपुट पूरा करें"
+    },
+    "status": {
+      "name": "स्टेटस बार में मॉडल दिखाएँ"
+    },
+    "wall": {
+      "name": "IDE की पृष्ठभूमि"
+    },
+    "ask": {
+      "name": "सवाल की सूचना",
+      "event": "Claude का सवाल"
+    },
+    "askSound": {
+      "name": "सवाल पर ध्वनि"
+    },
+    "done": {
+      "name": "काम पूरा होने की सूचना",
+      "event": "काम पूरा"
+    },
+    "doneSound": {
+      "name": "काम पूरा होने पर ध्वनि"
+    },
+    "focus": {
+      "name": "सिर्फ़ IDE के बाहर सूचना",
+      "event": "सिर्फ़ IDE के बाहर"
+    },
+    "quiet": {
+      "name": "सिर्फ़ IDE के बाहर ध्वनि"
+    },
+    "selectionToolbar": {
+      "name": "कोड चुनने पर टूलबार दिखाएँ",
+      "keywords": "फ़्लोटिंग टूलबार पॉपअप एडिटर त्वरित कार्रवाइयाँ Send to CC GUI Ask CC GUI",
+      "hint": "केवल मौजूदा प्रोजेक्ट के लिए",
+      "off": "कोड चुनने पर CC GUI का टूलबार नहीं दिखेगा।",
+      "on": "चुने गए कोड का संदर्भ भेजें या CC GUI से सवाल पूछें।",
+      "note": "टूलबार बंद होने पर भी एडिटर का राइट-क्लिक मेन्यू और कीबोर्ड शॉर्टकट काम करते हैं।",
+      "send": "CC GUI में भेजें",
+      "ask": "CC GUI से पूछें"
+    },
+    "diff": {
+      "name": "कोड के अंतर दिखाएँ"
+    },
+    "expand": {
+      "name": "टूल समूह खोलें",
+      "hint": "नीचे के समेटने के विकल्प पहले लागू होंगे।"
+    },
+    "tools": {
+      "name": "टूल सारांश समेटें"
+    },
+    "batch": {
+      "name": "सामूहिक बदलाव समेटें"
+    },
+    "commit": {
+      "name": "AI से कमिट संदेश लिखें",
+      "hint": "कमिट विंडो में बटन जोड़ता है।"
+    },
+    "review": {
+      "name": "पूर्वावलोकन में टिप्पणी करें",
+      "hint": "चालू करने के बाद पूर्वावलोकन फिर खोलें।"
+    },
+    "draft": {
+      "name": "ड्राफ़्ट में टिप्पणी जोड़ें"
+    },
+    "orphan": {
+      "name": "बिना संदर्भ की टिप्पणियाँ हटाएँ",
+      "hint": "सिर्फ़ पूरा संदर्भ खोने पर।"
+    },
+    "keep": {
+      "name": "रीस्टार्ट के बाद टिप्पणियाँ रखें",
+      "hint": "न भेजे गए ड्राफ़्ट भी शामिल हैं।"
+    },
+    "context": {
+      "name": "1M संदर्भ",
+      "hint": "केवल समर्थित मॉडल।"
+    },
+    "thinking": {
+      "name": "सोचने का मोड"
+    },
+    "ultra": {
+      "name": "उपकार्य अपने आप सौंपें",
+      "hint": "विभाजन Claude तय करता है।"
+    },
+    "sandbox": {
+      "name": "Gemini सैंडबॉक्स",
+      "hint": "अगली बारी से लागू।"
+    },
+    "updates": {
+      "name": "CLI अपडेट की सूचना",
+      "hint": "हर 6 घंटे जाँच, अपने आप इंस्टॉल नहीं होगा।"
+    },
+    "visible": {
+      "name": "मेन्यू में CLI दिखाएँ"
+    },
+    "dsh": {
+      "name": "ज़रूरत पर DSH चलाएँ"
+    },
+    "mcp": {
+      "name": "MCP सर्वर चालू करें",
+      "hint": "सर्वर के टूल उपलब्ध होंगे।"
+    },
+    "pet": {
+      "name": "पालतू साथी दिखाएँ"
+    },
+    "dot": {
+      "name": "स्थिति संकेतक"
+    },
+    "bubble": {
+      "name": "बुलबुले दिखाएँ"
+    },
+    "background": {
+      "name": "बैकग्राउंड सत्र के बुलबुले"
+    },
+    "remove": {
+      "name": "साथी हटाने से पहले पुष्टि",
+      "hint": "हटाए जाने के बाद वापस नहीं मिलेगा।"
+    },
+    "idle": {
+      "name": "Gemini निष्क्रियता सीमा"
+    },
+    "fast": {
+      "name": "Codex तेज़ मोड"
+    },
+    "enhance": {
+      "name": "प्रॉम्प्ट सुधार"
+    },
+    "plaintext": {
+      "name": "बिना एन्क्रिप्शन निर्यात"
+    },
+    "scope": {
+      "name": "Codex की पहुँच"
+    },
+    "permission": {
+      "name": "सवाल और अनुमति",
+      "hint": "समय समाप्त होने पर सवाल रद्द या अनुमति छोड़ दी जाएगी।"
+    },
+    "history": {
+      "name": "इतिहास लोड करना",
+      "hint": "फिर कोशिश कर सकते हैं।"
+    },
+    "shortcut": {
+      "name": "भेजने की कुंजी"
+    },
+    "reviewKey": {
+      "name": "टिप्पणी सहेजें"
+    },
+    "groups": {
+      "skills": "Skills",
+      "hooks": "Hooks",
+      "replies": "भेजना और जवाब",
+      "sessions": "सत्र और इतिहास",
+      "alerts": "सूचनाएँ और ध्वनि",
+      "time": "समय सीमा",
+      "tools": "कोड और टूल",
+      "markdown": "Markdown टिप्पणियाँ",
+      "appearance": "दिखावट",
+      "model": "मॉडल विकल्प",
+      "cli": "CLI सेटिंग",
+      "mcp": "MCP सर्वर",
+      "other": "अन्य सेटिंग",
+      "pets": "पालतू साथी",
+      "permissions": "अनुमतियाँ",
+      "promptEnhancer": "प्रॉम्प्ट सुधार",
+      "providers": "प्रदाता"
+    },
+    "show": "{{name}} का पूर्वावलोकन",
+    "tip": "नाम पर क्लिक करके देखें",
+    "search": "सेटिंग खोजें",
+    "clear": "खोज साफ़ करें",
+    "results": "नतीजे · {{count}}",
+    "empty": "कोई सेटिंग नहीं मिली",
+    "when": "कब",
+    "notification": "सूचना",
+    "audio": "ध्वनि",
+    "close": "पूर्वावलोकन बंद करें",
+    "ok": "ठीक है",
+    "safe": "पूर्वावलोकन से सेटिंग नहीं बदलती।",
+    "off": "बंद",
+    "on": "चालू",
+    "state": "पूर्वावलोकन की स्थिति",
+    "replay": "फिर चलाएँ",
+    "reset": "रीसेट",
+    "listen": "सुनें",
+    "soundError": "ध्वनि नहीं चल सकी",
+    "shiftBreak": "नई लाइन के लिए Shift + Enter",
+    "enterBreak": "नई लाइन के लिए Enter",
+    "timeout": "समय समाप्ति देखें",
+    "retry": "फिर कोशिश करें"
+  },
   "startupHistory": {
     "unloaded": "इस बहाल सत्र का इतिहास अभी लोड नहीं हुआ है।",
     "loading": "सत्र का इतिहास लोड हो रहा है…",
@@ -308,7 +528,15 @@
     "backgroundTasksActive_one": "{{count}} चल रहा है",
     "backgroundTasksActive_other": "{{count}} चल रहे हैं",
     "backgroundTasksStopAfterAnswer": "उत्तर के बाद रोका जा सकता है",
+    "backgroundTaskActions": {
+      "kill": "कार्य रोकें",
+      "send_input": "इनपुट भेजें",
+      "status": "कार्य की स्थिति",
+      "list": "कार्य सूची"
+    },
     "backgroundTaskDetails": {
+      "waiting": "प्रतीक्षारत",
+      "background": "पृष्ठभूमि में बीता समय",
       "type": "प्रकार",
       "taskId": "कार्य ID",
       "runId": "रन ID",
@@ -316,6 +544,7 @@
       "elapsed": "चलने का समय"
     },
     "backgroundTaskTypes": {
+      "schedule": "निर्धारित कार्य",
       "local_bash": "कमांड",
       "local_agent": "सबएजेंट",
       "remote_agent": "रिमोट एजेंट",
@@ -359,6 +588,16 @@
     }
   },
   "settings": {
+    "lists": {
+      "tip": "पूर्वावलोकन के लिए पंक्ति खोलें",
+      "total": "कुल {{count}}",
+      "import": "आयात",
+      "preview": "पूर्वावलोकन",
+      "allStates": "सभी स्थितियाँ",
+      "serverSearch": "सर्वर या टूल खोजें",
+      "empty": "कोई मेल नहीं मिला",
+      "clear": "फ़िल्टर हटाएँ"
+    },
     "title": "सेटिंग्स",
     "basic": {
       "bashGroupCollapsed": {
@@ -657,7 +896,32 @@
       "installPolicyTip": "इंस्टॉलेशन में समस्या? त्रुटि को टर्मिनल CLI AI में कॉपी करके हल करें",
       "claudeSdkName": "Claude Code SDK",
       "claudeSdkDescription": "Claude AI सुविधाओं के लिए आवश्यक। Claude Code SDK और संबंधित निर्भरताएं शामिल हैं।",
-      "codexMigratedTitle": "Codex अब प्रदाता प्रबंधन → CLI में है",
+      "codexMigratedTitle": "प्रदाता प्रबंधन → CLI में ले जाया गया",
+      "manage": "प्रबंधित करें",
+      "version": "संस्करण",
+      "upToDate": "अप टू डेट",
+      "latestStable": "नवीनतम स्थिर",
+      "rollback": "वापस जाएँ",
+      "more": "अन्य कार्रवाइयाँ",
+      "copyPackage": "पैकेज का नाम कॉपी करें",
+      "installHelp": "इंस्टॉलेशन सहायता",
+      "copyLogs": "लॉग कॉपी करें",
+      "noLogs": "अभी कोई इंस्टॉलेशन लॉग नहीं है।",
+      "configure": "कॉन्फ़िगर करें",
+      "uninstallTitle": "{{name}} को अनइंस्टॉल करें?",
+      "uninstallWarning": "दोबारा इंस्टॉल करने तक इस SDK पर निर्भर Claude की सुविधाएँ उपलब्ध नहीं होंगी। Codex CLI पर कोई असर नहीं पड़ेगा।",
+      "operationFailed": "कार्रवाई विफल हुई। इंस्टॉलेशन लॉग देखें और फिर से प्रयास करें।",
+      "installVersion": "{{version}} इंस्टॉल करें",
+      "updateToVersion": "{{version}} पर अपडेट करें",
+      "rollbackToVersion": "{{version}} पर वापस जाएँ",
+      "currentVersionAction": "मौजूदा संस्करण",
+      "targetVersion": "लक्षित संस्करण",
+      "loadingVersions": "संस्करण लोड हो रहे हैं",
+      "installedVersion": "मौजूदा संस्करण {{version}}",
+      "latestStableVersion": "नवीनतम स्थिर संस्करण {{version}}",
+      "targetVersionValue": "लक्षित संस्करण {{version}}",
+      "versionSourceFallback": "ऑनलाइन सूची नहीं मिली। ऐप में शामिल अनुशंसित संस्करण दिखाए जा रहे हैं।",
+      "rollbackWarning": "आप पुराने संस्करण पर वापस जा रहे हैं। इसके बाद जाँचें कि Claude ठीक से काम कर रहा है।",
       "codexMigratedDesc": "Codex अब यहाँ SDK इंस्टॉल नहीं करता। यह आपके कंप्यूटर पर पहले से इंस्टॉल Codex CLI (@openai/codex) का उपयोग करता है और चैट आधिकारिक app-server के माध्यम से चलती है। इसकी स्थिति प्रदाता प्रबंधन → CLI में देखें; अगर यह इंस्टॉल नहीं है, तो टर्मिनल में npm install -g @openai/codex चलाएँ और फिर उस पेज पर Re-check दबाएँ।",
       "loading": "निर्भरता स्थिति लोड हो रही है...",
       "install": "इंस्टॉल करें",
@@ -1509,6 +1773,7 @@
       "queued": "कतार में: {{count}}"
     },
     "timedOut": "समय समाप्त",
+    "receiptGroup": "{{count}} अनुमति निर्णय",
     "allowSession": "इस सत्र के लिए अनुमति दें",
     "dialogTitle": "अनुमति अनुरोध",
     "allow": "एक बार अनुमति दें",
@@ -1522,6 +1787,9 @@
       "Read": "फ़ाइल पढ़ें",
       "ReadBatch": "फ़ाइलें बैच में पढ़ें",
       "Bash": "कमांड निष्पादित करें",
+      "codexCommandExecution": "कमांड चलाएँ",
+      "codexFileChange": "फ़ाइलें संपादित करें",
+      "codexPermissions": "अतिरिक्त अनुमतियाँ",
       "TodoWrite": "कार्य लिखें",
       "TodoRead": "कार्य पढ़ें",
       "WebSearch": "वेब खोज",
@@ -1532,9 +1800,14 @@
     },
     "userCancelled": "Permission request cancelled",
     "previewUnavailable": "Native file preview is unavailable. You can deny or cancel this request.",
-    "requestedPermissions": "Requested native permissions",
-    "allowWithRule": "Allow with this command rule",
-    "allowWithNetworkRule": "Allow with this network rule",
+    "requestedPermissions": "अनुरोधित मूल अनुमतियाँ",
+    "allowWithRule": "इस कमांड नियम के साथ अनुमति दें",
+    "allowWithNetworkRule": "इस नेटवर्क नियम के साथ अनुमति दें",
+    "denyWithNetworkRule": "इस नेटवर्क नियम के साथ अस्वीकार करें",
+    "scopeNetwork": "नेटवर्क",
+    "scopeRead": "फ़ाइल सिस्टम (पढ़ना)",
+    "scopeWrite": "फ़ाइल सिस्टम (लिखना)",
+    "scopeNone": "कोई अतिरिक्त अनुमति नहीं",
     "codexDeliveryRetry": "Codex को आपका चुनाव नहीं मिला ({{error}})। कृपया फिर से चुनें।",
     "codexDeliveryFailed": "Codex को आपका चुनाव नहीं मिला ({{error}})। अगर बातचीत आगे नहीं बढ़ती, तो रोकें पर क्लिक करके संदेश फिर से भेजें।",
     "codexDeliveryUnconfirmed": "Codex ने अभी तक आपके चुनाव की पुष्टि नहीं की है ({{error}})। यह अभी भी लागू हो सकता है, इसलिए दोबारा जवाब न दें; अगर बातचीत आगे नहीं बढ़ती, तो रोकें पर क्लिक करके संदेश फिर से भेजें।"

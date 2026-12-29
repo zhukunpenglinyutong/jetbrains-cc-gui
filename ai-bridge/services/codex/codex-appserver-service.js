@@ -209,6 +209,7 @@ export class CodexAppServerService extends EventEmitter {
     // Launch-config rebuild (2.4/4.6): a fingerprint change rebuilds the child
     // at the next idle boundary, then cold-resumes the root thread.
     this.pendingRebuild = false;
+    this.runtimeRestart = null;
 
     // Total stop/settings confirmation budget (D3). Production keeps the
     // 10s contract; tests may shorten it for deterministic coverage.
@@ -754,11 +755,28 @@ export class CodexAppServerService extends EventEmitter {
     return this.#replaceProviderRuntime(recorded, client, params, entry, launchOptions, clientFactory);
   }
 
-  /**
-   * Restarts the runtime with the historical provider id mapped to this conversation's
-   * captured supplier, so the CLI never sees a provider change and history is not rewritten.
-   */
-  async #replaceProviderRuntime(modelProvider, client, params, entry, launchOptions, clientFactory) {
+  /** Check the same provider mapping used by resume, without opening a second writer. */
+  async checkResumeProvider(threadId) {
+    await this.ensureRuntime();
+    const { thread } = await this.client.request('thread/read',
+      { threadId, includeTurns: false, excludeTurns: true }, { timeoutMs: 10_000 });
+    const recorded = thread?.modelProvider;
+    if (thread?.id !== threadId || typeof recorded !== 'string' || !recorded.trim()) {
+      throw new ClassifiedError('CODEX_PROVIDER_CHECK_FAILED', 'Could not read the conversation provider.');
+    }
+    const { modelProvider, nativeConfig: config } = this.launchOptions;
+    if (recorded === (modelProvider ?? this.activeConfig?.model_provider ?? 'openai')) return;
+    if (this.#providerAlias(recorded, { modelProvider, config })) return;
+    // Before 0.166 the native CLI accepted a direct provider change on resume.
+    // Unknown builds must not confirm an unverified change to a reserved id.
+    const version = parseCodexCliVersion(this.client.userAgent)?.split('.').map(Number);
+    if (version?.[0] === 0 && version[1] < 166) return;
+    throw new ClassifiedError('CODEX_PROVIDER_SWITCH_UNSUPPORTED', UNSUPPORTED_PROVIDER_SWITCH);
+  }
+
+  #providerAlias(modelProvider, params) {
+    if (typeof modelProvider !== 'string' || !modelProvider.trim() || modelProvider === params.modelProvider
+        || RESERVED_PROVIDER_IDS.has(modelProvider)) return null;
     let provider = params.config?.model_providers?.[params.modelProvider];
     if (!provider) {
       // Only restore plugin aliases from the current native profile. Never copy
@@ -768,25 +786,33 @@ export class CodexAppServerService extends EventEmitter {
       const native = this.activeConfig?.model_providers?.[id] ?? (id === 'openai'
         ? { name: 'OpenAI', wire_api: 'responses', requires_openai_auth: true,
           base_url: this.activeConfig?.openai_base_url } : null);
-      if (!native || (!native.env_key && !native.requires_openai_auth)) return null;
+      // A local native Responses server can run without an authentication key.
+      if (!native || (!native.env_key && !native.requires_openai_auth && !native.base_url)) return null;
       provider = Object.fromEntries(Object.entries(native).filter(([, value]) => value != null));
     }
-    if (typeof modelProvider !== 'string' || !modelProvider.trim() || modelProvider === params.modelProvider
-        || RESERVED_PROVIDER_IDS.has(modelProvider)
-        || !provider || typeof provider !== 'object' || Array.isArray(provider)
-        || !clientFactory || this.pendingInteractions.size > 0
-        || [...this.threadResumes.keys()].some(threadId => threadId !== params.threadId)
-        || [...this.operations.values()].some(op => !op.settled && op.dispatchPhase !== 'notWritten')
-        || [...this.threads.values()].some(thread => !['unloaded', 'loading'].includes(thread.state))) {
-      return null;
-    }
+    if (!provider || typeof provider !== 'object' || Array.isArray(provider)) return null;
     const nativeConfig = { ...params.config, model_provider: modelProvider,
       model_providers: { ...params.config?.model_providers, [modelProvider]: structuredClone(provider) } };
     // Codex merges provider tables with the user-config layer. Reject an alias
     // that would give the selected supplier another provider's headers.
     assertProviderHeaders(modelProvider, nativeConfig, this.activeConfig);
+    return nativeConfig;
+  }
+
+  #canReplaceProvider(threadId) {
+    return !this.#hasPendingInteraction()
+      && ![...this.threadResumes.keys()].some(id => id !== threadId)
+      && ![...this.operations.values()].some(op => !op.settled && op.dispatchPhase !== 'notWritten')
+      && ![...this.threads.values()].some(thread => !['unloaded', 'loading'].includes(thread.state));
+  }
+
+  /** Start under the historical id without rewriting the thread or changing its selected supplier. */
+  async #replaceProviderRuntime(modelProvider, client, params, entry, launchOptions, clientFactory) {
+    if (!clientFactory || !this.#canReplaceProvider(params.threadId)) return null;
+    const nativeConfig = this.#providerAlias(modelProvider, params);
+    if (!nativeConfig) return null;
     const replacement = await clientFactory({ nativeConfig, modelProvider });
-    if (this.client !== client || !client.alive
+    if (this.client !== client || !client.alive || !this.#canReplaceProvider(params.threadId)
         || ![...entry.consumers].some(consumer => !consumer || (!consumer.cancelRequested && !consumer.settled))) {
       replacement.close();
       await replacement.waitForExit();
@@ -1372,12 +1398,17 @@ export class CodexAppServerService extends EventEmitter {
   // Launch-config rebuild at idle boundaries (2.4 / 4.6)
   // ==========================================================================
 
+  #hasPendingInteraction() {
+    // The transport owns a request while ancestry and file previews are still being read.
+    return this.pendingInteractions.size > 0 || this.client?.serverRequests?.size > 0;
+  }
+
   // The child captures its environment before the initialization handshake.
   // Never replace its factory or publish another route until it can be retired.
   canChangeRoute() {
     // Child turns and approvals can outlive the parent's FIFO operation.
     return !this.retired && !this.idleReleaseInProgress && !this.busy && !this.queue.length && !this.startupInFlight
-      && !this.pendingInteractions.size
+      && !this.#hasPendingInteraction()
       && ![...this.threads.values()].some(thread => thread.state === 'running' || thread.state === 'loading')
       && !this.bootstrapInFlight && !this.threadResumes.size
       && !['starting', 'initializing', 'draining'].includes(this.state);
@@ -1406,8 +1437,7 @@ export class CodexAppServerService extends EventEmitter {
       this.settingsRevision += 1;
     }
     this.pendingRebuild = true;
-    const idle = !this.busy && this.queue.length === 0 && !this.bootstrapInFlight
-      && this.state === 'ready';
+    const idle = this.canChangeRoute() && this.state === 'ready';
     this.#maybeRebuildAtIdleBoundary();
     return { rebuild: idle ? 'immediate' : 'deferred' };
   }
@@ -1416,15 +1446,18 @@ export class CodexAppServerService extends EventEmitter {
     if (!this.pendingRebuild) {
       return;
     }
-    if (this.busy || this.bootstrapInFlight || this.queue.length > 0
-        || this.state !== 'ready') {
+    if (!this.canChangeRoute() || this.state !== 'ready') {
       // Busy or non-empty queue: the rebuild happens at the next empty-queue
       // boundary (D3); queued operations keep their dispatch order.
       return;
     }
     this.pendingRebuild = false;
-    this.#rebuildRuntime().then(() => this.#drainQueue())
-      .catch(() => { /* surfaced via runtimeFailed */ });
+    const restart = this.runtimeRestart = this.#rebuildRuntime();
+    restart.then(() => this.#drainQueue())
+      .catch(() => { /* surfaced via runtimeFailed */ })
+      .finally(() => {
+        if (this.runtimeRestart === restart) this.runtimeRestart = null;
+      });
   }
 
   async #rebuildRuntime() {
@@ -1440,6 +1473,7 @@ export class CodexAppServerService extends EventEmitter {
     if (resumeTarget && !this.#isThreadLoaded(resumeTarget)) {
       await this.#resumeThread(resumeTarget, { bootstrap: true });
     }
+    return this.client;
   }
 
   // ==========================================================================
@@ -1458,6 +1492,7 @@ export class CodexAppServerService extends EventEmitter {
         itemId: params?.itemId ?? null,
         payload: { method, ...(params ?? {}) },
       }));
+      this.#maybeRebuildAtIdleBoundary();
       return;
     }
     switch (method) {
@@ -1649,6 +1684,7 @@ export class CodexAppServerService extends EventEmitter {
         payload: { status },
       }));
     }
+    this.#maybeRebuildAtIdleBoundary();
     // The browser and native rollout own the transcript. Keeping completed
     // output here would make a persistent chat retain every past tool result.
     for (const [key, item] of this.itemSnapshots) {
@@ -1698,6 +1734,7 @@ export class CodexAppServerService extends EventEmitter {
     if (operation && !operation.settled) {
       this.#settleOperation(operation, { outcome: 'interrupted' });
     }
+    this.#maybeRebuildAtIdleBoundary();
   }
 
   #handleItemEvent(method, params) {
@@ -2369,6 +2406,7 @@ export class CodexAppServerService extends EventEmitter {
     }
     this.client.replyServerRequest(rpcId, validation.result);
     this.pendingInteractions.delete(rpcId);
+    this.#maybeRebuildAtIdleBoundary();
     return true;
   }
 
@@ -2382,6 +2420,7 @@ export class CodexAppServerService extends EventEmitter {
     }
     this.client?.replyServerError(rpcId, code, message);
     this.pendingInteractions.delete(rpcId);
+    this.#maybeRebuildAtIdleBoundary();
     return true;
   }
 

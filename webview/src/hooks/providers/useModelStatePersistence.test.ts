@@ -1,76 +1,14 @@
 import { act, renderHook } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { useModelStatePersistence, type UseModelStatePersistenceOptions } from './useModelStatePersistence';
+import { useModelStatePersistence } from './useModelStatePersistence';
 import { DEFAULT_CLAUDE_MODEL_ID } from '../../components/ChatInputBox/types';
-import type { PermissionMode } from '../../components/ChatInputBox/types';
+import { makeOptions } from './modelStatePersistence.fixture';
 
 const sendBridgeEventMock = vi.hoisted(() => vi.fn());
 
 vi.mock('../../utils/bridge', () => ({
   sendBridgeEvent: (...args: unknown[]) => sendBridgeEventMock(...args),
 }));
-
-function makeOptions(overrides: Partial<UseModelStatePersistenceOptions> = {}): UseModelStatePersistenceOptions {
-  return {
-    setCurrentProvider: vi.fn(),
-    setSelectedClaudeModel: vi.fn(),
-    setSelectedCodexModel: vi.fn(),
-    setClaudePermissionMode: vi.fn(),
-    setCodexPermissionMode: vi.fn(),
-    setSelectedGrokModel: vi.fn(),
-    setSelectedKimiModel: vi.fn(),
-    setSelectedMiniMaxModel: vi.fn(),
-    setSelectedZcodeModel: vi.fn(),
-    setSelectedOpenCodeModel: vi.fn(),
-    setSelectedPiModel: vi.fn(),
-    setSelectedOmpModel: vi.fn(),
-    setSelectedDshModel: vi.fn(),
-    setSelectedGeminiModel: vi.fn(),
-    setGrokPermissionMode: vi.fn(),
-    setKimiPermissionMode: vi.fn(),
-    setMiniMaxPermissionMode: vi.fn(),
-    setZcodePermissionMode: vi.fn(),
-    setOpenCodePermissionMode: vi.fn(),
-    setPiPermissionMode: vi.fn(),
-    setOmpPermissionMode: vi.fn(),
-    setDshPermissionMode: vi.fn(),
-    setGeminiPermissionMode: vi.fn(),
-    setPermissionMode: vi.fn(),
-    setLongContextEnabled: vi.fn(),
-    setReasoningEffort: vi.fn(),
-    setClaudeUltracode: vi.fn(),
-    setCodexFastMode: vi.fn(),
-    setDshPreset: vi.fn(),
-    currentProvider: 'claude',
-    selectedClaudeModel: 'claude-sonnet-4-5',
-    selectedCodexModel: 'gpt-5-codex',
-    claudePermissionMode: 'default' as PermissionMode,
-    codexPermissionMode: 'default' as PermissionMode,
-    selectedGrokModel: 'grok-4.6',
-    selectedKimiModel: 'auto',
-    selectedMiniMaxModel: 'auto',
-    selectedZcodeModel: 'GLM-5.3',
-    selectedOpenCodeModel: 'opencode-default',
-    selectedPiModel: 'auto',
-    selectedOmpModel: 'auto',
-    selectedDshModel: 'auto',
-    selectedGeminiModel: 'auto',
-    grokPermissionMode: 'default' as PermissionMode,
-    kimiPermissionMode: 'default' as PermissionMode,
-    miniMaxPermissionMode: 'default' as PermissionMode,
-    zcodePermissionMode: 'default' as PermissionMode,
-    openCodePermissionMode: 'default' as PermissionMode,
-    piPermissionMode: 'default' as PermissionMode,
-    ompPermissionMode: 'default' as PermissionMode,
-    dshPermissionMode: 'default' as PermissionMode,
-    geminiPermissionMode: 'default' as PermissionMode,
-    longContextEnabled: false,
-    reasoningEffort: 'medium',
-    codexFastMode: 'normal',
-    dshPreset: '',
-    ...overrides,
-  };
-}
 
 function bridgeEventsFor(name: string): unknown[][] {
   return sendBridgeEventMock.mock.calls.filter((c) => c[0] === name);

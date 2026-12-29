@@ -1,0 +1,1226 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:">
+<title>Skills、MCP 与 Hooks · CC GUI 窄栏设置</title>
+<style>
+:root {
+  color-scheme: dark;
+  font: 13px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+  --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  --canvas: #131416;
+  --grid: #ffffff0b;
+  --bg: #1e1e1f;
+  --layer: #262729;
+  --field: #191a1c;
+  --popup: #2b2c30;
+  --hover: #2e3034;
+  --line: #333538;
+  --soft-line: #2c2e30;
+  --edge: #404247;
+  --text: #efeff1;
+  --body: #d6d7dc;
+  --sub: #a4a8b1;
+  --dim: #9398a2;
+  --blue: #8bbcff;
+  --mark: #599cf8;
+  --active: #243853;
+  --track: #396eae;
+  --off: #51555c;
+  --green: #70cea4;
+  --orange: #efb668;
+  --red: #ff9197;
+  --shadow: 0 10px 32px #0002;
+}
+:root.light {
+  color-scheme: light;
+  --canvas: #eeeff2;
+  --grid: #26375a11;
+  --bg: #fff;
+  --layer: #f3f5f8;
+  --field: #fafbfd;
+  --popup: #fff;
+  --hover: #edf0f5;
+  --line: #e1e4e9;
+  --soft-line: #eceef2;
+  --edge: #cdd1d8;
+  --text: #181d26;
+  --body: #343a48;
+  --sub: #5a6270;
+  --dim: #67707f;
+  --blue: #145ebd;
+  --mark: #1474e4;
+  --active: #e4efff;
+  --track: #2873d3;
+  --off: #a7acb6;
+  --green: #178258;
+  --orange: #9a5b00;
+  --red: #bc3040;
+  --shadow: 0 8px 26px #2735520a;
+}
+* { box-sizing: border-box }
+body,h1,h2,h3,p,dl,dd { margin: 0 }
+body {
+  background: radial-gradient(var(--grid) .8px,transparent .9px) center/18px 18px var(--canvas);
+  color: var(--body);
+  -webkit-font-smoothing: antialiased;
+}
+button, input, select, textarea { font: inherit; color: inherit }
+button { background: none; cursor: pointer; border: 0; padding: 0; white-space: nowrap }
+svg { width: 16px; height: 16px; display: block; flex: none; pointer-events: none }
+[hidden] { display: none !important }
+code { font: 11.5px/1.5 var(--mono) }
+:is(main,dialog,.menu) button {
+  border-radius: 5px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  transition: background .13s ease-out, color .13s ease-out;
+}
+:is(main,dialog,.menu) button:where(:hover) { color: var(--text); background: var(--hover) }
+:is(main,dialog,.menu) button:active { filter: brightness(1.12) }
+:focus-visible { outline: 2px solid var(--mark); outline-offset: -2px }
+.line { display: flex; align-items: center; min-width: 0 }
+.push { margin-left: auto }
+.tool { width: 28px; height: 28px; color: var(--sub); flex: none }
+.tool:hover { color: var(--text) }
+.tool svg { width: 15px; height: 15px }
+.muted { color: var(--sub) }
+.ellipsis { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0 }
+.primary { height: 27px; padding: 0 10px; font-size: 12px; background: var(--active); color: var(--blue); font-weight: 550 }
+.primary:hover { background: color-mix(in srgb, var(--active) 85%, var(--blue)); color: var(--blue) }
+.primary svg { width: 14px; height: 14px }
+.danger { color: var(--red) }
+.danger:hover { background: color-mix(in srgb, var(--red) 11%, transparent); color: var(--red) }
+
+/* The review controls stay outside the three full-size tool windows. */
+main {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  align-items: center;
+  min-height: 100vh;
+  min-height: 100dvh;
+  padding: 14px 20px 84px;
+}
+.desk { --gap: 20px; width: min(100%, calc(3 * var(--width) + 2 * var(--gap))); position: relative }
+.review { margin: 0 0 16px; gap: 12px; height: 34px; color: var(--sub); font-size: 12px }
+.brand { gap: 9px; color: var(--text); font-size: 14px; font-weight: 600 }
+.brand svg { height: 22px; width: 22px }
+.slash { color: var(--dim); opacity: .6; font-weight: 400 }
+.review h1 { font-size: 14px; font-weight: 500; color: var(--body) }
+.review-tools { gap: 5px }
+.width { gap: 1px; padding: 2px; background: var(--bg); box-shadow: inset 0 0 0 1px var(--line); border-radius: 7px }
+.width button { width: 42px; height: 24px; font-variant-numeric: tabular-nums }
+.width [aria-pressed=true], .panel-nav [aria-pressed=true] { color: var(--text); background: var(--edge) }
+.light .width [aria-pressed=true], .light .panel-nav [aria-pressed=true] { background: var(--hover); color: var(--blue) }
+.vline { width: 1px; height: 16px; background: var(--line); margin: 0 4px }
+.preview { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: var(--gap) }
+.panel-nav { display: none }
+.footnote { position: absolute; width: 100%; top: calc(100% + 15px); color: var(--dim); font-size: 12px; gap: 6px }
+.footnote svg { width: 14px; height: 14px }
+kbd { font: 11px var(--mono); padding: 2px 5px; border-radius: 4px; box-shadow: inset 0 0 0 1px var(--edge) }
+.tip { gap: 5px }
+
+/* Panel chrome, filters and fixed actions. */
+.panel {
+  display: flex;
+  flex-direction: column;
+  height: clamp(450px, calc(100dvh - 162px), 706px);
+  background: var(--bg);
+  box-shadow: var(--shadow), 0 0 0 1px var(--line);
+  border-radius: 10px;
+  min-width: 0;
+  overflow: hidden;
+  container: panel / inline-size;
+}
+.panel-header { padding: 14px 14px 7px; flex: none }
+.heading { gap: 2px; height: 28px }
+.heading h2 { color: var(--text); font-size: 16px; line-height: 22px; font-weight: 610; letter-spacing: -.2px }
+.heading .help { color: var(--dim); width: 24px }
+.heading .help:hover { color: var(--text) }
+.heading .help svg { width: 14px; height: 14px }
+.heading .primary { margin-left: 5px }
+.log { position: relative }
+.log::after { content: ""; width: 5px; height: 5px; background: var(--mark); border-radius: 50%; position: absolute; right: 4px; top: 4px; box-shadow: 0 0 0 2px var(--bg) }
+.tabs { margin-top: 9px; border-bottom: 1px solid var(--line); gap: 20px }
+.tabs button {
+  height: 32px;
+  position: relative;
+  font-weight: 460;
+  font-size: 12.5px;
+  border-radius: 0;
+  gap: 6px;
+  color: var(--sub);
+}
+.tabs button:hover { background: none; color: var(--text) }
+.tabs button[aria-pressed=true] { color: var(--blue); font-weight: 570 }
+.tabs button[aria-pressed=true]::after {
+  content: "";
+  position: absolute;
+  bottom: -1px;
+  left: 0;
+  right: 0;
+  height: 2px;
+  background: var(--mark);
+  border-radius: 2px;
+}
+.count { font-size: 11px; font-weight: 450; font-variant-numeric: tabular-nums; opacity: .83 }
+.search-bar { margin-top: 11px; gap: 8px }
+.search, .select {
+  border: 1px solid var(--edge);
+  background: var(--field);
+  border-radius: 5px;
+  height: 29px;
+  gap: 6px;
+  padding: 0 8px;
+  color: var(--dim);
+  font-size: 12px;
+}
+.search { flex: 1 }
+.search svg, .select svg { width: 14px; height: 14px }
+.search input { background: none; padding: 0; border: 0; outline: 0; min-width: 0; width: 100%; color: var(--text) }
+.search input::placeholder { color: var(--dim) }
+.search input::-webkit-search-cancel-button { display: none }
+.search .clear { width: 23px; height: 23px; margin-right: -6px }
+.search:focus-within { border-color: var(--mark); box-shadow: 0 0 0 1px var(--mark) }
+button.select { background: var(--layer); color: var(--body); gap: 8px; flex: none }
+button.select svg { width: 12px; height: 12px; color: var(--sub) }
+button.select[aria-pressed=true] { background: var(--active); border-color: transparent; color: var(--blue) }
+.scroll { overflow-y: auto; overflow-x: hidden; scrollbar-width: thin; scrollbar-color: transparent transparent; min-height: 0; flex: 1; padding: 0 8px 10px; overscroll-behavior: contain }
+.scroll:hover { scrollbar-color: var(--edge) transparent }
+.summary { height: 32px; border-top: 1px solid var(--line); padding: 0 14px; font-size: 11.5px; color: var(--sub); flex: none; font-variant-numeric: tabular-nums; gap: 10px }
+.empty { display: grid; text-align: center; justify-items: center; gap: 10px; margin: 14% 10px; color: var(--sub) }
+.empty svg { width: 22px; height: 22px; opacity: .85 }
+
+/* The switch always owns its hit area, separate from the details button. */
+.entry { position: relative; border-radius: 6px }
+.row { padding: 0 1px 0 0; min-height: var(--row,38px); position: relative }
+.entry + .entry::before { content: ""; position: absolute; height: 1px; top: 0; left: 7px; right: 7px; background: var(--soft-line) }
+.entry:has(.row:hover), .entry:focus-within { background: color-mix(in srgb,var(--hover) 68%,transparent) }
+.entry.open { background: var(--layer); margin-block: 3px; box-shadow: inset 0 0 0 1px var(--edge) }
+.entry.open::before, .entry.open + .entry::before { display: none }
+button.identity { padding: 0 6px; min-width: 0; gap: 9px; justify-content: flex-start; flex: 1; min-height: var(--row,38px); text-align: left; color: var(--body); align-self: stretch }
+button.identity:hover,button.toggle:hover { background: none }
+.identity:hover .name { color: var(--blue) }
+.identity .lead { color: var(--dim); width: 15px; height: 15px; flex: none; display: grid; place-items: center }
+.lead svg { height: 15px; width: 15px }
+.lead .arrow { display: none }
+.identity:is(:hover,:focus-visible,[aria-expanded=true]) .lead:not(.status) > svg:first-child { display: none }
+.identity:is(:hover,:focus-visible,[aria-expanded=true]) .lead .arrow { display: block }
+.identity[aria-expanded=true] .arrow { transform: rotate(90deg); color: var(--blue) }
+.identity .copy { display: block; min-width: 0; flex: 1 }
+.name { font-weight: 480; color: var(--text); font-size: 13.5px; line-height: 19px }
+.meta { color: var(--sub); flex: none; font-size: 11.5px; line-height: 18px; margin-left: auto; padding-left: 6px }
+.description { display: block; font-size: 11.5px; color: var(--sub); line-height: 17px; margin-top: 1px }
+code.description { font-size: 11px }
+.off .name, .off .description { color: var(--dim) }
+button.toggle { flex: none; width: 39px; height: 34px; padding: 0; align-self: center }
+.toggle span { width: 27px; height: 15px; background: var(--off); border-radius: 9px; transition: background .16s ease-out; position: relative }
+.toggle span::after {
+  content: "";
+  position: absolute;
+  width: 11px;
+  height: 11px;
+  left: 2px;
+  top: 2px;
+  background: #f4f5f8;
+  border-radius: 50%;
+  transition: transform .16s ease-out;
+  box-shadow: 0 1px 2px #0002;
+}
+.toggle[aria-checked=true] span { background: var(--track) }
+.toggle[aria-checked=true] span::after { transform: translateX(12px); background: white }
+.toggle:hover span { filter: brightness(1.22) }
+.status::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: currentColor }
+.status.connected { color: var(--green) }
+.status.pending { color: var(--orange) }
+.status.failed { color: var(--red) }
+.status.disabled::before { width: 6px; height: 6px; background: transparent; box-shadow: 0 0 0 1px currentColor }
+.meta.pending { color: var(--orange) }
+.meta.failed { color: var(--red) }
+.row .more { width: 26px; margin-inline: 1px; color: var(--dim) }
+.more[aria-expanded=true] { background: var(--hover); color: var(--text) }
+[data-key=hooks] { --row: 50px }
+[data-key=mcp] { --row: 40px }
+.group { margin: 2px 0; color: var(--sub) }
+button.fold { font-size: 12px; color: var(--body); font-weight: 570; height: 28px; gap: 6px; padding: 0 6px }
+.fold svg { width: 13px; height: 13px; color: var(--sub) }
+.fold[aria-expanded=true] svg { transform: rotate(90deg) }
+.fold .count { font-size: 11px; color: var(--sub) }
+.group .tool { width: 23px; height: 24px }
+.group .tool svg { width: 13px; height: 13px }
+.entry + .group { margin-top: 6px }
+.grouped .panel { --row: 34px }
+.grouped .entry { margin-inline-start: 13px }
+.grouped .group { border-bottom: 1px solid var(--line); margin-bottom: 3px }
+.grouped .name.code { font: 12px var(--mono) }
+.detailed .panel { --row: 54px }
+.detailed .entry { background: var(--layer); margin: 0 3px 5px; padding-inline: 4px }
+.detailed .entry::before { display: none }
+.detailed .entry:has(.row:hover) { background: var(--hover) }
+.detailed .scroll { padding-top: 3px }
+.detailed .lead:not(.status) { color: var(--sub) }
+.detailed .identity .meta { font-size: 11px }
+@container panel (max-width: 332px) {
+  .tabs { gap: 16px }
+  .panel-header { padding-inline: 12px }
+  .scroll { padding-inline: 6px }
+  .summary { padding-inline: 12px }
+  .name { font-size: 13px }
+  button.identity { gap: 7px }
+  .meta { padding-left: 4px }
+  .row .more { width: 23px }
+}
+@container panel (max-width: 298px) {
+  .tabs { gap: 11px }
+  .tabs button { font-size: 12px; gap: 4px }
+  .heading .primary { padding-inline: 7px }
+  .grouped .entry { margin-inline-start: 4px }
+  .row .lead:not(.status) { display: none }
+}
+/* Expanded rows, menus and demo editors */
+.details { padding: 0 13px 10px 30px; font-size: 12px; color: var(--sub); white-space: normal; overflow-wrap: anywhere; animation: reveal .15s ease-out }
+.details p { margin: 1px 0 7px; line-height: 1.65; color: var(--body) }
+.details code,dialog code { padding: 7px 9px; background: var(--field); border-radius: 5px; display: block; color: var(--body); overflow-wrap: anywhere; white-space: pre-wrap }
+.details dl { display: grid; grid-template-columns: auto minmax(0,1fr); gap: 6px 14px; padding-block: 2px }
+.details dd { color: var(--body) }
+.details .actions { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; margin: 9px 0 -2px -5px }
+.actions button { padding: 4px 6px; font-size: 12px }
+.actions button svg { width: 14px; height: 14px }
+.details .danger { margin-left: auto }
+.details .warn { margin: 7px 0 0; color: var(--orange); font-size: 11.5px }
+.details .info { color: var(--sub); font-size: 11.5px; margin: 7px 0 0 }
+.tools { padding: 7px 0 1px; display: flex; gap: 4px; flex-wrap: wrap }
+.tools span { padding: 1px 5px; background: var(--field); border-radius: 4px; font: 11px/1.6 var(--mono) }
+.menu {
+  position: fixed;
+  min-width: 142px;
+  border: 1px solid var(--edge);
+  box-shadow: 0 7px 28px #0003;
+  padding: 4px;
+  border-radius: 7px;
+  color: var(--body);
+  background: var(--popup);
+  transform-origin: right top;
+  z-index: 5;
+  animation: reveal .12s ease-out;
+}
+.menu button { width: 100%; justify-content: flex-start; padding: 6px 8px; gap: 8px; font-size: 12.5px; display: flex }
+.menu svg, .menu .spacer { width: 14px; height: 14px }
+.menu .selected { color: var(--blue) }
+.menu .danger { margin-top: 5px }
+.menu .count { padding-left: 10px; margin-left: auto }
+dialog {
+  margin: auto;
+  padding: 16px 18px;
+  width: min(382px,calc(100% - 24px));
+  border-radius: 10px;
+  border: 1px solid var(--edge);
+  background: var(--layer);
+  color: var(--body);
+  box-shadow: 0 16px 80px #0005;
+  overflow-wrap: anywhere;
+}
+dialog[open] { animation: reveal .16s ease-out }
+dialog::backdrop { background: #08090b85 }
+dialog h3 { font-size: 15px; font-weight: 600; color: var(--text); margin-right: 12px; line-height: 1.4 }
+dialog p { margin: 10px 0; line-height: 1.65 }
+dialog small { font-size: 12px; color: var(--sub); display: block; padding-top: 8px }
+dialog footer { display: flex; align-items: center; justify-content: flex-end; gap: 8px; margin-top: 18px }
+dialog footer button { padding: 5px 12px; height: 30px; font-size: 13px }
+dialog footer button[type=submit] { background: #186fbe; color: white }
+dialog footer button[type=submit].danger { background: #b73c40 }
+dialog label { display: block; margin-top: 12px; font-size: 12px; color: var(--sub) }
+dialog :is(input,textarea,select) {
+  display: block;
+  background: var(--field);
+  width: 100%;
+  border-radius: 6px;
+  padding: 7px 9px;
+  margin-top: 5px;
+  font-size: 13px;
+  color: var(--text);
+  border: 1px solid var(--edge);
+}
+dialog textarea { font: 12px/1.6 var(--mono); resize: vertical; min-height: 82px }
+dialog .record { padding: 10px 0; border-bottom: 1px solid var(--edge) }
+.toast {
+  position: fixed;
+  z-index: 20;
+  bottom: 74px;
+  left: 50%;
+  transform: translateX(-50%);
+  text-align: center;
+  width: max-content;
+  max-width: 90%;
+  border: 1px solid var(--edge);
+  background: var(--popup);
+  padding: 7px 12px;
+  box-shadow: 0 4px 24px #0003;
+  font-size: 12px;
+  border-radius: 7px;
+}
+@keyframes reveal { from { opacity: 0; transform: translateY(-3px) } }
+@keyframes spin { to { transform: rotate(360deg) } }
+.busy svg { animation: spin .48s ease-out }
+@media (max-width: 1040px) {
+  main { padding-inline: 12px }
+  .desk { --gap: 12px }
+  .footnote { top: calc(100% + 10px) }
+}
+@media (max-width: 979px) {
+  .desk { width: min(100%,var(--width)) }
+  .preview { grid-template-columns: minmax(0,1fr) }
+  .panel:not(.shown) { display: none }
+  .panel-nav { display: flex; gap: 4px; padding: 0 0 12px }
+  .panel-nav button { flex: 1; height: 30px; color: var(--sub); font-size: 13px; font-weight: 500 }
+  .panel-nav button[aria-pressed=true] { color: var(--blue); background: var(--active) }
+  .panel { height: max(340px, calc(100dvh - 178px)) }
+  .review { margin-bottom: 7px; gap: 6px }
+  .review-tools { gap: 3px }
+  .width button { width: 37px; font-size: 11px }
+  .wide, .footnote { display: none }
+  main { padding-bottom: 74px; padding-top: 8px }
+  .brand { gap: 6px; font-size: 13px }
+}
+@media (max-width: 450px) {
+  .desk { width: 100% }
+  .review .width, .review .vline { display: none }
+  .review .slash,.review h1 { display: flex; font-size: 13px }
+  main { padding-inline: 0 }
+  .panel { border-radius: 0 }
+  .review, .panel-nav { margin-inline: 12px }
+}
+@media (max-height: 680px) and (min-width:980px) {
+  main { padding-block: 8px 76px }
+  .panel { height: max(300px,calc(100dvh - 130px)) }
+  .review { margin-bottom: 10px }
+  .footnote { display: none }
+}
+@media (prefers-reduced-motion: reduce) {
+  main *, main *::after, dialog, .menu { transition: none !important; animation: none !important }
+}
+.proto-picker {
+  position: fixed;
+  bottom: 24px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 2147483647;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 4px;
+  border-radius: 999px;
+  background: rgba(10, 10, 10, 0.82);
+  -webkit-backdrop-filter: blur(12px) saturate(1.4);
+  backdrop-filter: blur(12px) saturate(1.4);
+  box-shadow:
+    0 0 0 1px rgba(255, 255, 255, 0.08) inset,
+    0 8px 24px rgba(0, 0, 0, 0.24),
+    0 2px 6px rgba(0, 0, 0, 0.12);
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  font-size: 13px;
+  line-height: 1;
+  -webkit-font-smoothing: antialiased;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.proto-picker-highlight {
+  position: absolute;
+  top: 4px;
+  left: 0;
+  height: 28px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.12);
+}
+
+/* The slide is enabled only after first paint (data-ready), so load doesn't animate. */
+.proto-picker[data-ready] .proto-picker-highlight {
+  transition:
+    transform 250ms cubic-bezier(0.23, 1, 0.32, 1),
+    width 250ms cubic-bezier(0.23, 1, 0.32, 1);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .proto-picker[data-ready] .proto-picker-highlight { transition: none; }
+}
+
+.proto-picker-item {
+  position: relative; /* sits above the highlight */
+  display: flex;
+  align-items: center;
+  height: 28px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: rgba(255, 255, 255, 0.55);
+  font: inherit;
+  cursor: pointer;
+  transition:
+    color 150ms ease-out,
+    transform 160ms cubic-bezier(0.23, 1, 0.32, 1);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .proto-picker-item:hover {
+    color: rgba(255, 255, 255, 0.85);
+  }
+}
+
+.proto-picker-item:active {
+  transform: scale(0.97);
+}
+
+.proto-picker-item:focus-visible {
+  outline: 2px solid rgba(255, 255, 255, 0.4);
+  outline-offset: 2px;
+}
+
+.proto-picker-item[data-active] {
+  color: #fff;
+}
+
+.proto-picker-divider {
+  width: 1px;
+  height: 16px;
+  margin: 0 4px;
+  background: rgba(255, 255, 255, 0.12);
+}
+
+.proto-picker-replay {
+  padding: 0 10px;
+  font-size: 14px;
+}
+
+.proto-picker[data-position="top"] {
+  bottom: auto;
+  top: 24px;
+}
+</style>
+</head>
+<body>
+<!-- Kubai Icons · Line, 0.33.1. Embedded for offline viewing.
+MIT License
+
+Copyright (c) 2026 Kubai087 and the Kubai Icons contributors
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+-->
+<svg xmlns="http://www.w3.org/2000/svg" style="position:absolute;width:0;height:0" aria-hidden="true">
+<symbol id="k-brand" viewBox="0 0 497 497">
+<g clip-path="url(#clip0_331_340)">
+<rect width="496.468" height="496.468" fill="#C66F4F"/>
+<path d="M224.217 195.714L255.96 250.854H130.17L99.0654 195.714H224.217Z" fill="#E8C5B9"/>
+<path d="M382.133 141.281L350.727 195.714H287.812L319.218 141.281H382.133Z" fill="#9D4C2F"/>
+<path d="M413.896 305.993H287.812L319.626 250.854H444.999L413.896 305.993Z" fill="#9D4C2F"/>
+<path d="M318.779 360.425L287.322 414.858L256.001 360.451L287.433 305.974L318.779 360.425Z" fill="white"/>
+<path d="M287.58 305.992H287.559L224.543 415.211H161.628L224.644 305.992H99.0654L130.17 250.854H255.838L287.58 305.992Z" fill="#9D4C2F"/>
+<path d="M224.096 195.714H161.302L130.17 141.635L161.628 87.2026L224.096 195.714Z" fill="white"/>
+<path d="M319.93 141.281L256.71 250.853H193.085L288.119 86.1421L319.93 141.281Z" fill="white"/>
+<path d="M224.896 87.2026L256.012 141.254L224.52 195.837L161.98 87.2026H224.896Z" fill="#E8C5B9"/>
+<path d="M161.981 415.21L130.17 360.072L161.373 305.992H224.997L161.981 415.21Z" fill="white"/>
+<path d="M413.496 195.714L444.601 250.853H318.606L381.686 360.425H318.77L256.001 251.392L288.126 195.714H413.496Z" fill="#E8C5B9"/>
+<path d="M287.812 86.1421H350.727L382.538 141.281H319.623L287.812 86.1421Z" fill="#E8C5B9"/>
+<path d="M381.832 360.425H318.917L287.105 415.565H350.021L381.832 360.425Z" fill="#9D4C2F"/>
+<path d="M99.0654 195.714L67.6077 250.2L99.4542 305.319L130.912 250.833L99.0654 195.714Z" fill="white"/>
+</g>
+<defs>
+<clipPath id="clip0_331_340">
+<rect width="496.468" height="496.468" rx="80" fill="white"/>
+</clipPath>
+</defs>
+</symbol>
+<symbol id="k-sync" viewBox="0 0 24 24"><path d="M3.75 12A8.25 8.25 0 0 1 18.735 7.235" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/><path d="M18.753 3.385L18.735 7.235L14.885 7.217" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/><path d="M20.25 12A8.25 8.25 0 0 1 5.265 16.765" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/><path d="M5.247 20.615L5.265 16.765L9.115 16.783" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+<symbol id="k-rotate-ccw" viewBox="0 0 24 24"><path d="M4.484 9.966A8.25 8.25 0 1 0 7.518 5.992" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/><path d="M11.148 7.274L7.518 5.992L8.8 2.362" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+<symbol id="k-file-text" viewBox="0 0 24 24"><path d="M4 7.85C4 5.435 4 3.904 4.952 2.952C5.904 2 7.435 2 9.85 2L14.15 2C16.565 2 18.096 2 19.048 2.952C20 3.904 20 5.435 20 7.85L20 16.15C20 18.565 20 20.096 19.048 21.048C18.096 22 16.565 22 14.15 22L9.85 22C7.435 22 5.904 22 4.952 21.048C4 20.096 4 18.565 4 16.15Z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/><path d="M8 8L16 8" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/><path d="M8 12L16 12" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/><path d="M8 16L12.4 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+<symbol id="k-sun" viewBox="0 0 24 24"><path d="M7.9 12A4.1 4.1 0 1 1 16.1 12A4.1 4.1 0 1 1 7.9 12Z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/><path d="M20.85 12L22 12M18.258 18.258L19.071 19.071M12 20.85L12 22M5.742 18.258L4.929 19.071M3.15 12L2 12M5.742 5.742L4.929 4.929M12 3.15L12 2M18.258 5.742L19.071 4.929" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+<symbol id="k-moon" viewBox="0 0 24 24"><path d="M11.31 2.018A9.6 9.6 0 1 0 21.982 12.69A8.36 8.36 0 0 1 11.31 2.018Z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+<symbol id="k-chevron-right" viewBox="0 0 24 24"><path d="M8 20L16 12L8 4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+<symbol id="k-chevron-down" viewBox="0 0 24 24"><path d="M4 8L12 16L20 8" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+<symbol id="k-square-terminal" viewBox="0 0 24 24"><path d="M3 10.2C3 7.228 3 5.343 4.172 4.172C5.343 3 7.228 3 10.2 3L13.8 3C16.772 3 18.657 3 19.828 4.172C21 5.343 21 7.228 21 10.2L21 13.8C21 16.772 21 18.657 19.828 19.828C18.657 21 16.772 21 13.8 21L10.2 21C7.228 21 5.343 21 4.172 19.828C3 18.657 3 16.772 3 13.8Z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/><path d="M7 8L11 12L7 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/><path d="M13.5 16L17 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+<symbol id="k-circle-help" viewBox="0 0 24 24"><path d="M2 12A10 10 0 1 1 22 12A10 10 0 1 1 2 12Z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/><path d="M9.344 8.138A2.75 2.75 0 1 1 12 11.6V13.3" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/><path d="M10.4 17.4A1.6 1.6 0 1 1 13.6 17.4A1.6 1.6 0 1 1 10.4 17.4Z" fill="currentColor"/></symbol>
+<symbol id="k-check" viewBox="0 0 24 24"><path d="M2.991 11.784L9.316 18.11L20.991 5.29" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+<symbol id="k-search" viewBox="0 0 24 24"><path d="M2.5 11A8.5 8.5 0 1 1 19.5 11A8.5 8.5 0 1 1 2.5 11Z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/><path d="M17.01 17.01L21 21" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+<symbol id="k-plus" viewBox="0 0 24 24"><path d="M12 3L12 21M3 12L21 12" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+<symbol id="k-pencil-line" viewBox="0 0 24 24"><path d="M4.877 21.207C3.504 21.72 2.856 21.962 2.447 21.553C2.038 21.144 2.28 20.496 2.793 19.123L3.742 16.581L17.106 3.217C17.599 2.724 18.199 2.124 18.945 2.124C19.69 2.124 20.29 2.724 20.783 3.217L20.783 3.217C21.276 3.71 21.876 4.31 21.876 5.055C21.876 5.801 21.276 6.401 20.783 6.894L7.419 20.258Z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/><path d="M15.834 4.489L19.511 8.166" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/><path d="M14 22L22 22" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+<symbol id="k-copy" viewBox="0 0 24 24"><defs><mask id="k_R_0_-m0" maskUnits="userSpaceOnUse" x="-6" y="-6" width="36" height="36"><rect x="-6" y="-6" width="36" height="36" fill="#fff"/><path d="M9 13.5C9 11.643 9 10.464 9.732 9.732C10.464 9 11.643 9 13.5 9L16.5 9C18.357 9 19.536 9 20.268 9.732C21 10.464 21 11.643 21 13.5L21 16.5C21 18.357 21 19.536 20.268 20.268C19.536 21 18.357 21 16.5 21L13.5 21C11.643 21 10.464 21 9.732 20.268C9 19.536 9 18.357 9 16.5Z" fill="#000" stroke="#000" stroke-width="5.5" stroke-linejoin="round"/></mask></defs><g mask="url(#k_R_0_-m0)"><path d="M3 7.5C3 5.643 3 4.464 3.732 3.732C4.464 3 5.643 3 7.5 3L10.5 3C12.357 3 13.536 3 14.268 3.732C15 4.464 15 5.643 15 7.5L15 10.5C15 12.357 15 13.536 14.268 14.268C13.536 15 12.357 15 10.5 15L7.5 15C5.643 15 4.464 15 3.732 14.268C3 13.536 3 12.357 3 10.5Z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></g><path d="M9 13.5C9 11.643 9 10.464 9.732 9.732C10.464 9 11.643 9 13.5 9L16.5 9C18.357 9 19.536 9 20.268 9.732C21 10.464 21 11.643 21 13.5L21 16.5C21 18.357 21 19.536 20.268 20.268C19.536 21 18.357 21 16.5 21L13.5 21C11.643 21 10.464 21 9.732 20.268C9 19.536 9 18.357 9 16.5Z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+<symbol id="k-trash" viewBox="0 0 24 24"><path d="M5 9L5 19.5C5 20.163 5.263 20.799 5.732 21.268C6.201 21.737 6.837 22 7.5 22L16.5 22C17.163 22 17.799 21.737 18.268 21.268C18.737 20.799 19 20.163 19 19.5L19 9" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/><path d="M10 12L10 18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/><path d="M14 12L14 18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/><path d="M9 5L9 3C9 2.735 9.105 2.48 9.293 2.293C9.48 2.105 9.735 2 10 2L14 2C14.265 2 14.52 2.105 14.707 2.293C14.895 2.48 15 2.735 15 3L15 5M4 5L20 5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+<symbol id="k-play-circle" viewBox="0 0 24 24"><path d="M2 12A10 10 0 1 1 22 12A10 10 0 1 1 2 12Z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/><path d="M6 10.431C6 6.744 6 4.842 7.417 4.056C8.834 3.271 10.447 4.28 13.573 6.233L16.084 7.802C18.856 9.535 20.361 10.476 20.361 12C20.361 13.524 18.856 14.465 16.084 16.198L13.573 17.767C10.447 19.72 8.834 20.729 7.417 19.944C6 19.158 6 17.256 6 13.569Z" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round" stroke-linejoin="round" transform="translate(12 12) scale(0.5) translate(-12 -12)"/></symbol>
+<symbol id="k-folder" viewBox="0 0 24 24"><path d="M2 6.06C2 4.797 2 3.996 2.498 3.498C2.996 3 3.797 3 5.06 3L7.602 3C8.138 3 8.521 3 8.829 3.148C9.137 3.296 9.376 3.595 9.711 4.013L10.76 5.324C10.983 5.603 11.142 5.803 11.347 5.901C11.553 6 11.808 6 12.165 6L17.05 6C19.093 6 20.389 6 21.195 6.805C22 7.611 22 8.907 22 10.95L22 15.15C22 17.565 22 19.096 21.048 20.048C20.096 21 18.565 21 16.15 21L7.85 21C5.435 21 3.904 21 2.952 20.048C2 19.096 2 17.565 2 15.15Z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/><path d="M6.75 10L17.25 10" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+<symbol id="k-folder-git" viewBox="0 0 24 24"><path d="M2 6.06C2 4.797 2 3.996 2.498 3.498C2.996 3 3.797 3 5.06 3L7.629 3C8.162 3 8.543 3 8.85 3.147C9.157 3.293 9.396 3.59 9.731 4.005L10.8 5.33C11.023 5.607 11.182 5.804 11.387 5.902C11.591 6 11.845 6 12.201 6L17.05 6C19.093 6 20.389 6 21.195 6.805C22 7.611 22 8.907 22 10.95L22 15.15C22 17.565 22 19.096 21.048 20.048C20.096 21 18.565 21 16.15 21L7.85 21C5.435 21 3.904 21 2.952 20.048C2 19.096 2 17.565 2 15.15Z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/><path d="M6 14L10 14M14 14L18 14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/><path d="M10 14A2 2 0 1 1 14 14A2 2 0 1 1 10 14Z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+<symbol id="k-x" viewBox="0 0 24 24"><path d="M4 4L20 20M20 4L4 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+<symbol id="k-more-horizontal" viewBox="0 0 24 24"><g data-l="d0" data-vc="0"><path d="M2 12A2 2 0 1 1 6 12A2 2 0 1 1 2 12Z" fill="currentColor"/><g data-l="d1" data-vc="1"><path d="M10 12A2 2 0 1 1 14 12A2 2 0 1 1 10 12Z" fill="currentColor"/><g data-l="d2" data-vc="2"><path d="M18 12A2 2 0 1 1 22 12A2 2 0 1 1 18 12Z" fill="currentColor"/></symbol>
+<symbol id="k-info" viewBox="0 0 24 24"><path d="M2 12A10 10 0 1 1 22 12A10 10 0 1 1 2 12Z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/><path d="M10.4 7A1.6 1.6 0 1 1 13.6 7A1.6 1.6 0 1 1 10.4 7Z" fill="currentColor"/><path d="M12 11.25L12 17.75" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+<symbol id="k-lock-keyhole" viewBox="0 0 24 24"><path d="M8 9V6A4 4 0 0 1 16 6V9" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/><path d="M4 14.85C4 12.435 4 10.904 4.952 9.952C5.904 9 7.435 9 9.85 9L14.15 9C16.565 9 18.096 9 19.048 9.952C20 10.904 20 12.435 20 14.85L20 16.15C20 18.565 20 20.096 19.048 21.048C18.096 22 16.565 22 14.15 22L9.85 22C7.435 22 5.904 22 4.952 21.048C4 20.096 4 18.565 4 16.15Z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/><path d="M10.496 14.5A1.504 1.504 0 1 1 13.504 14.5A1.504 1.504 0 1 1 10.496 14.5Z" fill="currentColor"/><path d="M12 14.5L12 17.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+<symbol id="k-shield-check" viewBox="0 0 24 24"><path d="M4 5.25L4 5.25C4 3.455 5.455 2 7.25 2L16.75 2C17.612 2 18.439 2.342 19.048 2.952C19.658 3.561 20 4.388 20 5.25L20 12A10.25 10.25 0 0 1 12 22A10.25 10.25 0 0 1 4 12Z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/><path d="M8.4 11.6L10.9 14.1L15.6 9.4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+<symbol id="k-zap" viewBox="0 0 24 24"><path d="M13.388 5.509C13.583 3.256 13.66 2.361 12.994 2.077C12.328 1.793 11.736 2.467 10.243 4.166L4.226 11.012C3.142 12.245 2.633 12.824 2.899 13.412C3.165 14 3.936 14 5.578 14L11 14L10.612 18.491C10.417 20.744 10.34 21.639 11.006 21.923C11.672 22.207 12.264 21.533 13.757 19.834L19.774 12.988C20.858 11.755 21.367 11.176 21.101 10.588C20.835 10 20.064 10 18.422 10L13 10Z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+<symbol id="k-package" viewBox="0 0 24 24"><path d="M10.843 3.298C11.321 3.051 11.66 2.876 12 2.876C12.34 2.876 12.679 3.051 13.157 3.298L19.831 6.746C20.314 6.995 20.65 7.169 20.825 7.457C21 7.744 21 8.122 21 8.665L21 15.335C21 15.878 21 16.256 20.825 16.543C20.65 16.831 20.314 17.005 19.831 17.254L13.157 20.702C12.679 20.949 12.34 21.124 12 21.124C11.66 21.124 11.321 20.949 10.843 20.702L4.169 17.254C3.686 17.005 3.35 16.831 3.175 16.543C3 16.256 3 15.878 3 15.335L3 8.665C3 8.122 3 7.744 3.175 7.457C3.35 7.169 3.686 6.995 4.169 6.746Z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/><path d="M3.183 7.445L12 12L20.817 7.445M12 12L12 21.124" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+<symbol id="k-cloud-download" viewBox="0 0 24 24"><path d="M5.226 15.6A6.425 6.425 0 1 1 15.296 8H16.5A4.625 4.625 0 0 1 18.951 16.547" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/><path d="M12 14L12 20M8.8 16.8L12 20L15.2 16.8" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+</svg>
+<main id="stage"></main>
+<div class="menu" role="menu" hidden></div>
+<dialog></dialog>
+<div class="toast" role="status" hidden></div>
+<nav class="proto-picker" aria-label="Prototype variants">
+  <span class="proto-picker-highlight" aria-hidden="true"></span>
+  <button class="proto-picker-item" data-active aria-current="true">紧凑列表</button>
+  <button class="proto-picker-item">分组折叠</button>
+  <button class="proto-picker-item">双行摘要</button>
+</nav>
+<script>
+'use strict';
+const $ = (selector, root = document) => root.querySelector(selector);
+const esc = value => String(value).replace(/[&<>"']/g, ch => ({
+  '&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;'
+})[ch]);
+const icon = name => `<svg aria-hidden="true"><use href="#k-${name}"></use></svg>`;
+const tool = (action, glyph, label, type = '') =>
+  `<button class="tool ${type}" type="button" data-act="${action}" aria-label="${esc(label)}" title="${esc(label)}">${icon(glyph)}</button>`;
+const url = new URL(location.href);
+const widths = [320,352,400];
+const titles = {skills:'Skills',mcp:'MCP 服务器',hooks:'Hooks 管理'};
+const keys = Object.keys(titles);
+const dialog = $('dialog');
+const menu = $('.menu');
+let width = widths.includes(+url.searchParams.get('view')) ? +url.searchParams.get('view') : 352;
+let page = keys.includes(url.searchParams.get('page')) ? url.searchParams.get('page') : 'skills';
+let light = url.searchParams.get('theme') === 'light';
+let serial = 0;
+let collections, states, logs;
+function param(key, value) {
+  const next = new URL(location.href);
+  next.searchParams.set(key,value);
+  history.replaceState(null,'',next);
+}
+
+// Demo data is local to this document. No command, file or IDE API is called.
+const skillSeeds = [
+  ['alma-computer-use','使用桌面应用完成操作，并在每一步检查界面变化。'],
+  ['alma-send-file','把本地文件作为附件加入当前对话。'],
+  ['animate','为交互组件补充进入、退出和状态切换动效。'],
+  ['animate-expo','为 Expo 应用设计原生过渡和触摸反馈。'],
+  ['animation-performance','查找动画掉帧、重复绘制与布局抖动。'],
+  ['animation-vocabulary','根据动效描述选择时长、缓动和位移。'],
+  ['apple-design','检查 macOS 与 iOS 界面的控件和排版。'],
+  ['ask-emil','检查交互动效的节奏与反馈。'],
+  ['ccgui-plugin-creator','为当前仓库搭建 CC GUI 扩展。','仓库'],
+  ['code-review','检查待提交的改动，标注潜在回归。'],
+  ['create-pull-request','整理提交记录与测试结果，起草合并请求。'],
+  ['vercel-react-best-practices','检查组件渲染、加载和缓存。'],
+  ['docs','撰写与维护技术文档。'],
+  ['figma','从设计文件读取组件结构和样式。']
+];
+function demoSkills() {
+  const seeds = [...skillSeeds];
+  const topics = ['accessibility','api','browser','build','css','design','docs','git','java','layout','node','react','release','routing','schema','search','swift','test','theme','typescript','webview','workspace'];
+  for (const topic of topics) {
+    for (const [suffix,label] of Object.entries({audit:'检查',debug:'调试',guide:'指南',migration:'迁移',review:'评审',examples:'示例'})) {
+      seeds.push([topic+'-'+suffix,`${topic} 开发中的${label}步骤与常见问题。`]);
+    }
+  }
+  return seeds.map(([name,detail,scope='用户'],i)=>({id:++serial,name,detail,scope,on:![5,12,34,49,109].includes(i)}));
+}
+function demoServers() {
+  return [
+    ['node_repl','Codex','stdio','node ./tools/repl.mjs','执行 JavaScript 片段，复用当前会话的变量。','evaluate restart','connected'],
+    ['cua-driver','Codex','stdio','cua-driver serve','读取窗口内容，操作桌面应用。','get_window click type_text','connected'],
+    ['mobbin','Codex','HTTP','设计资源服务','浏览页面截图和交互流程。','search_flows','pending'],
+    ['vercel','Codex','HTTP','部署服务','查看部署记录和构建日志。','list_projects get_logs','connected'],
+    ['filesystem','Claude Code','stdio','node ./tools/files.mjs','读取当前项目的文件和目录。','read_file list_directory','connected'],
+    ['playwright','Claude Code','stdio','playwright-mcp','检查浏览器页面并执行交互测试。','snapshot click','failed'],
+    ['git','Claude Code','stdio','git-mcp','查看文件差异与提交。','diff log','connected',false]
+  ].map(([name,provider,transport,command,detail,tools,status,on=true]) =>
+    ({id:++serial,name,provider,transport,command,detail,tools:tools.split(' '),status,on}));
+}
+function demoHooks() {
+  const events = {
+    PreToolUse:['check-permissions.sh','validate-input.mjs'],
+    PermissionRequest:['confirm-write.sh','review-scope.mjs'],
+    PostToolUse:['format-file.sh','lint-changes.mjs'],
+    PostCompact:['restore-context.sh'],
+    SessionStart:['load-context.sh','check-env.sh'],
+    UserPromptSubmit:['scan-prompt.mjs','attach-context.sh'],
+    Stop:['verify-tests.sh','notify.mjs'],
+    SessionEnd:['save-summary.mjs','clean-cache.sh'],
+    PreCompact:['backup-session.sh'],
+    SubagentStart:['setup-worktree.sh'],
+    SubagentStop:['collect-results.mjs'],
+    Notification:['desktop-alert.sh']
+  };
+  const rows = Object.entries(events).flatMap(([name,scripts]) =>
+    scripts.map(file => ({name,command:(file.endsWith('mjs')?'node ':'bash ')+'hooks/'+file})));
+  return ['Codex','Claude Code'].flatMap((provider,index) =>
+    rows.slice(0,index?16:19).map((item,i)=>({
+      ...item,id:++serial,provider,scope:i===8?'项目本地':i%3===1?'项目级':'用户级',on:i!==5,locked:i===9
+    })));
+}
+function reset() {
+  serial = 0;
+  collections = {skills:demoSkills(),mcp:demoServers(),hooks:demoHooks()};
+  states = {};
+  for (const key of keys) states[key] = {
+    tab:key==='mcp'?'Codex':'全部', filter:'全部', q:'', collapsed:new Set(),
+    open:key==='mcp' ? collections.mcp[1].id : null
+  };
+  logs = ['已读取 4 个 Codex 服务器配置','cua-driver 已连接，发现 3 个工具','mobbin 等待授权'];
+}
+reset();
+const statusNames = {connected:'已连接',pending:'待授权',failed:'连接失败',disabled:'已停用'};
+const stateOf = row => row.on ? row.status : 'disabled';
+const pathOf = row => (row.scope==='仓库'?'./.agents/skills/':'~/.agents/skills/')+row.name+'/SKILL.md';
+const tabOf = (key,item) => key==='skills'?item.scope:item.provider;
+const filterOf = (key,item) => key==='skills'?(item.on?'已启用':'已停用'):key==='mcp'?statusNames[stateOf(item)]:item.scope;
+const defaults = {skills:'全部状态',mcp:'全部状态',hooks:'全部范围'};
+const filters = {skills:['已启用','已停用'],mcp:Object.values(statusNames),hooks:['用户级','项目级','项目本地']};
+function rowsFor(key, omit) {
+  const {q,tab,filter} = states[key];
+  const term = q.trim().toLowerCase();
+  return collections[key].filter(item =>
+    (omit==='tab' || tab==='全部' || tab===tabOf(key,item)) &&
+    (omit==='filter' || filter==='全部' || filter===filterOf(key,item)) &&
+    [item.name,item.detail,item.command,item.scope,item.provider,...(item.tools||[])]
+      .some(text=>text?.toLowerCase().includes(term)));
+}
+function tabs(key) {
+  const available = rowsFor(key,'tab');
+  const options = key==='skills'?['全部','用户','仓库']:key==='mcp'?['Codex','Claude Code']:['全部','Codex','Claude Code'];
+  return options.map(value=>{
+    const n = available.filter(item=>value==='全部'||value===tabOf(key,item)).length;
+    return `<button data-act="tab" data-value="${value}" aria-pressed="${states[key].tab===value}">${value}<span class="count">${n}</span></button>`;
+  }).join('');
+}
+function filterText(key) {
+  return (states[key].filter==='全部'?defaults[key]:states[key].filter)+icon('chevron-down');
+}
+function panel(key) {
+  const {q,filter} = states[key];
+  const placeholder = {skills:'搜索技能',mcp:'搜索服务器或工具',hooks:'搜索事件或命令'}[key];
+  return `<section class="panel ${key===page?'shown':''}" aria-label="${titles[key]}" data-key="${key}">
+    <header class="panel-header">
+      <div class="heading line">
+        <h2>${titles[key]}</h2>
+        ${tool('help','circle-help',titles[key]+' 说明','help')}
+        <span class="push"></span>
+        ${key==='mcp'?tool('logs','file-text',`查看日志（${logs.length}）`,'log'):''}
+        ${tool('refresh','sync','刷新'+titles[key])}
+        ${key!=='hooks'?`<button data-act="add" class="primary" aria-haspopup="menu">${icon('plus')}${key==='mcp'?'添加':'导入'}</button>`:''}
+      </div>
+      <div class="tabs line" role="group" aria-label="${key==='skills'?'来源':'提供方'}">${tabs(key)}</div>
+      <div class="search-bar line">
+        <label class="search line">${icon('search')}
+          <input type="search" placeholder="${placeholder}" aria-label="${placeholder}" value="${esc(q)}" autocomplete="off" spellcheck="false">
+          <button data-act="clear" type="button" class="tool clear" aria-label="清除搜索" ${q?'':'hidden'}>${icon('x')}</button>
+        </label>
+        <button class="select" data-act="filter" aria-haspopup="menu" aria-pressed="${filter!=='全部'}">${filterText(key)}</button>
+      </div>
+    </header>
+    <div class="scroll">${list(key)}</div>
+    <div class="summary line" aria-live="polite">${summary(key)}</div>
+  </section>`;
+}
+function desk(style) {
+  document.documentElement.classList.toggle('light',light);
+  return `<div class="desk ${style}" style="--width:${width}px">
+    <header class="review line">
+      <div class="brand line">${icon('brand')}CC GUI</div><span class="slash wide">/</span><h1 class="wide">窄栏设置</h1>
+      <span class="push"></span>
+      <span class="wide">最大栏宽</span>
+      <div class="review-tools line">
+        <div class="width line" role="group" aria-label="预览栏宽">
+          ${widths.map(w => `<button data-act="width" data-value="${w}" aria-label="${w} 像素" aria-pressed="${w===width}">${w}</button>`).join('')}
+        </div>
+        <span class="wide">px</span><span class="vline"></span>
+        ${tool('theme',light?'moon':'sun',light?'切到深色':'切到浅色')}
+        ${tool('reset','rotate-ccw','重置演示数据')}
+      </div>
+    </header>
+    <div class="panel-nav" aria-label="预览页面">${keys.map((key,i)=>`<button data-act="page" data-value="${key}" aria-pressed="${page===key}">${['Skills','MCP','Hooks'][i]}</button>`).join('')}</div>
+    <div class="preview">${keys.map(panel).join('')}</div>
+    <div class="footnote line">${icon('shield-check')}演示数据，操作仅在当前页面生效
+      <span class="tip line push"><kbd>←</kbd><kbd>→</kbd> 切换方案</span>
+    </div>
+  </div>`;
+}
+const variants = [()=>desk('compact'),()=>desk('grouped'),()=>desk('detailed')];
+
+function summary(key) {
+  const rows = rowsFor(key);
+  const enabled = rows.filter(r=>r.on).length;
+  const connected = rows.filter(r=>stateOf(r)==='connected').length;
+  return `<span>共 ${rows.length} 项</span><span class="push"></span>${key==='mcp'
+    ? `<span>${connected} 已连接</span><span>${rows.length-connected} 未连接</span>`
+    : `<span>${enabled} 已启用</span><span>${rows.length-enabled} 已停用</span>`}`;
+}
+function list(key) {
+  const rows = rowsFor(key);
+  const s = states[key];
+  if (!rows.length) return `<div class="empty">${icon('search')}没有匹配的条目<button data-act="all" class="primary">清除筛选</button></div>`;
+  const grouped = current===1;
+  if (!grouped && key!=='hooks') return rows.map(row=>entry(key,row)).join('');
+  const groups = new Map();
+  // Show repository overrides before a potentially long list of user skills.
+  if (key==='skills') rows.sort((a,b)=>Number(b.scope==='仓库')-Number(a.scope==='仓库'));
+  for (const item of rows) {
+    const group = !grouped ? item.provider : key==='skills'?item.scope:key==='mcp'?statusNames[stateOf(item)]:item.name;
+    if (!groups.has(group)) groups.set(group,[]);
+    groups.get(group).push(item);
+  }
+  return Array.from(groups,([group,items])=>{
+    const folded = s.collapsed.has(group);
+    return `<div class="group line">
+      <button class="fold" data-act="fold" data-value="${esc(group)}" aria-expanded="${!folded}">${icon('chevron-right')}${esc(group)}<span class="count">${items.length}</span></button>
+      ${group==='Codex'?tool('preference','info','Codex 启用偏好说明'):''}
+    </div>${folded?'':items.map(row=>entry(key,row)).join('')}`;
+  }).join('');
+}
+function entry(key,item) {
+  const {name,on,scope,id,provider,locked} = item;
+  const expanded = states[key].open === id;
+  const grouped = current===1;
+  const detailed = current===2;
+  const server = key==='mcp';
+  const hook = key==='hooks';
+  const status = stateOf(item);
+  const glyph = hook ? provider==='Codex'?'square-terminal':'zap' : scope==='仓库'?'folder-git':'folder';
+  const lead = server ? `<span class="lead status ${status}" title="${statusNames[status]}" aria-label="${statusNames[status]}"></span>` :
+    `<span class="lead">${icon(glyph)}<span class="arrow">${icon('chevron-right')}</span></span>`;
+  const label = hook&&grouped?item.command.replace(/^(bash|node) hooks\//,''):name;
+  const note = grouped?(hook?provider:''):(server?statusNames[status]:scope);
+  const sub = hook && !grouped ? item.command : !detailed ? '' :
+    server ? item.transport+' · '+(status==='connected'?item.tools.length+' 个工具':item.command) : pathOf(item);
+  const title = [name,hook?item.command:server?item.detail:pathOf(item)].join('\n');
+  const detailId = 'detail-'+id;
+  return `<article class="entry${expanded?' open':''}${on?'':' off'}" data-id="${id}">
+    <div class="row line">
+      <button class="identity" data-act="open" aria-expanded="${expanded}" ${expanded?`aria-controls="${detailId}"`:''} title="${esc(title)}">
+        ${lead}
+        <span class="copy">
+          <span class="line">
+            <span class="name ellipsis ${grouped&&hook?'code':''}">${esc(label)}</span>
+            ${note?`<span class="meta ${server?status:''}">${note}</span>`:''}
+          </span>
+          ${sub?`<code class="description ellipsis">${esc(sub)}</code>`:''}
+        </span>
+      </button>
+      ${server?tool('more','more-horizontal','更多操作 · '+name,'more'):''}
+      ${locked?tool('locked','lock-keyhole','只读 · '+name,'toggle'):
+        `<button class="toggle" role="switch" aria-label="${esc(name+(hook?' · '+item.command:''))}" aria-checked="${on}" title="${on?'停用':'启用'} ${esc(name)}" data-act="toggle"><span></span></button>`}
+    </div>
+    ${expanded?`<div id="${detailId}" class="details">${details(key,item)}</div>`:''}
+  </article>`;
+}
+function details(key,item) {
+  const server = key==='mcp';
+  const hook = key==='hooks';
+  const status = stateOf(item);
+  const action = (op,glyph,text) => `<button data-act="${op}" class="${op==='delete'?'danger':''}">${icon(glyph)}${text}</button>`;
+  let content;
+  if (server) {
+    content = `<p>${esc(item.detail)}</p>
+      <dl><dt>传输方式</dt><dd>${item.transport}</dd><dt>${item.transport==='HTTP'?'服务':'命令'}</dt><dd>${esc(item.command)}</dd>
+      <dt>连接状态</dt><dd>${statusNames[status]}</dd></dl>`;
+    if (status==='connected') content += `<div class="tools">${item.tools.map(tool=>`<span>${esc(tool)}</span>`).join('')}</div>`;
+    if (status==='pending') content += '<p class="warn">等待授权，当前无法调用工具。</p>';
+    if (status==='failed') content += '<p class="warn">连接失败，请检查启动命令后重试。</p>';
+  } else if (hook) {
+    content = `<p>${esc(item.name)} · ${item.provider} · ${item.scope}</p><code>${esc(item.command)}</code>`;
+    if (item.provider==='Codex') content += '<p class="info">开关只修改启用偏好。实际执行还受信任设置、功能开关和策略限制。</p>';
+    if (item.locked) content += '<p class="warn">此配置来自链接文件，只能查看。</p>';
+  } else {
+    content = `<p>${esc(item.detail)}</p><code>${esc(pathOf(item))}</code>`;
+  }
+  return content + `<div class="actions">
+    ${action('preview','play-circle','预览')}
+    ${item.locked?'':action('edit','pencil-line',hook?'编辑源文件':'编辑')}
+    ${server?action('copy','copy','复制'):''}
+    ${hook?'':action('delete','trash','删除')}
+  </div>`;
+}
+
+function update(key,top=false) {
+  const root = $('[data-key="'+key+'"]');
+  const s = states[key];
+  const scroll = $('.scroll',root);
+  const scrollTop = scroll.scrollTop;
+  const focused = document.activeElement;
+  const focusedId = focused.closest('[data-id]')?.dataset.id;
+  const action = focused.dataset.act;
+  $('.tabs',root).innerHTML = tabs(key);
+  $('.clear',root).hidden = !s.q;
+  const search = $('input',root);
+  if (search.value!==s.q) search.value = s.q;
+  const filter = $('.select',root);
+  filter.innerHTML = filterText(key);
+  filter.setAttribute('aria-pressed',s.filter!=='全部');
+  scroll.innerHTML = list(key);
+  $('.summary',root).innerHTML = summary(key);
+  scroll.scrollTop = top?0:scrollTop;
+  if (!focused.isConnected && action) {
+    const area = focusedId?$('[data-id="'+focusedId+'"]',root):root;
+    const target = area && [...area.querySelectorAll('[data-act]')].find(el =>
+      el.dataset.act===action && el.dataset.value===focused.dataset.value);
+    (target||search).focus({preventScroll:true});
+  }
+}
+function notify(message) {
+  const toast = $('.toast');
+  toast.textContent = message;
+  toast.hidden = false;
+  clearTimeout(notify.timer);
+  notify.timer = setTimeout(()=>toast.hidden=true,1700);
+}
+let anchor;
+function dismiss() {
+  menu.hidden = true;
+  anchor?.setAttribute('aria-expanded','false');
+  anchor = null;
+}
+function popup(button,choices,choose) {
+  if (anchor===button) return dismiss();
+  dismiss();
+  anchor = button;
+  button.setAttribute('aria-expanded','true');
+  menu.innerHTML = choices.map(([name,glyph,chosen,count],i)=>
+    `<button role="menuitem" data-i="${i}" class="${chosen?'selected':name==='删除'?'danger':''}">
+      ${glyph?icon(glyph):chosen?icon('check'):'<span class="spacer"></span>'}${esc(name)}
+      ${count==null?'':`<span class="count">${count}</span>`}
+    </button>`).join('');
+  menu.hidden = false;
+  const rect = button.getBoundingClientRect();
+  menu.style.left = Math.max(6,rect.right-menu.offsetWidth)+'px';
+  menu.style.top = (rect.bottom+menu.offsetHeight+8<innerHeight?rect.bottom+4:Math.max(4,rect.top-menu.offsetHeight-4))+'px';
+  menu.onclick = event=>{
+    const option = event.target.closest('button');
+    if (!option) return;
+    dismiss();
+    button.focus({preventScroll:true});
+    choose(choices[+option.dataset.i][0],+option.dataset.i);
+  };
+  $('button',menu).focus({preventScroll:true});
+}
+document.addEventListener('pointerdown',e=>{
+  if (!menu.hidden && !menu.contains(e.target) && !anchor?.contains(e.target)) dismiss();
+});
+document.addEventListener('focusin',e=>{
+  if (!menu.hidden && !menu.contains(e.target) && e.target!==anchor) dismiss();
+});
+window.addEventListener('resize',dismiss);
+document.addEventListener('scroll',e=>{ if (e.target!==menu) dismiss() },true);
+document.addEventListener('keydown',e=>{
+  if (dialog.open) {
+    e.stopImmediatePropagation();
+    return;
+  }
+  if (menu.hidden) return;
+  if (e.key==='Escape') {
+    anchor?.focus({preventScroll:true});
+    dismiss();
+  } else if (['ArrowDown','ArrowUp'].includes(e.key)) {
+    e.preventDefault();
+    const options = [...menu.children];
+    const i = options.indexOf(document.activeElement);
+    options[(i+(e.key==='ArrowDown'?1:-1)+options.length)%options.length].focus();
+  } else if (['ArrowLeft','ArrowRight','1','2','3','r','R'].includes(e.key)) dismiss();
+});
+
+function modal(title,content,submit,onSubmit) {
+  dialog.innerHTML = `<form>
+    <div class="line"><h3 id="dialog-title">${esc(title)}</h3>${tool('close','x','关闭','push')}</div>
+    ${content}
+    ${submit?`<footer><button type="button" data-act="close">取消</button>
+        <button type="submit" class="${submit==='删除'?'danger':''}">${submit}</button></footer>`:''}
+  </form>`;
+  dialog.setAttribute('aria-labelledby','dialog-title');
+  dialog.onclick = e=>{
+    if (e.target===dialog || e.target.closest('[data-act="close"]')) dialog.close();
+  };
+  $('form',dialog).onsubmit = e=>{
+    e.preventDefault();
+    const data = Object.fromEntries(new FormData(e.target));
+    dialog.close();
+    onSubmit(data);
+  };
+  dialog.showModal();
+  $('input,textarea,select',dialog)?.focus();
+}
+function help(key) {
+  modal(titles[key]+' 说明',{
+    skills:'<p>用户技能可在不同仓库使用，仓库技能只属于当前项目。选择名称可以查看说明、文件路径和使用示例。</p><p>按来源和启用状态组合筛选，或直接搜索技能名称与说明。</p>',
+    mcp:'<p>MCP 服务器为当前助手提供外部工具。开关控制是否启用，连接状态单独显示。已启用的服务仍可能需要授权。</p><p>选择名称查看工具和连接信息。点右侧的更多按钮可编辑、复制或删除配置。</p>',
+    hooks:'<p>Hooks 在特定事件触发时运行命令。选择条目查看完整命令和来源，锁形图标表示该配置只读。</p><p>Codex 开关只修改用户启用偏好，实际执行还受信任设置、功能开关和策略限制。</p>'
+  }[key]+'<small>当前为交互设计稿，所有更改仅在此页面内生效。</small>');
+}
+
+function showPreview(key,item) {
+  const content = {
+    skills:()=>`<p>在对话中输入技能名称，选择后添加到请求中。</p>
+      <code>/${esc(item.name)}</code><p>${esc(item.detail)}</p>`,
+    mcp:()=>`<p>助手可以通过 ${esc(item.name)} 调用它提供的工具。</p>
+      <code>${esc(item.name)} → ${esc(item.tools[0]||'连接检查')}</code>
+      <p>${stateOf(item)==='connected'?'工具已就绪，实际调用仍需满足权限要求。':'当前'+statusNames[stateOf(item)]+'，暂时无法调用。'}</p>`,
+    hooks:()=>`<p>${item.provider} 触发 ${esc(item.name)} 时，将检查启用偏好和执行权限。</p>
+      <code>${esc(item.command)}</code><p>${item.on?'满足条件时运行上面的命令。':'此 Hook 已停用。'}</p>`
+  };
+  modal('使用预览 · '+item.name,content[key]()+'<small>仅演示流程，不会执行命令。</small>');
+}
+function edit(key, item, mode='') {
+  const server = key==='mcp';
+  const hook = key==='hooks';
+  const s = states[key];
+  const add = !item || mode==='复制';
+  const field = (label,name,value,kind='input') => `<label>${label}${kind==='input'?
+    `<input required pattern=".*\\S.*" maxlength="96" name="${name}" value="${esc(value||'')}">`:
+    `<textarea required maxlength="600" name="${name}">${esc(value||'')}</textarea>`}</label>`;
+  const sample = {手动配置:['',''],从市场添加:['filesystem','node ./tools/files.mjs'],'从 Copilot 导入':['git','git-mcp']}[mode];
+  const title = hook?'编辑源文件':server?(mode||'编辑服务器'):(add?'导入技能 · '+mode:'编辑技能');
+  let content = '';
+  if (hook) {
+    content = `<p>${esc(item.name)} · ${item.provider} · ${item.scope}</p>`+
+      field('命令','command',item.command,'textarea');
+  } else if (server) {
+    content = `<small>${s.tab}${sample?.[0]?' · 已载入示例配置':''}</small>`+
+      field('服务器名称','name',sample?.[0]??(item.name+(add?'-copy':'')))+
+      field(item?.transport==='HTTP'?'服务':'启动命令','command',sample?.[1]??item.command);
+  } else {
+    content = field('技能名称','name',item?.name??'review-changes')+
+      field('说明','detail',item?.detail??'审查本次变更并列出潜在问题。','textarea');
+  }
+  modal(title,content+'<small>仅编辑本页示例，不会读取文件或写入设置。</small>',add?'添加':'保存',values=>{
+    const draft = {...item,...values};
+    if (add) {
+      draft.id = ++serial;
+      draft.on = true;
+      if (server) Object.assign(draft,{provider:s.tab,transport:item?.transport||'stdio',
+        tools:item?.tools||['list_resources'],status:item?.status||'connected',detail:item?.detail||'新增的示例服务器。'});
+      else draft.scope = mode;
+      collections[key].unshift(draft);
+      if (!server) s.tab = '全部';
+    } else Object.assign(item,values);
+    Object.assign(s,{q:'',open:draft.id,filter:'全部'});
+    s.collapsed.clear();
+    update(key,add);
+    notify(add?'已添加到演示列表':'已保存演示更改');
+  });
+}
+function remove(key,item) {
+  modal('删除配置',`<p>从演示列表移除「${esc(item.name)}」？</p>`,'删除',()=>{
+    collections[key] = collections[key].filter(row=>row.id!==item.id);
+    update(key);
+    notify('已从演示列表中移除');
+  });
+}
+function onFilter(key,button) {
+  const rows = rowsFor(key,'filter');
+  const choices = ['全部',...filters[key]].map(filter=>[
+    filter==='全部'?defaults[key]:filter,null,states[key].filter===filter,
+    rows.filter(row=>filter==='全部'||filter===filterOf(key,row)).length
+  ]);
+  popup(button,choices,(text,i)=>{
+    states[key].filter = i?text:'全部';
+    states[key].collapsed.clear();
+    update(key,true);
+  });
+}
+function addMenu(key,button) {
+  if (key==='skills') {
+    popup(button,[['导入到用户','folder'],['导入到仓库','folder-git']],(_,i)=>edit(key,null,i?'仓库':'用户'));
+  } else {
+    popup(button,[['手动配置','pencil-line'],['从市场添加','package'],['从 Copilot 导入','cloud-download']],mode=>edit(key,null,mode));
+  }
+}
+
+function handle(e) {
+  const button = e.target.closest('[data-act]');
+  if (!button) return;
+  const {act,value} = button.dataset;
+  const area = button.closest('.panel');
+  if (!area) {
+    if (act==='theme') {
+      light = !light;
+      param('theme',light?'light':'dark');
+      document.documentElement.classList.toggle('light',light);
+      button.innerHTML = icon(light?'moon':'sun');
+      button.title = light?'切到深色':'切到浅色';
+      button.setAttribute('aria-label',button.title);
+    } else if (act==='reset') {
+      reset();
+      mount(current);
+      notify('已恢复演示数据');
+    } else if (act==='width') {
+      width = +value;
+      param('view',width);
+      $('.desk').style.setProperty('--width',width+'px');
+      for (const el of $('.width').children) el.setAttribute('aria-pressed',el===button);
+    } else if (act==='page') {
+      page = value;
+      param('page',page);
+      for (const el of $('.panel-nav').children) el.setAttribute('aria-pressed',el===button);
+      for (const el of $('.preview').children) el.classList.toggle('shown',el.dataset.key===page);
+    }
+    return;
+  }
+  const key = area.dataset.key;
+  const s = states[key];
+  const id = +button.closest('.entry')?.dataset.id;
+  const item = collections[key].find(row=>row.id===id);
+  switch (act) {
+    case 'help': return help(key);
+    case 'locked': return modal('只读 Hook','<p>此配置来自链接文件，请在原文件中修改。</p>');
+    case 'preference': return modal('Codex 启用偏好','<p>开关修改 Codex 用户级启用偏好。执行时仍需满足信任设置、功能开关和策略要求。</p>');
+    case 'logs': return modal('MCP 日志',logs.map(line=>`<div class="record">${esc(line)}</div>`).join('')+'<small>仅显示本页的演示记录。</small>');
+    case 'refresh':
+      button.classList.add('busy');
+      setTimeout(()=>{
+        button.classList.remove('busy');
+        update(key);
+        notify(titles[key]+' · 已刷新演示列表');
+      },480);
+      return;
+    case 'tab':
+      s.tab = value;
+      s.collapsed.clear();
+      return update(key,true);
+    case 'filter': return onFilter(key,button);
+    case 'clear': case 'all':
+      s.q = '';
+      if (act==='all') Object.assign(s,{tab:key==='mcp'?'Codex':'全部',filter:'全部',collapsed:new Set()});
+      update(key,true);
+      return $('input',area).focus();
+    case 'fold':
+      if (s.collapsed.has(value)) s.collapsed.delete(value);
+      else s.collapsed.add(value);
+      return update(key);
+    case 'open': {
+      s.open = s.open===id?null:id;
+      update(key);
+      const opened = $('.open',area);
+      if (opened) opened.scrollIntoView({block:'nearest',inline:'nearest'});
+      return;
+    }
+    case 'toggle': {
+      item.on = !item.on;
+      const message = (item.on?'已启用 ':'已停用 ')+item.name;
+      if (key==='mcp') logs.unshift(message);
+      const keep = s.filter==='全部' && !(key==='mcp' && current===1);
+      if (keep) {
+        button.setAttribute('aria-checked',item.on);
+        button.title = (item.on?'停用 ':'启用 ')+item.name;
+        button.closest('.entry').classList.toggle('off',!item.on);
+        if (key==='mcp') {
+          const line = button.closest('.entry');
+          const sample = document.createElement('template');
+          sample.innerHTML = entry(key,item);
+          $('.identity',line).innerHTML = $('.identity',sample.content).innerHTML;
+          if (s.open===id) $('.details',line).innerHTML = details(key,item);
+        }
+        $('.summary',area).innerHTML = summary(key);
+      } else {
+        update(key);
+        notify(message);
+      }
+      if (key==='mcp') {
+        const log = $('.log',area);
+        log.title = `查看日志（${logs.length}）`;
+        log.setAttribute('aria-label', log.title);
+      }
+      return;
+    }
+    case 'add': return addMenu(key,button);
+    case 'preview': return showPreview(key,item);
+    case 'edit': return edit(key,item);
+    case 'copy': return edit(key,item,'复制');
+    case 'delete': return remove(key,item);
+    case 'more': return popup(button,[['编辑','pencil-line'],['复制','copy'],['删除','trash']],(label,i)=>{
+      if (i===2) remove(key,item);
+      else edit(key,item,i===1?'复制':'');
+    });
+  }
+}
+$('#stage').addEventListener('click',handle);
+$('#stage').addEventListener('input',e=>{
+  if (e.target.type!=='search') return;
+  const key = e.target.closest('.panel').dataset.key;
+  states[key].q = e.target.value;
+  states[key].collapsed.clear();
+  update(key,true);
+});
+
+// `variants` is an array of render functions, one per variant, in picker order.
+const stage = document.getElementById('stage');
+const picker = document.querySelector('.proto-picker');
+const highlight = picker.querySelector('.proto-picker-highlight');
+const items = [...picker.querySelectorAll('.proto-picker-item:not(.proto-picker-replay)')];
+const replay = picker.querySelector('.proto-picker-replay');
+let current = 0;
+
+function moveHighlight() {
+  const el = items[current];
+  highlight.style.width = el.offsetWidth + 'px';
+  highlight.style.transform = `translateX(${el.offsetLeft}px)`;
+}
+
+function mount(i) {
+  stage.innerHTML = '';
+  // Clear first, render next frame, so entrance animations re-run.
+  requestAnimationFrame(() => { stage.innerHTML = variants[i](); });
+}
+
+function setActive(i) {
+  if (i < 0 || i >= variants.length) return;
+  current = i;
+  items.forEach((el, j) => {
+    el.toggleAttribute('data-active', j === i);
+    if (j === i) el.setAttribute('aria-current', 'true');
+    else el.removeAttribute('aria-current');
+  });
+  moveHighlight();
+  const url = new URL(location);
+  url.searchParams.set('v', i + 1);
+  history.replaceState(null, '', url);
+  mount(i);
+}
+
+items.forEach((el, i) => el.addEventListener('click', () => setActive(i)));
+replay?.addEventListener('click', () => mount(current));
+window.addEventListener('resize', moveHighlight);
+
+document.addEventListener('keydown', (e) => {
+  if (/^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName) || e.target.isContentEditable) return;
+  if (e.metaKey || e.ctrlKey || e.altKey) return;
+  const num = parseInt(e.key, 10);
+  if (num >= 1 && num <= variants.length) setActive(num - 1);
+  else if (e.key === 'ArrowRight') setActive((current + 1) % variants.length);
+  else if (e.key === 'ArrowLeft') setActive((current - 1 + variants.length) % variants.length);
+  else if (e.key === 'r' || e.key === 'R') mount(current);
+});
+
+const requested = parseInt(new URLSearchParams(location.search).get('v'), 10);
+setActive(requested >= 1 && requested <= variants.length ? requested - 1 : 0);
+// Enable the slide only after first paint, so load doesn't animate.
+requestAnimationFrame(() => requestAnimationFrame(() => picker.setAttribute('data-ready', '')));
+
+</script>
+</body>
+</html>

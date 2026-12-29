@@ -1,3 +1,7 @@
+import InfoIcon from 'kubai-icons-react/line/icons/info';
+import FolderOpenIcon from 'kubai-icons-react/line/icons/folder-open';
+import FileIcon from 'kubai-icons-react/line/icons/file';
+import CaseSensitiveIcon from 'kubai-icons-react/line/icons/case-sensitive';
 import { useState, useEffect } from 'react';
 import styles from './style.module.less';
 import { useTranslation } from 'react-i18next';
@@ -83,7 +87,7 @@ const UiFontSection = ({
   return (
     <div className={styles.editorFontSection}>
       <div className={styles.fieldHeader}>
-        <span className="codicon codicon-symbol-text" />
+        <CaseSensitiveIcon size={16} trigger="none" />
         <label className={styles.fieldLabel} htmlFor={UI_FONT_SELECT_ID}>
           {t('settings.basic.editorFont.label')}
         </label>
@@ -110,7 +114,7 @@ const UiFontSection = ({
       {isCustomUiFontSelected && (
         <div className={styles.nodePathSection} style={NODE_PATH_SECTION_STYLE}>
           <div className={styles.fieldHeader}>
-            <span className="codicon codicon-file-media" />
+            <FileIcon size={16} trigger="none" />
             <label className={styles.fieldLabel} htmlFor={UI_FONT_CUSTOM_PATH_ID}>
               {t('settings.basic.editorFont.customPathLabel')}
             </label>
@@ -131,7 +135,7 @@ const UiFontSection = ({
               aria-label={t('settings.basic.editorFont.browse')}
               title={t('settings.basic.editorFont.browse')}
             >
-              <span className="codicon codicon-folder-opened" />
+              <FolderOpenIcon size={16} trigger="none" />
             </button>
             <button
               type="button"
@@ -146,7 +150,7 @@ const UiFontSection = ({
       )}
 
       <small className={styles.formHint}>
-        <span className="codicon codicon-info" />
+        <InfoIcon size={16} trigger="none" />
         <span>{uiFontHint}</span>
       </small>
     </div>

@@ -15,7 +15,6 @@ export interface UseServerActionsOptions {
   addToast: (message: string, type?: ToastMessage['type']) => void;
   loadServers: () => void;
   reloadNative?: () => void;
-  closeDropdown: () => void;
   t: (key: string, options?: Record<string, unknown>) => string;
 }
 
@@ -26,7 +25,6 @@ export function useServerActions({
   addToast,
   loadServers,
   reloadNative,
-  closeDropdown,
   t,
 }: UseServerActionsOptions) {
   // Dialog state
@@ -139,25 +137,22 @@ export function useServerActions({
   // Add server manually
   const handleAddManual = useCallback(() => {
     createSource.current = sourceToken;
-    closeDropdown();
     generation.current++;
     setEditingServer(null);
     setShowServerDialog(true);
-  }, [closeDropdown, sourceToken]);
+  }, [sourceToken]);
 
   // Add server from marketplace
   const handleAddFromMarket = useCallback(() => {
     createSource.current = sourceToken;
-    closeDropdown();
     setShowMarketplaceDialog(true);
-  }, [closeDropdown, sourceToken]);
+  }, [sourceToken]);
 
   // Import servers from a GitHub Copilot configuration
   const handleImportFromCopilot = useCallback(() => {
     createSource.current = sourceToken;
-    closeDropdown();
     setShowImportDialog(true);
-  }, [closeDropdown, sourceToken]);
+  }, [sourceToken]);
 
   // Persist imported servers via the same save path as handleSaveServer
   const handleImportServers = useCallback(async (importedServers: McpServer[]) => {

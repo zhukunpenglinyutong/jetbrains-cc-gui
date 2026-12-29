@@ -5,11 +5,17 @@ import com.github.claudecodegui.handler.core.HandlerContext;
 import com.github.claudecodegui.provider.codex.CodexSDKBridge;
 import com.github.claudecodegui.provider.common.MessageCallback;
 import com.github.claudecodegui.session.ClaudeSession;
-import com.google.gson.Gson;
+import com.github.claudecodegui.session.SessionExecutionState;
 import com.google.gson.JsonObject;
 import com.intellij.openapi.diagnostic.Logger;
 
-import java.util.Set;
+import java.util.concurrent.atomic.AtomicBoolean;
+
+import static com.github.claudecodegui.handler.CodexInteractionPayload.SettingsRequest;
+import static com.github.claudecodegui.handler.CodexInteractionPayload.errorResult;
+import static com.github.claudecodegui.handler.CodexInteractionPayload.nonEmpty;
+import static com.github.claudecodegui.handler.CodexInteractionPayload.parseObject;
+import static com.github.claudecodegui.handler.CodexInteractionPayload.stringValue;
 
 /**
  * Routes typed native Codex interaction decisions and control actions.
@@ -20,7 +26,6 @@ import java.util.Set;
 public class CodexInteractionHandler extends BaseMessageHandler {
 
     private static final Logger LOG = Logger.getInstance(CodexInteractionHandler.class);
-    private static final Gson GSON = new Gson();
     // Plan execution does not claim session.loading. Retain only its identity for a replacement page.
     private record PendingPlan(String epoch, String threadId, String requestId) { }
     private PendingPlan pendingPlan;
@@ -225,93 +230,39 @@ public class CodexInteractionHandler extends BaseMessageHandler {
         ClaudeSession session = this.context.getSession();
         String channelId = nonEmpty(stringValue(payload, "channelId"), session == null ? null : session.getChannelId());
         String cwd = nonEmpty(stringValue(payload, "cwd"), session == null ? null : session.getCwd());
-        JsonObject settings = payload.has("settings") && payload.get("settings").isJsonObject()
-                ? payload.getAsJsonObject("settings") : new JsonObject();
-        String permissionMode = nonEmpty(stringValue(settings, "permissionMode"),
-                nonEmpty(stringValue(payload, "permissionMode"),
-                        session == null ? null : session.getPermissionMode()));
-        JsonObject effectiveSettings = withPermissionMode(settings, permissionMode);
-        CodexSDKBridge bridge = this.context.getCodexSDKBridge();
-        if (bridge != null) {
-            java.util.concurrent.CompletableFuture
-                    .supplyAsync(() -> bridge.updateCodexSettings(channelId, cwd, effectiveSettings), CodexSDKBridge.codexControlExecutor())
-                    .whenComplete((result, failure) -> notifySettingsResult(result, failure, settings, requestId));
-        } else {
-            notifySettingsResult(errorResult("Codex bridge is unavailable"), null, settings, requestId);
-        }
+        sendSettings(channelId, cwd, session, SettingsRequest.fromPayload(payload, requestId));
     }
 
     private void handleNativeSetting(String type, String content) {
         ClaudeSession session = this.context.getSession();
         String channelId = session == null ? null : session.getChannelId();
         String cwd = session == null ? null : session.getCwd();
-        JsonObject settings = new JsonObject();
-        if ("set_codex_collaboration_mode".equals(type)) {
-            String mode = content == null ? "default" : content.trim();
-            if (!"plan".equals(mode) && !"default".equals(mode)) {
-                notifyResult(errorResult("Unsupported collaboration mode"), null);
-                return;
-            }
-            settings.addProperty("collaborationMode", mode);
-        } else if ("set_codex_approval_preset".equals(type)) {
-            String preset = content == null ? "request" : content.trim();
-            if (!Set.of("request", "auto", "sandboxed-auto", "full-access").contains(preset)) {
-                notifyResult(errorResult("Unsupported approval preset"), null);
-                return;
-            }
-            settings.addProperty("approvalPreset", preset);
-        } else {
-            JsonObject selection = parseObject(content);
-            String value = selection == null ? "" : stringValue(selection, "selection");
-            if (!Set.of("read-only", "workspace-write", "danger-full-access").contains(value)) {
-                notifyResult(errorResult("Unsupported sandbox selection"), null);
-                return;
-            }
-            settings.addProperty("sandboxSelection", value);
-            if (selection.has("source")) {
-                settings.add("sandboxSource", selection.get("source"));
-            }
+        var preference = CodexInteractionPayload.nativePreference(type, content);
+        if (preference.error() != null) {
+            notifyResult(errorResult(preference.error()), null);
+            return;
         }
-        JsonObject effectiveSettings = withPermissionMode(settings,
-                session == null ? null : session.getPermissionMode());
+        sendSettings(channelId, cwd, session, preference.request());
+    }
+
+    private void sendSettings(String channelId, String cwd, ClaudeSession session, SettingsRequest request) {
+        JsonObject settings = request.effective(session == null ? null : session.getPermissionMode());
         CodexSDKBridge bridge = this.context.getCodexSDKBridge();
         if (bridge == null) {
-            notifySettingsResult(errorResult("Codex bridge is unavailable"), null, settings, null);
+            notifySettingsResult(errorResult("Codex bridge is unavailable"), null, request);
             return;
         }
         java.util.concurrent.CompletableFuture
-                .supplyAsync(() -> bridge.updateCodexSettings(channelId, cwd, effectiveSettings), CodexSDKBridge.codexControlExecutor())
-                .whenComplete((result, failure) -> notifySettingsResult(result, failure, settings, null));
+                .supplyAsync(() -> bridge.updateCodexSettings(channelId, cwd, settings), CodexSDKBridge.codexControlExecutor())
+                .whenComplete((result, failure) -> notifySettingsResult(result, failure, request));
     }
 
-    private static JsonObject withPermissionMode(JsonObject settings, String permissionMode) {
-        JsonObject copy = settings == null ? new JsonObject() : settings.deepCopy();
-        if (permissionMode != null && !permissionMode.trim().isEmpty()) {
-            copy.addProperty("permissionMode", permissionMode.trim());
-        }
-        return copy;
-    }
-
-    private void notifySettingsResult(JsonObject result, Throwable failure, JsonObject settings, String requestId) {
+    private void notifySettingsResult(JsonObject result, Throwable failure, SettingsRequest request) {
         if (failure != null) {
             LOG.warn("[Codex] Settings update failed", failure);
             result = errorResult("Codex settings update failed");
-        } else if (result == null) {
-            result = errorResult("Codex settings update returned no acknowledgement");
         }
-        result = result.deepCopy();
-        result.addProperty("requestType", "codex_update_settings");
-        result.add("requestedSettings", settings.deepCopy());
-        if (requestId != null) {
-            result.addProperty("requestId", requestId);
-        }
-        notifyResult(result, null);
-    }
-
-    private static JsonObject errorResult(String message) {
-        JsonObject result = new JsonObject();
-        result.addProperty("error", message);
-        return result;
+        notifyResult(request.acknowledgement(result), null);
     }
 
     /** Reattach the stop control without executing the plan again, even before the first delta. */
@@ -350,7 +301,8 @@ public class CodexInteractionHandler extends BaseMessageHandler {
                 session == null ? null : session.getPermissionMode());
         PendingPlan plan = session != null && threadId != null && requestId != null
                 ? new PendingPlan(session.getRuntimeSessionEpoch(), threadId, requestId) : null;
-        var valid = controlGuard(session, channelId, threadId);
+        AtomicBoolean interrupted = new AtomicBoolean();
+        var valid = controlGuard(session, channelId, threadId, interrupted);
         if (!valid.getAsBoolean()) {
             this.notifyOperationResult(errorResult("The plan no longer belongs to the active Codex session."),
                     "execute_codex_plan", threadId, requestId);
@@ -379,12 +331,16 @@ public class CodexInteractionHandler extends BaseMessageHandler {
                 output.addProperty("error", failure.getMessage() == null
                         ? "Codex plan execution failed" : failure.getMessage());
             }
+            if (interrupted.get()) {
+                output.addProperty("outcome", "interrupted");
+            }
             this.notifyOperationResult(output, "execute_codex_plan", threadId, requestId);
         });
     }
 
     /** Snapshot on the UI thread. The daemon can take seconds to become ready. */
-    private java.util.function.BooleanSupplier controlGuard(ClaudeSession session, String channelId, String threadId) {
+    private java.util.function.BooleanSupplier controlGuard(ClaudeSession session, String channelId, String threadId,
+                                                            AtomicBoolean interrupted) {
         if (session == null) {
             return () -> true;
         }
@@ -398,11 +354,17 @@ public class CodexInteractionHandler extends BaseMessageHandler {
             String effort = session.getReasoningEffort();
             return () -> {
                 synchronized (state.getMessageStateLock()) {
-                    return context.getSession() == session && "codex".equals(session.getProvider())
-                            && session.getCodexStopRevision() == stops && state.isCurrentTurn(owner)
-                            && java.util.Objects.equals(channelId, session.getChannelId())
-                            && java.util.Objects.equals(threadId, session.getSessionId())
-                            && java.util.Objects.equals(epoch, session.getRuntimeSessionEpoch())
+                    // A stopped or detached request never ran. A changed model or supplier
+                    // is a separate rejection that the page must still explain.
+                    if (session.getCodexStopRevision() != stops || context.getSession() != session
+                            || !"codex".equals(session.getProvider())
+                            || !java.util.Objects.equals(channelId, session.getChannelId())
+                            || !java.util.Objects.equals(threadId, session.getSessionId())
+                            || !java.util.Objects.equals(epoch, session.getRuntimeSessionEpoch())) {
+                        interrupted.set(true);
+                        return false;
+                    }
+                    return state.isCurrentTurn(owner)
                             && java.util.Objects.equals(supplier, state.getSupplierId("codex"))
                             && java.util.Objects.equals(supplier, state.getRuntimeSupplierId("codex"))
                             && java.util.Objects.equals(model, session.getModel())
@@ -433,7 +395,7 @@ public class CodexInteractionHandler extends BaseMessageHandler {
         Object controlTurnOwner;
         java.util.function.BooleanSupplier valid;
         CodexSDKBridge.ControlRoute route;
-        String epoch;
+        AtomicBoolean interrupted = new AtomicBoolean();
         if (session != null) {
             synchronized (session.getState().getMessageStateLock()) {
                 if (!"codex".equals(session.getProvider()) || !java.util.Objects.equals(threadId, session.getSessionId())
@@ -451,32 +413,22 @@ public class CodexInteractionHandler extends BaseMessageHandler {
                 // background task is still preparing its daemon request.
                 callback = session.createCodexControlCallback();
                 controlTurnOwner = session.getState().getTurnOwner();
-                valid = controlGuard(session, channelId, threadId);
-                epoch = session.getState().getRuntimeSessionEpoch();
+                valid = controlGuard(session, channelId, threadId, interrupted);
                 route = currentRoute(session);
             }
         } else {
             callback = null;
             controlTurnOwner = null;
             valid = () -> true;
-            epoch = null;
             route = null;
         }
         // Same JCEF-thread rule as handleExecutePlan: keep the daemon round-trip
         // prologue off the message-dispatch thread.
         java.util.concurrent.CompletableFuture
                 .supplyAsync(() -> {
-                    if (session != null) {
-                        synchronized (session.getState().getMessageStateLock()) {
-                            if (context.getSession() != session || !session.getState().isCurrentTurn(controlTurnOwner)
-                                    || !java.util.Objects.equals(threadId, session.getSessionId())
-                                    || !java.util.Objects.equals(channelId, session.getChannelId())
-                                    || !epoch.equals(session.getState().getRuntimeSessionEpoch())
-                                    || !"codex".equals(session.getProvider()) || !route.equals(currentRoute(session))) {
-                                return java.util.concurrent.CompletableFuture.completedFuture(
-                                        errorResult("The requested Codex thread or model selection changed"));
-                            }
-                        }
+                    if (!valid.getAsBoolean()) {
+                        return java.util.concurrent.CompletableFuture.completedFuture(
+                                errorResult("The requested Codex thread, supplier or model selection changed"));
                     }
                     return "codex_compact".equals(type)
                             ? bridge.compactCodex(channelId, cwd, threadId, callback, route, valid)
@@ -488,6 +440,11 @@ public class CodexInteractionHandler extends BaseMessageHandler {
                             && java.util.Objects.equals(threadId, session.getSessionId())) {
                         synchronized (session.getState().getMessageStateLock()) {
                             if (session.getState().isCurrentTurn(controlTurnOwner)) {
+                                if (interrupted.get()) {
+                                    var state = session.getState();
+                                    state.getExecutionState().finish(state.executionTurnForOwner(controlTurnOwner),
+                                            SessionExecutionState.Outcome.CANCELLED);
+                                }
                                 session.setCodexControlWaiting(false);
                             }
                         }
@@ -500,6 +457,9 @@ public class CodexInteractionHandler extends BaseMessageHandler {
                             cause = cause.getCause();
                         }
                         response.addProperty("error", cause.getMessage() == null ? "Codex operation failed" : cause.getMessage());
+                    }
+                    if (interrupted.get()) {
+                        response.addProperty("outcome", "interrupted");
                     }
                     this.notifyOperationResult(response, type, threadId, requestId);
                 });
@@ -555,24 +515,6 @@ public class CodexInteractionHandler extends BaseMessageHandler {
         if (interactionKey != null) {
             result.addProperty("interactionKey", interactionKey);
         }
-        callJavaScript("onCodexInteractionResponse", escapeJs(GSON.toJson(result)));
-    }
-
-    private static JsonObject parseObject(String content) {
-        try {
-            return content == null || content.trim().isEmpty()
-                    ? new JsonObject() : GSON.fromJson(content, JsonObject.class);
-        } catch (Exception e) {
-            return null;
-        }
-    }
-
-    private static String stringValue(JsonObject object, String name) {
-        return object != null && object.has(name) && !object.get(name).isJsonNull()
-                ? object.get(name).getAsString() : null;
-    }
-
-    private static String nonEmpty(String preferred, String fallback) {
-        return preferred == null || preferred.trim().isEmpty() ? fallback : preferred;
+        callJavaScript("onCodexInteractionResponse", escapeJs(CodexInteractionPayload.serialize(result)));
     }
 }

@@ -1,38 +1,56 @@
+import ChevronLeft from 'kubai-icons-react/line/icons/chevron-left';
+import ChevronRight from 'kubai-icons-react/line/icons/chevron-right';
+import SettingsIcon from 'kubai-icons-react/line/icons/settings';
+import MonitorIcon from 'kubai-icons-react/line/icons/monitor';
+import LayoutGridIcon from 'kubai-icons-react/line/icons/layout-grid';
+import ChartColumnIncreasingIcon from 'kubai-icons-react/line/icons/chart-column-increasing';
+import NotebookPenIcon from 'kubai-icons-react/line/icons/notebook-pen';
+import SparklesIcon from 'kubai-icons-react/line/icons/sparkles';
+import GitCommitIcon from 'kubai-icons-react/line/icons/git-commit';
+import BotIcon from 'kubai-icons-react/line/icons/bot';
+import BookOpenIcon from 'kubai-icons-react/line/icons/book-open';
+import ServerIcon from 'kubai-icons-react/line/icons/server';
+import ZapIcon from 'kubai-icons-react/line/icons/zap';
+import ShieldCheckIcon from 'kubai-icons-react/line/icons/shield-check';
+import MoreHorizontalIcon from 'kubai-icons-react/line/icons/more-horizontal';
+import MessagesSquareIcon from 'kubai-icons-react/line/icons/messages-square';
+import PawIcon from 'kubai-icons-react/line/icons/paw';
 import styles from './style.module.less';
 import type { KeyboardEvent } from 'react';
 import { useTranslation } from 'react-i18next';
 import Tooltip from 'antd/es/tooltip';
 
-export type SettingsTab = 'basic' | 'providers' | 'dependencies' | 'usage' | 'permissions' | 'promptEnhancer' | 'commit' | 'mcp' | 'agents' | 'prompts' | 'skills' | 'hooks' | 'other' | 'community';
+export type SettingsTab = 'basic' | 'providers' | 'dependencies' | 'usage' | 'permissions' | 'promptEnhancer' | 'commit' | 'mcp' | 'agents' | 'prompts' | 'skills' | 'hooks' | 'other' | 'community' | 'pets';
 
 interface SidebarItem {
   key: SettingsTab;
-  icon: string;
+  icon: typeof SettingsIcon;
   labelKey: string; // Changed to i18n translation key
 }
 
-const sidebarGroups: { key: string; items: SidebarItem[] }[] = [
+export const sidebarGroups: { key: string; items: SidebarItem[] }[] = [
   { key: 'connection', items: [
-    { key: 'basic', icon: 'codicon-settings-gear', labelKey: 'settings.basic.title' },
-    { key: 'providers', icon: 'codicon-vm-connect', labelKey: 'settings.providers' },
-    { key: 'dependencies', icon: 'codicon-extensions', labelKey: 'settings.dependencies' },
-    { key: 'usage', icon: 'codicon-graph', labelKey: 'settings.usage' },
+    { key: 'basic', icon: SettingsIcon, labelKey: 'settings.basic.title' },
+    { key: 'providers', icon: MonitorIcon, labelKey: 'settings.providers' },
+    { key: 'dependencies', icon: LayoutGridIcon, labelKey: 'settings.dependencies' },
+    { key: 'usage', icon: ChartColumnIncreasingIcon, labelKey: 'settings.usage' },
   ] },
   { key: 'prompts', items: [
-    { key: 'prompts', icon: 'codicon-notebook', labelKey: 'settings.prompts' },
-    { key: 'promptEnhancer', icon: 'codicon-sparkle', labelKey: 'settings.promptEnhancer.title' },
-    { key: 'commit', icon: 'codicon-git-commit', labelKey: 'settings.commit.title' },
+    { key: 'prompts', icon: NotebookPenIcon, labelKey: 'settings.prompts' },
+    { key: 'promptEnhancer', icon: SparklesIcon, labelKey: 'settings.promptEnhancer.title' },
+    { key: 'commit', icon: GitCommitIcon, labelKey: 'settings.commit.title' },
   ] },
   { key: 'extensions', items: [
-    { key: 'agents', icon: 'codicon-robot', labelKey: 'settings.agents' },
-    { key: 'skills', icon: 'codicon-book', labelKey: 'settings.skills' },
-    { key: 'mcp', icon: 'codicon-server', labelKey: 'settings.mcp' },
-    { key: 'hooks', icon: 'codicon-symbol-event', labelKey: 'settings.hooks.title' },
-    { key: 'permissions', icon: 'codicon-shield', labelKey: 'settings.permissions' },
+    { key: 'agents', icon: BotIcon, labelKey: 'settings.agents' },
+    { key: 'skills', icon: BookOpenIcon, labelKey: 'settings.skills' },
+    { key: 'mcp', icon: ServerIcon, labelKey: 'settings.mcp' },
+    { key: 'hooks', icon: ZapIcon, labelKey: 'settings.hooks.title' },
+    { key: 'permissions', icon: ShieldCheckIcon, labelKey: 'settings.permissions' },
   ] },
   { key: 'maintenance', items: [
-    { key: 'other', icon: 'codicon-ellipsis', labelKey: 'settings.other.title' },
-    { key: 'community', icon: 'codicon-comment-discussion', labelKey: 'settings.community' },
+    { key: 'other', icon: MoreHorizontalIcon, labelKey: 'settings.other.title' },
+    { key: 'community', icon: MessagesSquareIcon, labelKey: 'settings.community' },
+    { key: 'pets', icon: PawIcon, labelKey: 'preview.groups.pets' },
   ] },
 ];
 
@@ -78,9 +96,11 @@ const SettingsSidebar = ({
         onClick={activateItem}
         onKeyDown={handleKeyDown}
         aria-label={label}
+        data-settings-tab={item.key}
+        aria-current={currentTab === item.key ? 'page' : undefined}
         aria-disabled={isDisabled}
       >
-        <span className={`codicon ${item.icon}`} />
+        <item.icon trigger="parent" size={16} />
         <span className={styles.sidebarItemText}>{label}</span>
       </div>
     );
@@ -93,7 +113,7 @@ const SettingsSidebar = ({
         placement="right"
         color="var(--dropdown-bg)"
         // antd cannot parse a CSS variable and picks white text, which vanishes on the light theme's background.
-        styles={{ container: { color: 'var(--text-primary)' } }}
+        styles={{ root: { pointerEvents: 'none' }, container: { color: 'var(--text-primary)', pointerEvents: 'none' } }}
         mouseEnterDelay={0.15}
         destroyOnHidden
       >
@@ -118,7 +138,7 @@ const SettingsSidebar = ({
         onClick={onToggleCollapse}
         title={isCollapsed ? t('settings.sidebar.expand') : t('settings.sidebar.collapse')}
       >
-        <span className={`codicon ${isCollapsed ? 'codicon-chevron-right' : 'codicon-chevron-left'}`} />
+        {isCollapsed ? <ChevronRight size={16} trigger="parent" /> : <ChevronLeft size={16} trigger="parent" />}
       </div>
     </div>
   );

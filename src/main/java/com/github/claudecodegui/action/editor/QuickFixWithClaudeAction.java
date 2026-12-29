@@ -264,8 +264,8 @@ public class QuickFixWithClaudeAction extends AnAction implements DumbAware {
         String tabName = ClaudeSDKToolWindow.getNextTabName(toolWindow);
         Content content = contentFactory.createContent(quickFixWindow.getContent(), tabName, false);
         content.setCloseable(true);
-        quickFixWindow.setParentContent(content);
         toolWindow.getContentManager().addContent(content);
+        quickFixWindow.setParentContent(content);
         toolWindow.getContentManager().setSelectedContent(content);
         toolWindow.show(null);
 

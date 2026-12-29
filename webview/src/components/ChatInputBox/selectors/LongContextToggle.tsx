@@ -1,3 +1,4 @@
+import { PreviewTrigger } from '../../settings/preview/SettingRow';
 import { useTranslation } from 'react-i18next';
 import Switch from 'antd/es/switch';
 import { modelSupports1MContext } from '../types';
@@ -7,11 +8,6 @@ const TOGGLE_BASE_STYLE: React.CSSProperties = {
   alignItems: 'center',
   gap: '4px',
   marginLeft: '4px',
-};
-
-const LABEL_BASE_STYLE: React.CSSProperties = {
-  fontSize: '11px',
-  fontWeight: 500,
 };
 
 interface LongContextToggleProps {
@@ -42,11 +38,6 @@ export const LongContextToggle = ({
     opacity: supports1M ? 1 : 0.5,
   };
 
-  const labelStyle: React.CSSProperties = {
-    ...LABEL_BASE_STYLE,
-    color: displayEnabled ? 'var(--text-link-active)' : 'var(--text-secondary)',
-  };
-
   return (
     <div
       className="long-context-toggle"
@@ -56,12 +47,8 @@ export const LongContextToggle = ({
         : t('models.longContext.tooltipDisabled')
       }
     >
-      <span
-        style={labelStyle}
-      >
-        {t('models.longContext.label')}
-      </span>
-      <Switch
+      <PreviewTrigger id="context" label={t('models.longContext.label')} />
+      <Switch aria-label={t('models.longContext.label')}
         size="small"
         checked={displayEnabled}
         disabled={!supports1M}

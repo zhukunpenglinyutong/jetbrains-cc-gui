@@ -5,6 +5,7 @@ import com.github.claudecodegui.provider.codex.CodexSDKBridge;
 import com.github.claudecodegui.provider.common.MessageCallback;
 import com.github.claudecodegui.provider.common.SDKResult;
 import com.github.claudecodegui.session.ClaudeSession;
+import com.github.claudecodegui.session.SessionExecutionState;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import org.junit.Test;
@@ -60,6 +61,109 @@ public class CodexInteractionHandlerTest {
         handler.replayPendingPlan();
         assertTrue(callbacks.results.isEmpty());
         assertEquals(1, starts.get());
+    }
+
+    @Test
+    public void invalidNativeChoicesReturnOnlyTheValidationError() {
+        RecordingJs callbacks = new RecordingJs();
+        CodexInteractionHandler handler = new CodexInteractionHandler(
+                new HandlerContext(null, null, null, null, callbacks));
+        String[][] cases = {
+                {"set_codex_collaboration_mode", "invalid", "Unsupported collaboration mode"},
+                {"set_codex_approval_preset", "always", "Unsupported approval preset"},
+                {"set_codex_sandbox_selection", "{\"selection\":\"missing\"}", "Unsupported sandbox selection"}
+        };
+
+        for (String[] example : cases) {
+            assertTrue(handler.handle(example[0], example[1]));
+            assertEquals(1, callbacks.results.size());
+            JsonObject response = callbacks.results.remove();
+            assertEquals(example[2], response.get("error").getAsString());
+            assertEquals(1, response.size());
+        }
+    }
+
+    @Test
+    public void missingSandboxSelectionsReturnOneValidationError() {
+        assertInvalidSandboxSelections(null, "", "  ", "{", "null", "{}", "{\"selection\":null}",
+                "{\"source\":\"user\"}", "{\"selection\":\"\"}", "{\"selection\":\" read-only \"}");
+    }
+
+    @Test
+    public void sandboxSelectionMustBeAStringEvenForSingleElementArrays() {
+        assertInvalidSandboxSelections("{\"selection\":[\"danger-full-access\"]}", "{\"selection\":[]}",
+                "{\"selection\":{}}", "{\"selection\":true}", "{\"selection\":1}");
+    }
+
+    private void assertInvalidSandboxSelections(String... inputs) {
+        AtomicInteger updates = new AtomicInteger();
+        CodexSDKBridge bridge = new CodexSDKBridge() {
+            @Override
+            public JsonObject updateCodexSettings(String channel, String cwd, JsonObject settings) {
+                updates.incrementAndGet();
+                return new JsonObject();
+            }
+        };
+        JsonObject expected = new JsonObject();
+        expected.addProperty("error", "Unsupported sandbox selection");
+        for (CodexSDKBridge target : new CodexSDKBridge[]{null, bridge}) {
+            RecordingJs callbacks = new RecordingJs();
+            CodexInteractionHandler handler = new CodexInteractionHandler(
+                    new HandlerContext(null, null, target, null, callbacks));
+            for (String input : inputs) {
+                assertTrue(input, handler.handle("set_codex_sandbox_selection", input));
+                assertEquals(input, expected, callbacks.results.poll());
+                assertTrue(input, callbacks.results.isEmpty());
+            }
+        }
+        assertEquals(0, updates.get());
+    }
+
+    @Test
+    public void missingBridgeAcknowledgesEachValidNativePreferenceOnce() {
+        assertUnavailable("set_codex_collaboration_mode", null, "{\"collaborationMode\":\"default\"}");
+        assertUnavailable("set_codex_collaboration_mode", " plan ", "{\"collaborationMode\":\"plan\"}");
+        assertUnavailable("set_codex_approval_preset", null, "{\"approvalPreset\":\"request\"}");
+        for (String preset : new String[]{"request", "auto", "sandboxed-auto", "full-access"}) {
+            assertUnavailable("set_codex_approval_preset", " " + preset + " ",
+                    "{\"approvalPreset\":\"" + preset + "\"}");
+        }
+        for (String selection : new String[]{"read-only", "workspace-write", "danger-full-access"}) {
+            assertUnavailable("set_codex_sandbox_selection",
+                    "{\"selection\":\"" + selection + "\",\"source\":\"user\"}",
+                    "{\"sandboxSelection\":\"" + selection + "\",\"sandboxSource\":\"user\"}");
+        }
+    }
+
+    @Test
+    public void batchAcknowledgementEchoesOnlyTheRequestedSettings() {
+        RecordingJs callbacks = new RecordingJs();
+        CodexInteractionHandler handler = new CodexInteractionHandler(
+                new HandlerContext(null, null, null, null, callbacks));
+        assertTrue(handler.handle("codex_update_settings", "{"));
+        assertTrue(callbacks.results.isEmpty());
+
+        assertTrue(handler.handle("codex_update_settings",
+                "{\"requestId\":\"r1\",\"permissionMode\":\"plan\",\"settings\":{\"approvalPreset\":\"request\"}}"));
+        assertEquals(1, callbacks.results.size());
+        JsonObject response = callbacks.results.remove();
+        assertEquals("r1", response.get("requestId").getAsString());
+        assertEquals("Codex bridge is unavailable", response.get("error").getAsString());
+        assertEquals("codex_update_settings", response.get("requestType").getAsString());
+        assertEquals(JsonParser.parseString("{\"approvalPreset\":\"request\"}"), response.get("requestedSettings"));
+    }
+
+    private void assertUnavailable(String type, String content, String expected) {
+        RecordingJs callbacks = new RecordingJs();
+        CodexInteractionHandler handler = new CodexInteractionHandler(
+                new HandlerContext(null, null, null, null, callbacks));
+        assertTrue(handler.handle(type, content));
+        assertEquals(1, callbacks.results.size());
+        JsonObject response = callbacks.results.remove();
+        assertEquals("Codex bridge is unavailable", response.get("error").getAsString());
+        assertEquals("codex_update_settings", response.get("requestType").getAsString());
+        assertEquals(JsonParser.parseString(expected), response.get("requestedSettings"));
+        assertFalse(response.has("requestId"));
     }
 
     @Test
@@ -170,6 +274,44 @@ public class CodexInteractionHandlerTest {
         }
     }
 
+    @Test
+    public void stoppedControlsAreCancelledButRouteChangesStillReportErrors() throws Exception {
+        for (String type : new String[]{"codex_compact", "codex_review"}) {
+            for (String change : new String[]{"stop", "model", "supplier", "thread"}) {
+                RecordingBridge bridge = new RecordingBridge(true);
+                RecordingJs callbacks = new RecordingJs();
+                ClaudeSession session = new ClaudeSession(null, null, bridge, null);
+                session.setProvider("codex");
+                session.setSessionInfo("root", "/workspace");
+                session.getState().setChannelId(null);
+                HandlerContext context = new HandlerContext(null, null, bridge, null, callbacks);
+                context.setSession(session);
+                new CodexInteractionHandler(context).handle(type, "{\"requestId\":\"control\"}");
+                assertTrue(bridge.started.await(5, TimeUnit.SECONDS));
+                switch (change) {
+                    case "stop" -> session.interrupt().get(5, TimeUnit.SECONDS);
+                    case "thread" -> session.setSessionInfo("different", "/workspace");
+                    case "model" -> session.setModel("another-model");
+                    case "supplier" -> session.getState().setSupplierId("codex", "other-supplier");
+                }
+                assertFalse(change, bridge.valid.getAsBoolean());
+                bridge.terminal.complete(CodexInteractionPayload.errorResult("Cancelled before dispatch"));
+                var response = callbacks.results.poll(5, TimeUnit.SECONDS);
+                assertNotNull(response);
+                if ("stop".equals(change) || "thread".equals(change)) {
+                    assertEquals("interrupted", response.get("outcome").getAsString());
+                } else {
+                    assertFalse(response.has("outcome"));
+                    assertTrue(response.has("error"));
+                }
+                if ("stop".equals(change)) {
+                    assertEquals(SessionExecutionState.Outcome.CANCELLED, session.getState().getExecutionSnapshot().outcome());
+                }
+                assertFalse(session.isBusy());
+            }
+        }
+    }
+
     /** A delayed compact terminal cannot unlock a later submission. */
     @Test
     public void leavesANewerSendAloneWhenTheControlFinishes() throws Exception {
@@ -251,7 +393,13 @@ public class CodexInteractionHandlerTest {
         assertNotNull(partialNativeUpdate);
         assertEquals("default", partialNativeUpdate.get("permissionMode").getAsString());
         assertEquals("workspace-write", partialNativeUpdate.get("sandboxSelection").getAsString());
-        assertNotNull(callbacks.results.poll(5, TimeUnit.SECONDS));
+        assertEquals("user", partialNativeUpdate.get("sandboxSource").getAsString());
+        JsonObject nativeReply = callbacks.results.poll(5, TimeUnit.SECONDS);
+        assertNotNull(nativeReply);
+        assertEquals("codex_update_settings", nativeReply.get("requestType").getAsString());
+        assertFalse(nativeReply.has("requestId"));
+        assertEquals(JsonParser.parseString("{\"sandboxSelection\":\"workspace-write\",\"sandboxSource\":\"user\"}"),
+                nativeReply.get("requestedSettings"));
 
         handler.handle("execute_codex_plan",
                 "{\"requestId\":\"plan-1\",\"threadId\":\"root\",\"planItemId\":\"plan-item\",\"planText\":\"Create a.txt\"}");
@@ -271,6 +419,7 @@ public class CodexInteractionHandlerTest {
         private final boolean deferred;
         private volatile MessageCallback callback;
         private volatile ControlRoute route;
+        private volatile java.util.function.BooleanSupplier valid;
 
         private RecordingBridge() {
             this(false);
@@ -286,6 +435,7 @@ public class CodexInteractionHandlerTest {
                                                           MessageCallback callback, ControlRoute route,
                     java.util.function.BooleanSupplier valid) {
             this.route = route;
+            this.valid = valid;
             this.operations.incrementAndGet();
             this.callback = callback;
             this.started.countDown();

@@ -1494,6 +1494,28 @@ public class CodexSDKBridge extends BaseSDKBridge {
                 CodexAppServerRequestExecutor.turnWaitExecutor());
     }
 
+    /** Check the proposed supplier in the daemon's native environment without rebinding the running turn. */
+    public CompletableFuture<JsonObject> validateSupplier(
+            String channelId, String sessionEpoch, String threadId, String cwd, String supplierId) {
+        return CompletableFuture.supplyAsync(() -> {
+            if (supplierId == null || supplierId.isBlank() || !isSupplierRuntimeAccessAllowed(supplierId)) {
+                return interactionError("Codex supplier is unavailable");
+            }
+            DaemonBridge daemon = daemonCoordinator.getDaemonBridge();
+            if (daemon == null) {
+                return interactionError("Codex app-server daemon is unavailable");
+            }
+            JsonObject params = new JsonObject();
+            String channel = safeChannelId(channelId);
+            params.addProperty("channelId", channel);
+            params.addProperty("sessionEpoch", runtimeSessionEpochs.getOrDefault(channel, sessionEpoch));
+            params.addProperty("threadId", threadId);
+            params.addProperty("cwd", cwd == null ? "" : normalizePathForNode(cwd));
+            params.addProperty("supplierId", supplierId);
+            return appServerRequestExecutor.sendReadOnlyCommand(daemon, "codex.validateSupplier", params, 18_000L);
+        }, codexControlExecutor());
+    }
+
     static long readOnlyTimeoutMillis(String method, JsonObject requestParams) {
         // Status polls need a short RPC deadline too: cancelling a CompletableFuture
         // does not interrupt supplyAsync's worker waiting on the native response.
@@ -1534,20 +1556,6 @@ public class CodexSDKBridge extends BaseSDKBridge {
     }
 
     /** Whether any chat window in this IDE currently holds a native writer for the thread. */
-    /** Reports whether a saved thread uses a native provider ID that cannot be redefined. */
-    public boolean hasReservedRecordedProvider(String threadId) {
-        if (threadId == null || threadId.isBlank()) {
-            return false;
-        }
-        try {
-            String provider = historyReader.recordedModelProvider(threadId);
-            return "openai".equals(provider) || "ollama".equals(provider) || "lmstudio".equals(provider);
-        } catch (java.io.IOException ignored) {
-            // The native resume remains authoritative when local metadata is unavailable.
-            return false;
-        }
-    }
-
     public boolean hasCodexThreadOwner(String threadId) {
         return threadId != null && CodexThreadOwnerRegistry.ownerOf(this.ownerScope, threadId) != null;
     }
@@ -1753,7 +1761,7 @@ public class CodexSDKBridge extends BaseSDKBridge {
         }
         if (!valid.getAsBoolean()) {
             CodexThreadOwnerRegistry.release(this.ownerScope, threadId, this.bridgeOwnerId);
-            return CompletableFuture.completedFuture(interactionError("The Codex operation was stopped or its session changed."));
+            return CompletableFuture.completedFuture(interactionError("The Codex thread, supplier or model selection changed."));
         }
         if (callback != null) {
             // Restoring history does not start a send, so it has no send-created subscription.

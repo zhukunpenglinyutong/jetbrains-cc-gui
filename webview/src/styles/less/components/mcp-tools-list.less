@@ -1,0 +1,171 @@
+/* ===== 工具列表样式 ===== */
+.tools-section {
+    padding: 12px 0;
+    border-top: 1px solid var(--border-primary);
+}
+
+.tools-header {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    margin-bottom: 12px;
+}
+
+.tools-title {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--text-primary);
+}
+
+.tools-title .codicon {
+    font-size: 14px;
+    color: var(--accent-primary);
+}
+
+.load-tools-btn {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    padding: 4px 10px;
+    border: 1px solid var(--border-primary);
+    border-radius: 4px;
+    background: var(--bg-secondary);
+    color: var(--text-primary);
+    cursor: pointer;
+    font-size: 11px;
+    transition: all 0.15s ease;
+}
+
+.load-tools-btn:hover {
+    background: var(--bg-hover);
+    border-color: var(--accent-primary);
+}
+
+.load-tools-btn .codicon {
+    font-size: 12px;
+}
+
+.tools-loading {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    font-size: 11px;
+    color: var(--text-secondary);
+}
+
+.tools-loading .codicon {
+    font-size: 12px;
+}
+
+.tools-error {
+    display: flex;
+    align-items: flex-start;
+    gap: 6px;
+    padding: 8px 12px;
+    border-radius: 4px;
+    background: rgba(245, 158, 11, 0.1);
+    color: var(--color-warning);
+    font-size: 12px;
+    line-height: 1.5;
+}
+
+.tools-error .codicon {
+    flex-shrink: 0;
+    font-size: 14px;
+    margin-top: 1px;
+}
+
+.tools-list {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+}
+
+.tool-item {
+    padding: 8px 12px;
+    border: 1px solid var(--border-secondary);
+    border-radius: 6px;
+    background: var(--bg-tertiary);
+    transition: all 0.15s ease;
+}
+
+.tool-item:hover {
+    border-color: var(--accent-primary);
+    background: var(--bg-hover);
+}
+
+.tool-name {
+    font-family: var(--idea-editor-font-family, monospace);
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--text-primary);
+    margin-bottom: 4px;
+}
+
+.tool-description {
+    font-size: 11px;
+    color: var(--text-secondary);
+    line-height: 1.5;
+}
+
+.tools-empty {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    padding: 16px 12px;
+    border: 1px dashed var(--border-secondary);
+    border-radius: 6px;
+    color: var(--text-tertiary);
+    font-size: 12px;
+}
+
+.tools-hint {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    padding: 16px 12px;
+    border: 1px dashed var(--border-secondary);
+    border-radius: 6px;
+    background: var(--bg-secondary);
+    color: var(--text-tertiary);
+    font-size: 12px;
+}
+
+.tools-hint .codicon {
+    font-size: 14px;
+}
+
+.tools-empty .codicon {
+    font-size: 14px;
+}
+
+/* 响应式适配 - 工具列表 */
+@media (max-width: 480px) {
+    .tools-header {
+        flex-direction: column;
+        align-items: flex-start;
+        gap: 8px;
+    }
+
+    .load-tools-btn {
+        width: 100%;
+        justify-content: center;
+    }
+
+    .tool-item {
+        padding: 6px 10px;
+    }
+
+    .tool-name {
+        font-size: 11px;
+    }
+
+    .tool-description {
+        font-size: 10px;
+    }
+}

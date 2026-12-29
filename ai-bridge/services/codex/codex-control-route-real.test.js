@@ -18,7 +18,7 @@ test('real CLI keeps manual compaction and review on the confirmed session route
   assert.ok(Array.isArray(cli) && cli.length, 'Set CODEX_CLI_TEST_COMMAND to the installed CLI');
   const tmp = await realpath(tmpdir());
   const root = await mkdtemp(join(tmp, 'ccgui-codex-route-'));
-  const home = join(root, '.codex');
+  const home = join(root, 'custom-codex-home');
   const cwd = join(root, 'workspace');
   const env = { ...process.env };
   const calls = [];
@@ -36,12 +36,12 @@ test('real CLI keeps manual compaction and review on the confirmed session route
     }
     const model = JSON.parse(Buffer.concat(chunks).toString('utf8')).model;
     const path = request.url.split('?')[0];
-    const route = expected === 'c' ? 'b' : expected === 'native-marker' ? 'default' : expected;
+    const route = ['c', 'aliases'].includes(expected) ? 'b' : expected === 'native-marker' ? 'default' : expected;
     const key = ['default', 'openai'].includes(route) ? 'fixture-global-key' : 'synthetic-' + expected;
     const marker = request.headers['x-fixture-a-only'];
     const expectedMarker = route === 'a' || expected === 'native-marker' ? 'supplier-a' : undefined;
     if (!path.startsWith('/' + route + '/') || request.headers['x-fixture-route'] !== (route === 'openai' ? undefined : route)
-        || request.headers.authorization !== 'Bearer ' + key || marker !== expectedMarker) {
+        || request.headers.authorization !== (route === 'local' ? undefined : 'Bearer ' + key) || marker !== expectedMarker) {
       mismatches.push(calls.length);
     }
     calls.push({ path, model });
@@ -86,7 +86,7 @@ test('real CLI keeps manual compaction and review on the confirmed session route
   for (const key of Object.keys(baseEnv)) if (/API_KEY|TOKEN|SECRET|AUTHORIZATION|NODE_OPTIONS/i.test(key)) delete baseEnv[key];
   const {
     codexListModelsPersistent, codexCompactPersistent, codexReviewPersistent, codexSendPersistent,
-    codexPreconnectPersistent, codexShutdownPersistentRuntimes, setCodexPristineBaseEnv,
+    codexPreconnectPersistent, codexShutdownPersistentRuntimes, codexValidateSupplierPersistent, setCodexPristineBaseEnv,
   } = await import('./persistent-codex-service.js');
   const { CodexAppServerClient } = await import('./codex-appserver-client.js');
   shutdown = codexShutdownPersistentRuntimes;
@@ -102,13 +102,17 @@ test('real CLI keeps manual compaction and review on the confirmed session route
   const nativePath = join(home, 'config.toml');
   const nativeConfig = 'review_model="' + gpt + '"\n' + config('default', gpt);
   await writeFile(nativePath, nativeConfig);
-  await writeFile(join(root, '.codemoss', 'config.json'), JSON.stringify({ codex: { current: 'a', providers: {
+  const supplierPath = join(root, '.codemoss', 'config.json');
+  const suppliers = { codex: { current: 'a', providers: {
     a: { configToml: config('a', gpt), authJson: '{"OPENAI_API_KEY":"synthetic-a"}' },
     b: { configToml: 'model_context_window=258400\nmodel_auto_compact_token_limit=235000\nreview_model="'
         + reviewModel + '"\n' + config('b', flash),
       authJson: '{"OPENAI_API_KEY":"synthetic-b"}' },
     c: { configToml: config('b', flash), authJson: '{"OPENAI_API_KEY":"synthetic-c"}' },
-  } } }));
+    aliases: { configToml: config('b', flash) + '[model_aliases]\n"' + gpt + '"="' + flash + '"\n"'
+        + flash + '"="' + reviewModel + '"\n', authJson: '{"OPENAI_API_KEY":"synthetic-aliases"}' },
+  } } };
+  await writeFile(supplierPath, JSON.stringify(suppliers));
   const request = CodexAppServerClient.prototype.request;
   const rootThreads = new Map();
   let pauseResume;
@@ -201,6 +205,32 @@ test('real CLI keeps manual compaction and review on the confirmed session route
 
   await assert.rejects(codexCompactPersistent(native), { code: 'CODEX_COMPACT_MODEL_REQUIRED' });
   assert.equal(calls.length, before + 1);
+  await completed(send(implicitReview, flash));
+
+  expected = 'aliases';
+  const aliases = { ...small, supplierId: 'aliases' };
+  await completed(send(aliases, gpt));
+  await completed(codexReviewPersistent(aliases));
+  await completed(codexCompactPersistent(aliases));
+  await completed(send(aliases));
+  assert.deepEqual(calls.slice(-4), Array(4).fill({ path: '/b/v1/responses', model: flash }));
+
+  await codexShutdownPersistentRuntimes();
+  const cliLogin = '__codex_cli_login__';
+  suppliers.codex.current = cliLogin;
+  suppliers.codex.localConfigAuthorized = true;
+  await writeFile(supplierPath, JSON.stringify(suppliers));
+  await writeFile(nativePath, config('local', gpt).replace('env_key="LOCAL_ROUTE_FIXTURE"\n', ''));
+  const local = { ...small, supplierId: cliLogin };
+  expected = 'local';
+  const beforeLocal = calls.length;
+  assert.deepEqual(await codexValidateSupplierPersistent(local), { supported: true });
+  assert.equal(calls.length, beforeLocal);
+  await completed(codexCompactPersistent(local));
+  await completed(codexReviewPersistent(local));
+  await completed(send(local));
+  assert.deepEqual(calls.slice(beforeLocal), Array(3).fill({ path: '/local/v1/responses', model: gpt }));
+  await codexShutdownPersistentRuntimes();
 
   // A named native thread can be resumed with another supplier only if its
   // effective provider table cannot carry over an exclusive native header.
@@ -210,7 +240,10 @@ test('real CLI keeps manual compaction and review on the confirmed session route
   const beforeConflict = calls.length;
   await completed(send(named, gpt));
   assert.equal(calls.length, beforeConflict + 1);
-  await assert.rejects(codexPreconnectPersistent({ ...named, threadId: rootThreads.get(gpt), supplierId: 'b' }),
+  const conflict = { ...named, threadId: rootThreads.get(gpt), supplierId: 'b' };
+  assert.deepEqual(await codexValidateSupplierPersistent(conflict),
+    { supported: false, errorCode: 'CODEX_PROVIDER_HEADERS_CONFLICT' });
+  await assert.rejects(codexPreconnectPersistent(conflict),
     { code: 'CODEX_PROVIDER_HEADERS_CONFLICT' });
   assert.equal(calls.length, beforeConflict + 1);
 
@@ -227,7 +260,13 @@ test('real CLI keeps manual compaction and review on the confirmed session route
   await codexShutdownPersistentRuntimes();
   const beforeReverse = calls.length;
   const reverse = { ...builtinThread, channelId: 'builtin-to-managed', supplierId: 'b' };
+  const validation = await codexValidateSupplierPersistent(reverse);
+  suppliers.codex.current = 'b';
+  await writeFile(supplierPath, JSON.stringify(suppliers));
+  assert.deepEqual(await codexValidateSupplierPersistent(reverse), validation);
   const switchError = await codexPreconnectPersistent(reverse).then(() => null, error => error);
+  assert.deepEqual(validation, switchError
+    ? { supported: false, errorCode: 'CODEX_PROVIDER_SWITCH_UNSUPPORTED' } : { supported: true });
   assert.equal(calls.length, beforeReverse);
   if (switchError) {
     assert.equal(switchError.code, 'CODEX_PROVIDER_SWITCH_UNSUPPORTED');
@@ -250,6 +289,7 @@ test('real CLI keeps manual compaction and review on the confirmed session route
     expected = 'openai';
     const restored = { ...builtin, channelId: managed.channelId, threadId: rootThreads.get(flash) };
     const beforeRestore = calls.length;
+    assert.deepEqual(await codexValidateSupplierPersistent(restored), { supported: true });
     await codexPreconnectPersistent(restored);
     assert.equal(calls.length, beforeRestore);
     expectNativeCompaction = true;

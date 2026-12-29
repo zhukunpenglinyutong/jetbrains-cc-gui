@@ -79,6 +79,7 @@ public class GeminiHistoryReader {
     private static final int STEP_TYPE_ERROR = 17;
     private static final int STEP_TYPE_CHECKPOINT = 23;
     private static final int STEP_TYPE_TOOL = 132;
+    private static final int STEP_STATUS_WAITING = 9;
     /** The CLI wraps a checkpoint summary in this element; the webview wants plain Markdown. */
     private static final String COMPACT_SUMMARY_OPEN = "<summary>";
     private static final String COMPACT_SUMMARY_CLOSE = "</summary>";
@@ -887,7 +888,8 @@ public class GeminiHistoryReader {
 
     private static boolean isErrorStepStatus(Object rawStatus) {
         if (rawStatus instanceof Number number) {
-            return number.intValue() >= 4;
+            int status = number.intValue();
+            return status >= 4 && status != STEP_STATUS_WAITING;
         }
         if (rawStatus instanceof String text) {
             String normalized = text.trim().toLowerCase(Locale.ROOT);

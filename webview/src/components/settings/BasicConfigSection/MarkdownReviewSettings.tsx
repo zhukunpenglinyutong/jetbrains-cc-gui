@@ -1,6 +1,8 @@
 import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { ToggleSettingSection } from './ToggleSettingSection';
+import { SettingsGroup, ToggleSetting } from '../preview/SettingRow';
+import { SendShortcutSection } from './SendShortcutSection';
+import FileText from 'kubai-icons-react/line/icons/file-text';
 import styles from './style.module.less';
 
 interface ReviewConfig { enabled: boolean; autoAddToChat: boolean; autoDeleteAffected: boolean; persist: boolean; submitShortcut: 'enter' | 'ctrlEnter' }
@@ -40,33 +42,16 @@ export function MarkdownReviewSettings() {
     window.sendToJava('set_markdown_review_config:' + JSON.stringify({ [key]: value }));
   };
 
-  return <section aria-label={t('markdownReview.settings.title')}>
-    {(['enabled', 'autoAddToChat', 'autoDeleteAffected', 'persist'] as const).map(key => <ToggleSettingSection
-      key={key}
-      icon={key === 'persist' ? 'codicon-save' : 'codicon-comment'}
-      label={t(`markdownReview.settings.${key}.label`)}
-      ariaLabel={t(`markdownReview.settings.${key}.label`)}
-      checked={config[key]}
-      disabled={pending}
-      onChange={value => change(key, value)}
-      enabledLabel={t('markdownReview.settings.on')}
-      disabledLabel={t('markdownReview.settings.off')}
-      hint={t(`markdownReview.settings.${key}.hint`)}
-    />)}
-    <div className={styles.sendShortcutSection}>
-      <label className={styles.fieldHeader} htmlFor="markdown-review-submit-shortcut">
-        <span className="codicon codicon-keyboard" aria-hidden="true" />
-        <span className={styles.fieldLabel}>{t('markdownReview.settings.submitShortcut.label')}</span>
-      </label>
-      <select id="markdown-review-submit-shortcut" className={styles.reviewShortcutSelect}
-        value={config.submitShortcut} disabled={pending}
-        onChange={event => change('submitShortcut', event.target.value as ReviewConfig['submitShortcut'])}>
-        <option value="enter">{t('markdownReview.settings.submitShortcut.enter')}</option>
-        <option value="ctrlEnter">{t('markdownReview.settings.submitShortcut.ctrlEnter')}</option>
-      </select>
-      <p className={styles.sectionDesc}>{t('markdownReview.settings.submitShortcut.hint')}</p>
-    </div>
+  const toggles = { enabled: 'review', autoAddToChat: 'draft', autoDeleteAffected: 'orphan', persist: 'keep' } as const;
+  return <SettingsGroup group="markdown" icon={FileText}>
+    {(Object.keys(toggles) as Array<keyof typeof toggles>).map(key => (
+      <ToggleSetting key={key} id={toggles[key]} ariaLabel={t(`markdownReview.settings.${key}.label`)}
+        checked={config[key]} disabled={pending} onChange={value => change(key, value)} />
+    ))}
+    <SendShortcutSection id="reviewKey" disabled={pending}
+      sendShortcut={config.submitShortcut === 'ctrlEnter' ? 'cmdEnter' : 'enter'}
+      onSendShortcutChange={key => change('submitShortcut', key === 'cmdEnter' ? 'ctrlEnter' : 'enter')} />
     {!versionSupported && <p className={styles.sectionDesc} role="note">{t('markdownReview.settings.versionRequired')}</p>}
     {error && <p role="alert">{t('markdownReview.settings.error')}</p>}
-  </section>;
+  </SettingsGroup>;
 }

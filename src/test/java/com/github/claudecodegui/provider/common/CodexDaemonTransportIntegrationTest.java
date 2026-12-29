@@ -48,6 +48,12 @@ public class CodexDaemonTransportIntegrationTest {
         Path repository = Path.of(System.getProperty("user.dir")).toAbsolutePath();
         Path home = this.folder.newFolder("home").toPath();
         Path cwd = this.folder.newFolder("workspace").toPath();
+        if ("reverse-approval".equals(scenario)) {
+            // The title generator starts a second peer with the same --trace path.
+            // Keep the approval exchange on a single writer in this test's private home.
+            Path config = Files.createDirectories(home.resolve(".codemoss"));
+            Files.writeString(config.resolve("config.json"), "{\"aiTitleGenerationEnabled\":false}");
+        }
         Path trace = home.resolve("peer-trace.ndjson");
         Path peer = repository.resolve("ai-bridge/services/codex/testing/codex-stdio-peer.js");
         AtomicReference<Process> process = new AtomicReference<>();

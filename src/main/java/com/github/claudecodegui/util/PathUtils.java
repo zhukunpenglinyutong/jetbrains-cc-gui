@@ -4,9 +4,7 @@ import com.github.claudecodegui.model.PathCheckResult;
 
 import java.io.File;
 import java.util.ArrayList;
-import java.util.HashSet;
 import java.util.List;
-import java.util.Set;
 
 /**
  * Path utility class.
@@ -244,10 +242,7 @@ public class PathUtils {
      * @return the path using forward slashes
      */
     public static String normalizeToUnix(String path) {
-        if (path == null || path.isEmpty()) {
-            return "";
-        }
-        return path.replace("\\", "/");
+        return PlatformPathSyntax.normalizeToUnix(path);
     }
 
     /**
@@ -257,14 +252,7 @@ public class PathUtils {
      * @return the path using the current platform's separator
      */
     public static String normalizeToPlatform(String path) {
-        if (path == null || path.isEmpty()) {
-            return "";
-        }
-        if (PlatformUtils.isWindows()) {
-            return path.replace("/", "\\");
-        } else {
-            return path.replace("\\", "/");
-        }
+        return PlatformPathSyntax.normalizeToPlatform(path);
     }
 
     /**
@@ -274,11 +262,7 @@ public class PathUtils {
      * @return true if the path is in Windows format
      */
     public static boolean isWindowsPath(String path) {
-        if (path == null || path.isEmpty()) {
-            return false;
-        }
-        // Check if it starts with a drive letter (e.g., C:, D:)
-        return path.matches("^[a-zA-Z]:.*");
+        return PlatformPathSyntax.isWindowsPath(path);
     }
 
     /**
@@ -288,10 +272,7 @@ public class PathUtils {
      * @return true if the path is a UNC path
      */
     public static boolean isUncPath(String path) {
-        if (path == null || path.isEmpty()) {
-            return false;
-        }
-        return path.startsWith("\\\\") || path.startsWith("//");
+        return PlatformPathSyntax.isUncPath(path);
     }
 
     /**
@@ -309,65 +290,7 @@ public class PathUtils {
      * @return the converted Windows path, or the original path
      */
     public static String convertMsysToWindowsPath(String path) {
-        if (path == null || path.isEmpty() || !PlatformUtils.isWindows()) {
-            return path;
-        }
-
-        if (isWindowsPath(path) || isUncPath(path)) {
-            return path;
-        }
-
-        // Handle tilde (home directory shorthand)
-        if (path.equals("~") || path.startsWith("~/")) {
-            String home = PlatformUtils.getHomeDirectory();
-            if (home != null && !home.isEmpty()) {
-                String expanded = path.equals("~") ? home : home + path.substring(1);
-                return normalizeToPlatform(expanded);
-            }
-        }
-
-        // All remaining conversions require a leading slash
-        if (!path.startsWith("/")) {
-            return path;
-        }
-
-        // /dev/null → NUL
-        if (path.equals("/dev/null")) {
-            return "NUL";
-        }
-
-        // Drive letter mapping: /c/... → C:\...
-        if (path.matches("^/[a-zA-Z](/.*)?$")) {
-            char driveLetter = Character.toUpperCase(path.charAt(1));
-            String remainder = path.length() > 2 ? path.substring(2) : "";
-            String windowsPath = driveLetter + ":" + (remainder.isEmpty() ? "/" : remainder);
-            return normalizeToPlatform(windowsPath);
-        }
-
-        // /home/<username>/... → %USERPROFILE%/... (Git Bash maps /home/<user> to Windows home)
-        if (path.startsWith("/home/")) {
-            String home = PlatformUtils.getHomeDirectory();
-            if (home != null && !home.isEmpty()) {
-                String afterHome = path.substring("/home/".length());
-                int slashIdx = afterHome.indexOf('/');
-                if (slashIdx < 0) {
-                    return normalizeToPlatform(home);
-                } else {
-                    return normalizeToPlatform(home + afterHome.substring(slashIdx));
-                }
-            }
-        }
-
-        // /tmp → system temp directory
-        if (path.equals("/tmp") || path.startsWith("/tmp/")) {
-            String tempDir = PlatformUtils.getTempDirectory();
-            if (!tempDir.isEmpty()) {
-                String remainder = path.length() > "/tmp".length() ? path.substring("/tmp".length()) : "";
-                return normalizeToPlatform(tempDir + remainder);
-            }
-        }
-
-        return path;
+        return PlatformPathSyntax.convertMsysToWindowsPath(path);
     }
 
     // ==================== Path Length Checks ====================
@@ -420,32 +343,7 @@ public class PathUtils {
      * @return list of temporary directory paths
      */
     public static List<String> getTempPaths() {
-        Set<String> paths = new HashSet<>();
-
-        // Primary temp directory from PlatformUtils (handles TEMP/TMP/TMPDIR/java.io.tmpdir)
-        String primaryTemp = PlatformUtils.getTempDirectory();
-        if (!primaryTemp.isEmpty()) {
-            paths.add(normalizeToUnix(primaryTemp).toLowerCase());
-        }
-
-        // java.io.tmpdir as additional fallback
-        String javaTmpDir = System.getProperty("java.io.tmpdir");
-        if (javaTmpDir != null && !javaTmpDir.isEmpty()) {
-            paths.add(normalizeToUnix(javaTmpDir).toLowerCase());
-        }
-
-        if (PlatformUtils.isWindows()) {
-            String localAppData = PlatformUtils.getEnvIgnoreCase("LOCALAPPDATA");
-            if (localAppData != null && !localAppData.isEmpty()) {
-                paths.add(normalizeToUnix(localAppData + "\\Temp").toLowerCase());
-            }
-        } else {
-            paths.add("/tmp");
-            paths.add("/var/tmp");
-            paths.add("/private/tmp"); // macOS
-        }
-
-        return new ArrayList<>(paths);
+        return TempDirectoryPaths.getTempPaths();
     }
 
     /**
@@ -455,20 +353,7 @@ public class PathUtils {
      * @return true if the path is a temp directory or is located within one
      */
     public static boolean isTempDirectory(String path) {
-        if (path == null || path.isEmpty()) {
-            return false;
-        }
-
-        String normalizedPath = normalizeToUnix(path).toLowerCase();
-        List<String> tempPaths = getTempPaths();
-
-        for (String tempPath : tempPaths) {
-            if (tempPath != null && normalizedPath.startsWith(tempPath)) {
-                return true;
-            }
-        }
-
-        return false;
+        return TempDirectoryPaths.isTempDirectory(path);
     }
 
     // ==================== Path Validation ====================

@@ -1,3 +1,4 @@
+import TypeIcon from 'kubai-icons-react/line/icons/type';
 import styles from './style.module.less';
 import { useTranslation } from 'react-i18next';
 import ListboxSelect from '../shared/ListboxSelect';
@@ -22,7 +23,7 @@ const FontSizeSection = ({ fontSizeLevel, onFontSizeLevelChange }: FontSizeSecti
   return (
     <div className={styles.fontSizeSection}>
       <div className={styles.fieldHeader}>
-        <span className="codicon codicon-text-size" />
+        <TypeIcon size={16} trigger="none" />
         <span className={styles.fieldLabel}>{t('settings.basic.fontSize.label')}</span>
       </div>
       <ListboxSelect

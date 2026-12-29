@@ -1,4 +1,5 @@
 import favoritesService from '../favorites-service.cjs';
+import { AsyncResource } from 'node:async_hooks';
 import { applyCodexFavorites, readFavoriteCodexThreads } from './codex-history-metadata.js';
 import { filterAvailableCodexThreads } from './codex-history-availability.js';
 import { buildSessionCodexConfig, resolveSessionCodexModel } from '../../config/session-supplier.js';
@@ -90,6 +91,8 @@ function sessionKeyOf(stdinData) {
   return `${channelId}::${epoch}`;
 }
 
+export { sessionKeyOf as codexSessionKey };
+
 function emitProcessLevel(obj) {
   const write = process.stdout._originalStdoutWrite;
   if (write) {
@@ -107,12 +110,13 @@ function markerLine(text) {
 }
 
 function captureOperationMarkers(operation) {
-  operation.emitter = (event) => {
+  // The app-server reader is shared, but these markers belong to this operation.
+  operation.emitter = AsyncResource.bind((event) => {
     if (typeof event === 'string') markerLine(event);
     else if (event?.marker === 'OPERATION_DONE') {
       markerLine(`[MESSAGE_END] ${JSON.stringify({ clientOperationId: event.clientOperationId })}`);
     }
-  };
+  });
 }
 
 // =============================================================================
@@ -175,12 +179,16 @@ function createPrivacyIndex(home) {
  * Get (or create) the persistent service for this chat host. A launch-config
  * fingerprint change rebuilds the service at the service's idle boundary.
  */
-function ensureSessionService(stdinData, { nativeEnvironmentDependencies = {}, forReview = false, checkRouteOnly = false, forSend = false } = {}) {
+function ensureSessionService(stdinData, {
+  nativeEnvironmentDependencies = {}, forReview = false, checkRouteOnly = false,
+  forSend = false, forCompact = false, forValidation = false,
+} = {}) {
   const sessionKey = sessionKeyOf(stdinData);
-  const existing = sessionServices.get(sessionKey);
+  const owner = sessionServices.get(sessionKey);
+  const existing = forValidation ? null : owner;
   // Controls and catalog reads carry only routing data. Preserve the launch
   // configuration captured by send until an explicit field replaces it.
-  const previousLaunch = { ...existing?.launchData };
+  const previousLaunch = { ...owner?.launchData };
   // A host request with an explicit route must not inherit the previous adapter's
   // address, credentials, or supplier. Read-only calls can omit the route.
   if (Object.hasOwn(stdinData, 'supplierId') || Object.hasOwn(stdinData, 'authMode')) {
@@ -230,7 +238,7 @@ function ensureSessionService(stdinData, { nativeEnvironmentDependencies = {}, f
 
   // An explicit override re-resolves on every launch-config change; otherwise
   // the host keeps the plan captured when it was created.
-  let cliPlan = existing?.cliPlan ?? resolveCliPlan(stdinData);
+  let cliPlan = owner?.cliPlan ?? resolveCliPlan(stdinData);
   let cliTarget = resolveCliTarget(cliPlan, existing);
   const routingFingerprint = computeCodexRuntimeFingerprint({ ...launchInputs, developerInstructions: null,
     projectDocFallbackFilenames: null });
@@ -245,12 +253,17 @@ function ensureSessionService(stdinData, { nativeEnvironmentDependencies = {}, f
   // profile. Native CLI login and managed profiles using their own native config
   // continue to honor that config. The override is never written back to disk.
   const isolatedRoute = Boolean(supplier?.extraConfig || launchInputs.apiKey || launchInputs.baseUrl);
+  // Desired settings contain a resolved model name. Only user/config inputs are aliases.
+  const rawModel = value => typeof value === 'string' ? value.trim() : '';
+  const effectiveModel = () => {
+    const explicit = rawModel(stdinData.model) || (forSend && rawModel(stdinData.collaborationMode?.settings?.model));
+    if (explicit) return resolveModel(explicit);
+    const confirmed = !routeChanged && existing?.service.desiredSettings?.model;
+    return confirmed || resolveModel(rawModel(runtime.config?.model));
+  };
   let reviewModel = routeChanged ? null : existing?.launchOptions.reviewOverride;
   if (isolatedRoute && forReview) {
-    reviewModel = resolveModel((typeof runtime.config?.review_model === 'string' && runtime.config.review_model.trim())
-      || (typeof stdinData.model === 'string' && stdinData.model.trim())
-      || (!routeChanged && existing?.service.desiredSettings?.model)
-      || (typeof runtime.config?.model === 'string' && runtime.config.model.trim()));
+    reviewModel = resolveModel(rawModel(runtime.config?.review_model)) || effectiveModel();
     if (!reviewModel) {
       throw new ClassifiedError('CODEX_REVIEW_MODEL_REQUIRED', 'Select a model before starting a Codex review.');
     }
@@ -264,15 +277,18 @@ function ensureSessionService(stdinData, { nativeEnvironmentDependencies = {}, f
       && !existing.service.canChangeRoute()) {
     throw new ClassifiedError('CODEX_ROUTE_BUSY', 'Wait for the current Codex operation before changing the supplier.');
   }
-  const modelSelectionRequired = Boolean(supplierId != null || launchInputs.apiKey || launchInputs.baseUrl
+  const modelSelectionRequired = Boolean((supplierId != null && authMode !== 'cli_login') || isolatedRoute
     || (routeChanged && (existing.launchData.supplierId != null || existing.launchOptions.apiKey
       || existing.launchOptions.baseUrl || stdinData.providerRevision !== existing.launchData.providerRevision))
     || existing?.requireSelectedModel);
-  const selectedModel = forSend && modelSelectionRequired
-    ? [stdinData.model, stdinData.collaborationMode?.settings?.model,
-      routeChanged ? null : existing?.service.desiredSettings?.model, runtime.config?.model]
-      .find(model => typeof model === 'string' && model.trim())
-    : undefined;
+  const selectedModel = (forSend || forCompact) && modelSelectionRequired ? effectiveModel() : undefined;
+  if ((forCompact || forReview) && !stdinData.threadId && !existing?.service.rootThreadId) {
+    throw new ClassifiedError('NO_THREAD', forCompact ? 'Start a Codex conversation before compacting it'
+      : 'Start a Codex conversation before reviewing it');
+  }
+  if (forCompact && modelSelectionRequired && !selectedModel) {
+    throw new ClassifiedError('CODEX_COMPACT_MODEL_REQUIRED', 'Select a model before compacting this conversation.');
+  }
   if (forSend && modelSelectionRequired && !selectedModel) {
     throw new ClassifiedError('CODEX_SEND_MODEL_REQUIRED', 'Select a model before sending to this Codex supplier.');
   }
@@ -359,13 +375,14 @@ function ensureSessionService(stdinData, { nativeEnvironmentDependencies = {}, f
     // One attempt per resolved CLI: a broken install must not fail the turn
     // while a working CLI for the same config is already known.
     startupAttempts: cliPlan.candidates.length,
-    privacyIndex: createPrivacyIndex(launchInputs.codexHome),
+    privacyIndex: forValidation ? null : createPrivacyIndex(launchInputs.codexHome),
   });
 
   // codexCommandPrefix is a test-only injection mirroring the Java-side
   // PeerCommandProvider contract: the daemon points the transport at the
   // controlled stdio peer. Production never sends this field.
   service.clientFactory = createClient;
+  if (forValidation) return { service };
 
   service.on('codex_event', (event) => emitProcessLevel(event));
   service.on('runtimeStateChanged', ({ state, runtimeGeneration, runtimePid }) => {
@@ -389,8 +406,23 @@ function ensureSessionService(stdinData, { nativeEnvironmentDependencies = {}, f
   sessionServices.set(sessionKey, { service, launchOptions, launchData, commandPrefix, cliPlan, cliTarget,
     currentCliCommand: createClient.currentCommand, nativeRuntime: runtime,
     fingerprint, routingFingerprint, createdAt: Date.now(), permissionMode: '', baseAccessSettings: {},
-    catalogReads: new Set(), pendingControls: 0 });
+    catalogReads: new Set(), pendingControls: new Set() });
   return { sessionKey, service, resolveModel, selectedModel };
+}
+
+/** Read the destination config and native thread metadata without touching the chat's live writer. */
+export async function codexValidateSupplierPersistent(stdinData) {
+  let service;
+  try {
+    ({ service } = ensureSessionService(stdinData, { forValidation: true }));
+    await service.checkResumeProvider(stdinData.threadId);
+    return { supported: true };
+  } catch (error) {
+    const known = ['CODEX_PROVIDER_SWITCH_UNSUPPORTED', 'CODEX_PROVIDER_HEADERS_CONFLICT'];
+    return { supported: false, errorCode: known.includes(error?.code) ? error.code : 'CODEX_PROVIDER_CHECK_FAILED' };
+  } finally {
+    await service?.resetRuntime({ dispose: true });
+  }
 }
 
 /**
@@ -461,10 +493,10 @@ function recordBaseAccessSettings(entry, source, selectedSandbox) {
  * danger-full-access + `never` on every platform. Divergence here is what made
  * a Full Auto session run sandboxed, so the mapping is pinned by tests.
  */
-export function buildTurnSettings(stdinData, { enforceManualReview = true,
+export function buildTurnSettings(stdinData, { enforceManualReview = true, selectedModel,
   resolveModel = model => stdinData?.supplierId ? resolveSessionCodexModel(stdinData.supplierId, model) : model } = {}) {
   const settings = {};
-  const model = resolveModel(stdinData?.model);
+  const model = selectedModel || resolveModel(stdinData?.model);
   const permissionMode = normalizePermissionMode(stdinData?.permissionMode);
   if (permissionMode) {
     if (!stdinData?.approvalPolicy) {
@@ -477,7 +509,7 @@ export function buildTurnSettings(stdinData, { enforceManualReview = true,
     }
     settings.approvalsReviewer = permissionMode === 'auto' ? 'auto_review' : 'user';
   }
-  if (stdinData?.model) {
+  if (model) {
     settings.model = model;
   }
   if (stdinData?.reasoningEffort) {
@@ -618,10 +650,7 @@ export async function codexSendPersistent(stdinData, { titleDependencies = {}, n
     || `cm-${Date.now()}`;
   const explicitPermissionMode = normalizePermissionMode(stdinData?.permissionMode);
   const effectivePermissionMode = explicitPermissionMode || entry?.permissionMode || '';
-  const unforcedTurnSettings = buildTurnSettings(
-    selectedModel ? { ...stdinData, model: selectedModel.trim() } : stdinData,
-    { enforceManualReview: false, resolveModel },
-  );
+  const unforcedTurnSettings = buildTurnSettings(stdinData, { enforceManualReview: false, resolveModel, selectedModel });
   const turnSettings = requiresManualFileReview(effectivePermissionMode)
     ? enforceFileReviewSettings({ ...(unforcedTurnSettings || {}) })
     : unforcedTurnSettings;
@@ -675,6 +704,36 @@ export async function codexSendPersistent(stdinData, { titleDependencies = {}, n
   return await operation.promise;
 }
 
+// A shared catalog or native read may outlive the command waiting for it.
+// Wake the command without cancelling that read for its other consumers.
+async function waitForCodexControl(entry, read) {
+  let wake;
+  const cancelled = new Promise(resolve => { wake = resolve; });
+  entry.pendingControls.add(wake);
+  try {
+    return await Promise.race([read(), cancelled]);
+  } finally {
+    entry.pendingControls.delete(wake);
+  }
+}
+
+function cancelPendingControls(entry) {
+  entry.lastStop = Symbol();
+  const waiting = entry.pendingControls.size > 0;
+  for (const wake of entry.pendingControls) wake();
+  // Another Stop can arrive before the waiter's finally runs.
+  entry.pendingControls.clear();
+  return waiting;
+}
+
+// Explicit shutdown itself waits in the daemon FIFO. Release any command
+// still waiting to enqueue, leaving native turns to finish as usual.
+export function cancelPendingCodexControls() {
+  for (const entry of sessionServices.values()) {
+    if (entry.pendingControls.size) cancelPendingControls(entry);
+  }
+}
+
 /** Execute one current native plan item as a fresh default-mode turn. */
 export async function codexExecutePlanPersistent(stdinData) {
   const { service, sessionKey, resolveModel } = ensureSessionService(stdinData);
@@ -699,15 +758,9 @@ export async function codexExecutePlanPersistent(stdinData) {
   const stop = entry.lastStop;
   // Verify the native latest turn as another client can replace the reviewed
   // plan while this browser still displays its earlier version.
-  let page;
-  entry.pendingControls++;
-  try {
-    page = await service.readOnly('thread/turns/list', {
-      threadId, limit: 1, sortDirection: 'desc', itemsView: 'full',
-    });
-  } finally {
-    entry.pendingControls--;
-  }
+  const page = await waitForCodexControl(entry, () => service.readOnly('thread/turns/list', {
+    threadId, limit: 1, sortDirection: 'desc', itemsView: 'full',
+  }));
   if (entry.lastStop !== stop || sessionServices.get(sessionKey) !== entry || retiredSessionServices.has(service)) {
     return { outcome: 'cancelled' };
   }
@@ -757,8 +810,8 @@ export async function codexExecutePlanPersistent(stdinData) {
   return await operation.promise;
 }
 
-function controlTurnSettings(data, service, resolveModel) {
-  const settings = buildTurnSettings(data, { resolveModel }) ?? {};
+function controlTurnSettings(data, service, resolveModel, selectedModel) {
+  const settings = buildTurnSettings(data, { resolveModel, selectedModel }) ?? {};
   if (!settings.model && !service.desiredSettings?.model) {
     const configured = service.launchOptions?.nativeConfig?.model;
     if (typeof configured === 'string' && configured.trim()) settings.model = resolveModel(configured.trim());
@@ -768,21 +821,13 @@ function controlTurnSettings(data, service, resolveModel) {
 
 /** Long operation: native compaction via the session FIFO. */
 export async function codexCompactPersistent(stdinData) {
-  const { service, resolveModel } = ensureSessionService(stdinData);
+  const { service, resolveModel, selectedModel } = ensureSessionService(stdinData, { forCompact: true });
   const threadId = stdinData?.threadId || service.rootThreadId;
-  if (!threadId) {
-    throw new ClassifiedError('NO_THREAD', 'Start a Codex conversation before compacting it');
-  }
-  const settings = controlTurnSettings(stdinData, service, resolveModel);
+  const settings = controlTurnSettings(stdinData, service, resolveModel, selectedModel);
   const model = settings?.model || service.desiredSettings?.model;
-  const entry = sessionServices.get(sessionKeyOf(stdinData));
   // A cold native restore only learns the model from thread/resume. Never
   // borrow the historical model after changing routes or binding a supplier.
   const confirmOnResume = typeof model !== 'string' || !model.trim();
-  if (confirmOnResume && (entry.requireSelectedModel || entry.launchData.supplierId
-      || entry.launchOptions.apiKey || entry.launchOptions.baseUrl)) {
-    throw new ClassifiedError('CODEX_COMPACT_MODEL_REQUIRED', 'Select a model before compacting this conversation.');
-  }
   const operation = service.enqueueOperation({
     kind: 'compact',
     threadId,
@@ -801,7 +846,7 @@ export async function codexReviewPersistent(stdinData) {
   const target = stdinData?.threadId || entry?.service.rootThreadId;
   let resume = entry?.service.threadResumes.get(target);
   if (entry && !entry.service.busy && !entry.service.queue.length
-      && (resume || entry.service.startupInFlight || entry.catalogReads.size)) {
+      && (resume || entry.service.startupInFlight || entry.catalogReads.size || entry.service.runtimeRestart)) {
     // Only the current route can wait. A different supplier must retry
     // explicitly rather than replacing the owner when initialization ends.
     ensureSessionService(stdinData, { checkRouteOnly: true });
@@ -809,30 +854,34 @@ export async function codexReviewPersistent(stdinData) {
     const revision = service.settingsRevision;
     const generation = service.runtimeGeneration;
     const stop = entry.lastStop;
-    entry.pendingControls++;
-    try {
+    const restart = service.runtimeRestart;
+    const readyClient = await waitForCodexControl(entry, async () => {
       // A catalog can start the child before the cold resume is registered.
       // Let its request finish before a review-model override rebuilds it.
-      if (entry.catalogReads.size) await Promise.allSettled(entry.catalogReads);
+      const catalog = Promise.allSettled(entry.catalogReads);
+      // The cold resume can finish (and remove its record) before model/list.
+      // Keep the specific restart's result so an unrelated reset still fails.
+      if (restart) {
+        const client = await restart;
+        await catalog;
+        return client;
+      }
+      if (entry.catalogReads.size) await catalog;
       else if (service.startupInFlight) await service.ensureRuntime();
       resume ??= service.threadResumes.get(target);
       if (resume) await resume.promise;
-    } finally {
-      entry.pendingControls--;
-    }
+      return resume ? resume.client : service.runtimeGeneration === generation ? service.client : null;
+    });
     if (entry.lastStop !== stop || retiredSessionServices.has(service)) return { outcome: 'cancelled' };
     if (sessionServices.get(key) !== entry || entry.fingerprint !== fingerprint || entry.launchData !== launchData
         || service.settingsRevision !== revision || service.state !== 'ready'
-        || (resume ? service.client !== resume.client : service.runtimeGeneration !== generation)
+        || !readyClient || service.client !== readyClient
         || (service.rootThreadId && service.rootThreadId !== target) || service.busy || service.queue.length) {
       throw new ClassifiedError('CODEX_ROUTE_BUSY', 'The Codex conversation changed while resuming.');
     }
   }
   const { service, resolveModel } = ensureSessionService(stdinData, { forReview: true });
   const threadId = stdinData?.threadId || service.rootThreadId;
-  if (!threadId) {
-    throw new ClassifiedError('NO_THREAD', 'Start a Codex conversation before reviewing it');
-  }
   const operation = service.enqueueOperation({
     kind: 'review',
     threadId,
@@ -1177,12 +1226,12 @@ export async function codexAbortTurnPersistent(stdinData) {
   // The user asked this turn to stop, so its auxiliary naming work stops too;
   // a lingering title child would otherwise keep an app-server process alive.
   const entry = sessionServices.get(sessionKeyOf(stdinData));
-  entry.lastStop = Symbol();
+  const cancelledWait = cancelPendingControls(entry);
   entry.titleAbort?.abort();
   const activeId = service.activeOperationId;
   if (!activeId) {
     const queued = service.queue[0];
-    if (!queued && entry.pendingControls) return { stopped: true, reason: 'cancelled-before-enqueue' };
+    if (!queued && cancelledWait) return { stopped: true, reason: 'cancelled-before-enqueue' };
     return queued ? service.stopOperation(queued.clientOperationId)
       : { stopped: false, reason: 'no-active-operation' };
   }
@@ -1281,7 +1330,13 @@ export async function codexReleaseThreadPersistent(stdinData) {
   const onlyIfIdle = stdinData?.onlyIfIdle === true;
   // Reject before changing registry/count/title ownership. A busy channel must
   // remain available to its active turn and to a later, non-destructive retry.
-  if (onlyIfIdle) service.assertIdleForRelease();
+  if (onlyIfIdle) {
+    if (entry.pendingControls.size) {
+      throw new ClassifiedError('SESSION_RUNNING', 'Codex session has pending work and cannot be deleted');
+    }
+    service.assertIdleForRelease();
+  }
+  cancelPendingControls(entry);
   const releasing = service.releaseThread(stdinData?.threadId || null, { onlyIfIdle });
   entry?.titleAbort?.abort();
   // An in-flight count must not keep paging (or cold-start) a runtime this
@@ -1304,6 +1359,7 @@ export async function codexResetRuntimePersistent(stdinData) {
   if (!entry) {
     return { reset: false };
   }
+  cancelPendingControls(entry);
   entry.titleAbort?.abort();
   nativeHistoryCounters.delete(entry.service);
   // A disposing reset retires the service like a release does; a plain reset
@@ -1343,6 +1399,7 @@ export function getCodexRuntimeSnapshot() {
 export async function codexShutdownPersistentRuntimes() {
   const teardowns = [];
   for (const [sessionKey, entry] of [...sessionServices]) {
+    cancelPendingControls(entry);
     entry.titleAbort?.abort();
     // Shutdown removes the host too; a count returning from startup or IO must
     // lose ownership before it can ask the retired service to start again.

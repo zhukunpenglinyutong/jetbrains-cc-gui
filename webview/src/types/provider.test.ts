@@ -1,5 +1,7 @@
+import { createHash } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import {
+  buildCodexProviderConfigToml,
   CODEX_PROVIDER_PRESETS,
   isValidCodexCustomModel,
   isValidModelPricing,
@@ -8,6 +10,29 @@ import {
   validateEnvVarEntries,
   validateCodexCustomModels,
 } from './provider';
+
+describe('provider preset serialization', () => {
+  // Pin the full ordered payloads without duplicating provider endpoints in fixtures.
+  it.each([
+    ['Claude', PROVIDER_PRESETS, 'aa9760e855beaebbfbc15a8d8b96da8e1352358e707b4fb429ed303f04504549'],
+    ['Codex', CODEX_PROVIDER_PRESETS, '126c913495aaec63662c2002a22f720eef43b8a2a86db45eaa8ede5e8e6fc415'],
+  ] as const)('preserves the complete %s preset catalog', (_, presets, expected) => {
+    expect(createHash('sha256').update(JSON.stringify(presets)).digest('hex')).toBe(expected);
+  });
+
+  it('escapes TOML values and preserves the default provider and wire API', () => {
+    const toml = buildCodexProviderConfigToml('A "quoted" name', 'path\\segment', 'first\nsecond');
+    expect(toml).toBe(String.raw`model = "first\nsecond"
+model_reasoning_effort = "high"
+model_provider = "custom"
+
+[model_providers.custom]
+base_url = "path\\segment"
+name = "A \"quoted\" name"
+requires_openai_auth = true
+wire_api = "responses"`);
+  });
+});
 
 describe('environment variable normalization', () => {
   it('uses validated names without trimming values or mutating the input', () => {

@@ -143,9 +143,12 @@ export function getMainDropdownLayout({
   }
   left = Math.max(padding, Math.min(left, viewport.width - dropdownWidth - padding));
 
+  // A resize can push the toolbar below the viewport while a menu is open.
+  // Use the same visible anchor for both placement and the list's height budget.
+  const anchorTop = Math.min(trigger.top, viewport.height);
   return {
     left,
-    bottom: viewport.height - trigger.top + gap,
-    maxHeight: Math.max(1, trigger.top - gap - padding),
+    bottom: viewport.height - anchorTop + gap,
+    maxHeight: Math.max(1, anchorTop - gap - padding),
   };
 }

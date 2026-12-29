@@ -29,6 +29,7 @@ const {
   codexReviewPersistent,
   codexCompactPersistent,
   codexPreconnectPersistent,
+  codexValidateSupplierPersistent,
   codexUpdateSettingsPersistent,
   codexRespondInteractionPersistent,
   codexSteerPersistent,
@@ -1468,6 +1469,59 @@ test('child environment and privacy scope follow the same frozen or explicit hom
   }
 });
 
+test('validation rejects unavailable metadata without replacing the existing writer', async t => {
+  const data = { channelId: 'switch-probe', threadId: 'th-test-root-0001', cwd: testCwd,
+    codexCommandPrefix: peerCommandPrefix('early-notification'), model: 'test-model' };
+  await codexPreconnectPersistent(data);
+  const snapshot = getCodexRuntimeSnapshot().sessions[0];
+  const original = CodexAppServerClient.prototype.request;
+  let reads = 0;
+  t.mock.method(CodexAppServerClient.prototype, 'request', function (method, params, options) {
+    if (method === 'thread/read') {
+      reads++;
+      return Promise.resolve({ thread: { id: params.threadId } });
+    }
+    return original.call(this, method, params, options);
+  });
+  assert.deepEqual(await codexValidateSupplierPersistent({ ...data, baseUrl: 'http://127.0.0.1:1/v1' }),
+    { supported: false, errorCode: 'CODEX_PROVIDER_CHECK_FAILED' });
+  assert.equal(reads, 1);
+  assert.equal(getCodexRuntimeSnapshot().sessionCount, 1);
+  assert.equal((await codexCompactPersistent(data)).outcome, 'completed');
+  assert.equal(getCodexRuntimeSnapshot().sessions[0].runtimeGeneration, snapshot.runtimeGeneration);
+});
+
+test('review preserves a child approval during the asynchronous ancestry check', async t => {
+  const data = { channelId: 'review-check', cwd: testCwd, codexCommandPrefix: peerCommandPrefix('child-interaction'),
+    baseUrl: 'http://127.0.0.1:1/v1', model: 'test-model' };
+  const entered = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  const request = CodexAppServerClient.prototype.request;
+  t.mock.method(CodexAppServerClient.prototype, 'request', async function (method, params, options) {
+    if (method === 'thread/read' && params.threadId === 'th-test-child-0002') {
+      entered.resolve();
+      await release.promise;
+    }
+    return request.call(this, method, params, options);
+  });
+  const parent = codexSendPersistent({ ...data, message: 'start child' },
+    { titleDependencies: { enabled: async () => false } });
+  const approvals = () => codexEvents().filter(event => event.kind === 'interactionRequested');
+  try {
+    await entered.promise;
+    assert.equal((await parent).outcome, 'completed');
+    assert.equal(approvals().length, 0);
+    await assert.rejects(codexReviewPersistent(data), { code: 'CODEX_ROUTE_BUSY' });
+  } finally {
+    release.resolve();
+  }
+  for (let i = 0; !approvals().length && i < 200; i++) await new Promise(resolve => setTimeout(resolve, 20));
+  assert.equal(approvals().length, 1);
+  const rpcId = approvals()[0].payload.rpcId;
+  assert.equal((await codexRespondInteractionPersistent({ ...data, rpcId, result: { decision: 'decline' } })).replied, true);
+  assert.equal(getCodexRuntimeSnapshot().sessions[0].runtimeGeneration, 1);
+});
+
 test('review cannot rebuild the runtime while a completed parent still owns a child approval', async () => {
   const data = { channelId: 'review-child', cwd: testCwd, codexCommandPrefix: peerCommandPrefix('child-interaction'),
     baseUrl: 'http://127.0.0.1:1/v1', model: 'test-model' };
@@ -1529,6 +1583,39 @@ for (const stop of [false, true]) {
   });
 }
 
+test('review follows the same supplier restart when resume finishes ahead of model/list', async t => {
+  const data = { channelId: 'review-slow-list', cwd: testCwd, codexCommandPrefix: peerCommandPrefix('early-notification'),
+    threadId: 'th-test-root-0001', baseUrl: 'http://127.0.0.1:1/v1', model: 'test-model' };
+  const preconnect = t.mock.method(CodexAppServerService.prototype, 'preconnect');
+  await codexPreconnectPersistent(data);
+  const runtime = preconnect.mock.calls[0].this;
+  const original = CodexAppServerClient.prototype.request;
+  const release = Promise.withResolvers();
+  let starts = 0;
+  t.mock.method(CodexAppServerClient.prototype, 'request', async function (method, params, options) {
+    if (method === 'model/list') await release.promise;
+    if (method !== 'review/start') return original.call(this, method, params, options);
+    starts++;
+    const turn = { id: 'review-after-switch', status: 'completed' };
+    setImmediate(() => this.emit('notification', { method: 'turn/completed', params: { threadId: params.threadId, turn } }));
+    return { turn };
+  });
+  const changed = { ...data, providerRevision: 'next' };
+  const catalog = codexListModelsPersistent(changed);
+  const review = codexReviewPersistent(changed);
+  try {
+    assert.equal(runtime.state, 'draining');
+    await runtime.runtimeRestart;
+    assert.equal(runtime.threadResumes.size, 0);
+    assert.equal(starts, 0);
+  } finally {
+    release.resolve();
+  }
+  await catalog;
+  assert.equal((await review).outcome, 'completed');
+  assert.equal(starts, 1);
+});
+
 test('rejects a supplier change before overwriting the initializing client', async t => {
   const original = CodexAppServerService.prototype.ensureRuntime;
   let runtime;
@@ -1561,6 +1648,9 @@ test('a cold native compact uses the resumed model but a new route cannot reuse 
       { code: 'CODEX_SEND_MODEL_REQUIRED' });
     assert.equal(getCodexRuntimeSnapshot().sessions[0].state, 'ready', 'unconfirmed send preserves the writer');
     await assert.rejects(codexCompactPersistent(changed), { code: 'CODEX_COMPACT_MODEL_REQUIRED' });
+    assert.equal(getCodexRuntimeSnapshot().sessions[0].state, 'ready', 'unconfirmed compact preserves the writer');
+    assert.equal((await codexCompactPersistent(data)).outcome, 'completed');
+    assert.equal(getCodexRuntimeSnapshot().sessions[0].runtimeGeneration, 1);
     await assert.rejects(codexSendPersistent({ ...changed, message: 'Still missing a model' }),
       { code: 'CODEX_SEND_MODEL_REQUIRED' });
     await assert.rejects(codexCompactPersistent(changed), { code: 'CODEX_COMPACT_MODEL_REQUIRED' });

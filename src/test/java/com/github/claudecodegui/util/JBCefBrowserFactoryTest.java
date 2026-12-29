@@ -1,6 +1,7 @@
 package com.github.claudecodegui.util;
 
 import com.intellij.ui.jcef.JBCefOSRHandlerFactory;
+import org.cef.browser.CefBrowser;
 import org.cef.handler.CefKeyboardHandler;
 import org.junit.Assert;
 import org.junit.Test;
@@ -384,6 +385,20 @@ public class JBCefBrowserFactoryTest {
     @Test
     public void findsOptionalBrowserClosedApiWhenPresent() {
         Assert.assertTrue(JBCefBrowserFactory.findIsClosedMethod(BrowserWithClosedApi.class).isPresent());
+    }
+
+    /** The public method on the package-private CefBrowser_N cannot be invoked from our package. */
+    @Test
+    public void queriesNonPublicBrowsersThroughThePublicCefInterface() {
+        Assert.assertSame(CefBrowser.class,
+                JBCefBrowserFactory.findIsClosedMethod(NonPublicBrowser.class).orElseThrow().getDeclaringClass());
+    }
+
+    private abstract static class NonPublicBrowser implements CefBrowser {
+        @Override
+        public boolean isClosed() {
+            return false;
+        }
     }
 
     /** Verifies older runtimes without the browser-closed API remain supported. */

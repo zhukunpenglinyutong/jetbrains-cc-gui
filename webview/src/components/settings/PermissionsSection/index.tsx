@@ -1,3 +1,4 @@
+import { PreviewTrigger } from '../preview/SettingRow';
 import { useTranslation } from 'react-i18next';
 import styles from './style.module.less';
 
@@ -30,8 +31,7 @@ const PermissionsSection = ({
 
       <div className={styles.panel}>
         <div className={styles.panelHeader}>
-          <span className="codicon codicon-shield" />
-          <span>{t('settings.permissionsPanel.codexSandboxTitle', { defaultValue: 'Codex Sandbox Mode' })}</span>
+          <PreviewTrigger id="scope" label={t('settings.permissionsPanel.codexSandboxTitle')} />
         </div>
         <p className={styles.panelDesc}>{t('settings.permissionsPanel.codexSandboxDesc', { defaultValue: 'Control system access boundaries when Codex executes commands.' })}</p>
         <small className={styles.hint}>
