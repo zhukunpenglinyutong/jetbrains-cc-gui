@@ -380,6 +380,7 @@ export function useChatInputController({
 
   useNativeEventCapture({
     editableRef,
+    promptEnhancerOpen: showEnhancerDialog,
     isComposingRef,
     lastCompositionEndTimeRef,
     sendShortcut,
@@ -455,6 +456,7 @@ export function useChatInputController({
   const promptEnhancer = {
     isOpen: showEnhancerDialog,
     isLoading: isEnhancing,
+    enterKeyRefs: { isComposingRef, lastCompositionEndTimeRef, submittedOnEnterRef, completionSelectedRef },
     originalPrompt,
     enhancedPrompt,
     feedback,

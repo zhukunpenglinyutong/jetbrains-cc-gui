@@ -326,10 +326,19 @@
 
 .prompt-enhancer-footer {
   display: flex;
+  flex-wrap: wrap;
+  flex-shrink: 0;
   justify-content: flex-end;
   gap: 10px;
   padding: 16px 20px;
   border-top: 1px solid var(--dropdown-border);
+}
+
+.prompt-enhancer-partial-warning {
+  flex-basis: 100%;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-primary);
 }
 
 .prompt-enhancer-btn {

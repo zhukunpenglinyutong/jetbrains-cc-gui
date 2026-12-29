@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next';
 interface PromptEnhancerFooterProps {
   isLoading: boolean;
   canUseEnhanced: boolean;
+  isPartial: boolean;
   onKeepOriginal: () => void;
   onUseEnhanced: () => void;
 }
@@ -14,6 +15,7 @@ interface PromptEnhancerFooterProps {
 export const PromptEnhancerFooter = ({
   isLoading,
   canUseEnhanced,
+  isPartial,
   onKeepOriginal,
   onUseEnhanced,
 }: PromptEnhancerFooterProps) => {
@@ -21,6 +23,11 @@ export const PromptEnhancerFooter = ({
 
   return (
     <div className="prompt-enhancer-footer">
+      {isPartial && (
+        <div className="prompt-enhancer-partial-warning" role="alert">
+          {t('promptEnhancer.partialResult')}
+        </div>
+      )}
       <button
         className="prompt-enhancer-btn secondary"
         onClick={onKeepOriginal}

@@ -1,6 +1,6 @@
-import { act, fireEvent, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import { useRef } from 'react';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { PromptEnhancerDialog } from './PromptEnhancerDialog';
 import { usePromptEnhancer, type EnhancedPromptPayload } from './hooks/usePromptEnhancer';
 
@@ -40,6 +40,15 @@ vi.mock('../shared/ProviderModelIcon', () => ({
   ),
 }));
 
+function createEnterKeyRefs() {
+  return {
+    submittedOnEnterRef: { current: false },
+    completionSelectedRef: { current: false },
+    isComposingRef: { current: false },
+    lastCompositionEndTimeRef: { current: 0 },
+  };
+}
+
 function EnhancerWithEditor({ onInput }: { onInput: (text: string) => void }) {
   const editableRef = useRef<HTMLDivElement>(null);
   const enhancer = usePromptEnhancer({
@@ -53,6 +62,7 @@ function EnhancerWithEditor({ onInput }: { onInput: (text: string) => void }) {
       <div ref={editableRef} role="textbox" />
       <button type="button" onClick={enhancer.handleEnhancePrompt}>Start enhancement</button>
       <PromptEnhancerDialog
+        enterKeyRefs={createEnterKeyRefs()}
         isOpen={enhancer.showEnhancerDialog}
         isLoading={enhancer.isEnhancing}
         originalPrompt={enhancer.originalPrompt}
@@ -67,10 +77,19 @@ function EnhancerWithEditor({ onInput }: { onInput: (text: string) => void }) {
 }
 
 function notifyEnhancer(payload: EnhancedPromptPayload) {
-  act(() => window.updateEnhancedPrompt?.(JSON.stringify(payload)));
+  const request = vi.mocked(window.sendToJava!).mock.calls.at(-1)?.[0];
+  const requestId: string = JSON.parse(request!.slice('enhance_prompt:'.length)).requestId;
+  act(() => window.updateEnhancedPrompt?.(JSON.stringify({ ...payload, requestId })));
 }
 
 describe('PromptEnhancerDialog', () => {
+  beforeEach(() => {
+    window.sendToJava = vi.fn();
+  });
+
+  afterEach(() => {
+    delete window.sendToJava;
+  });
   it('keeps the original editor text while streaming and after cancellation', () => {
     const onInput = vi.fn();
     render(<EnhancerWithEditor onInput={onInput} />);
@@ -107,8 +126,9 @@ describe('PromptEnhancerDialog', () => {
     notifyEnhancer({
       success: true, done: true, enhancedPrompt: 'Partial draft', error: 'Maximum output length reached',
     });
-    expect(screen.getByRole('alert').textContent).toContain('The enhanced prompt is incomplete.');
-    expect(screen.getByRole('alert').textContent).toContain('Maximum output length reached');
+    const footer = screen.getByRole('button', { name: 'Use Enhanced' }).closest('.prompt-enhancer-footer') as HTMLElement;
+    expect(within(footer).getByRole('alert').textContent).toBe('The enhanced prompt is incomplete.');
+    expect(screen.getByText('Maximum output length reached').closest('.prompt-enhancer-content')).toBeTruthy();
     const useEnhanced = screen.getByRole<HTMLButtonElement>('button', { name: 'Use Enhanced' });
     expect(useEnhanced.disabled).toBe(false);
     if (action === 'button') fireEvent.click(useEnhanced);
@@ -120,6 +140,7 @@ describe('PromptEnhancerDialog', () => {
   it('renders nothing when closed', () => {
     const { container } = render(
       <PromptEnhancerDialog
+        enterKeyRefs={createEnterKeyRefs()}
         isOpen={false}
         isLoading={false}
         originalPrompt="hi"
@@ -135,6 +156,7 @@ describe('PromptEnhancerDialog', () => {
   it('shows mode, CLI and model from usageInfo', () => {
     render(
       <PromptEnhancerDialog
+        enterKeyRefs={createEnterKeyRefs()}
         isOpen
         isLoading
         originalPrompt="rewrite this"
@@ -158,6 +180,7 @@ describe('PromptEnhancerDialog', () => {
   it('shows manual mode label when resolutionSource is manual', () => {
     render(
       <PromptEnhancerDialog
+        enterKeyRefs={createEnterKeyRefs()}
         isOpen
         isLoading={false}
         originalPrompt="x"
@@ -181,6 +204,7 @@ describe('PromptEnhancerDialog', () => {
     const onOpenSettings = vi.fn();
     render(
       <PromptEnhancerDialog
+        enterKeyRefs={createEnterKeyRefs()}
         isOpen
         isLoading={false}
         originalPrompt="x"
@@ -204,6 +228,7 @@ describe('PromptEnhancerDialog', () => {
   it('hides configure button when onOpenSettings is omitted', () => {
     render(
       <PromptEnhancerDialog
+        enterKeyRefs={createEnterKeyRefs()}
         isOpen
         isLoading={false}
         originalPrompt="x"
@@ -219,6 +244,7 @@ describe('PromptEnhancerDialog', () => {
   it('shows resolving placeholder when usageInfo is missing', () => {
     render(
       <PromptEnhancerDialog
+        enterKeyRefs={createEnterKeyRefs()}
         isOpen
         isLoading
         originalPrompt="x"

@@ -39,12 +39,9 @@ export const PromptEnhancerContent = ({
           <span className="codicon codicon-sparkle" />
           <span>{t('promptEnhancer.enhancedPrompt')}</span>
         </div>
-        {feedback && (
-          <div className="prompt-enhancer-feedback" role="alert">
-            {feedback.kind === 'warning'
-              ? <strong>{t('promptEnhancer.partialResult')}</strong>
-              : !feedback.message && t('promptEnhancer.failed')}
-            {feedback.message && <div>{feedback.message}</div>}
+        {feedback && (feedback.message || feedback.kind === 'error') && (
+          <div className="prompt-enhancer-feedback" role={feedback.kind === 'error' ? 'alert' : undefined}>
+            {feedback.message || t('promptEnhancer.failed')}
           </div>
         )}
         {feedback?.kind !== 'error' && (

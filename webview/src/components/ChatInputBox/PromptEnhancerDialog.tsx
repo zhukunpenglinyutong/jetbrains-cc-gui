@@ -4,10 +4,12 @@ import type { EnhanceFeedback, EnhanceUsageInfo } from './hooks/usePromptEnhance
 import { PromptEnhancerMeta } from './PromptEnhancerMeta';
 import { PromptEnhancerContent } from './PromptEnhancerContent';
 import { PromptEnhancerFooter } from './PromptEnhancerFooter';
+import { claimEnterPress, isEnterKey, isImeStillHoldingEnter, type EnterKeyRefs } from './utils/enterKeyGuard';
 
 interface PromptEnhancerDialogProps {
   isOpen: boolean;
   isLoading: boolean;
+  enterKeyRefs: EnterKeyRefs;
   originalPrompt: string;
   enhancedPrompt: string;
   feedback?: EnhanceFeedback | null;
@@ -26,6 +28,7 @@ interface PromptEnhancerDialogProps {
 export const PromptEnhancerDialog = ({
   isOpen,
   isLoading,
+  enterKeyRefs,
   originalPrompt,
   enhancedPrompt,
   feedback,
@@ -42,14 +45,28 @@ export const PromptEnhancerDialog = ({
   const handleKeyDown = useCallback((e: KeyboardEvent) => {
     if (e.key === 'Escape') {
       onClose();
-    } else if (e.key === 'Enter' && !e.isComposing && !e.defaultPrevented) {
-      // Let a focused dialog button handle its native keyboard activation.
-      if (e.target instanceof Element && e.target.closest('.prompt-enhancer-dialog button')) return;
-      e.preventDefault();
+    } else if (isEnterKey(e.key, e.keyCode) && !e.defaultPrevented) {
+      if (e.repeat) {
+        claimEnterPress(e, enterKeyRefs);
+        e.stopPropagation();
+        return;
+      }
+      if (isImeStillHoldingEnter('enter', enterKeyRefs, e.isComposing, false)) {
+        // Let the IME confirm while reserving the press against JCEF beforeinput.
+        enterKeyRefs.submittedOnEnterRef.current = true;
+        e.stopPropagation();
+        return;
+      }
+      // Let dialog buttons activate natively, but reserve the press from the editor.
+      if (e.target instanceof Element && e.target.closest('.prompt-enhancer-dialog button')) {
+        enterKeyRefs.submittedOnEnterRef.current = true;
+        return;
+      }
+      claimEnterPress(e, enterKeyRefs);
       e.stopPropagation();
       if (canUseEnhanced) onUseEnhanced();
     }
-  }, [onClose, onUseEnhanced, canUseEnhanced]);
+  }, [onClose, onUseEnhanced, canUseEnhanced, enterKeyRefs]);
 
   useEffect(() => {
     if (isOpen) {
@@ -98,6 +115,7 @@ export const PromptEnhancerDialog = ({
         <PromptEnhancerFooter
           isLoading={isLoading}
           canUseEnhanced={canUseEnhanced}
+          isPartial={feedback?.kind === 'warning'}
           onKeepOriginal={onKeepOriginal}
           onUseEnhanced={onUseEnhanced}
         />

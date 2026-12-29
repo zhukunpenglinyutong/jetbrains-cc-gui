@@ -13,7 +13,14 @@ vi.mock('../../contexts/UIStateContext.js', () => ({
 }));
 
 vi.mock('./ChatInputBoxHeader.js', () => ({ ChatInputBoxHeader: () => null }));
-vi.mock('./ChatInputBoxFooter.js', () => ({ ChatInputBoxFooter: () => null }));
+vi.mock('./ChatInputBoxFooter.js', async () => {
+  const { PromptEnhancerDialog } = await import('./PromptEnhancerDialog.js');
+  return {
+    ChatInputBoxFooter: ({ promptEnhancer }: { promptEnhancer: React.ComponentProps<typeof PromptEnhancerDialog> }) => (
+      <PromptEnhancerDialog {...promptEnhancer} />
+    ),
+  };
+});
 
 function typeText(editable: HTMLElement, text: string) {
   editable.textContent = text;
@@ -41,6 +48,45 @@ describe('ChatInputBox event wiring', () => {
     cleanup();
     delete window.sendToJava;
     vi.useRealTimers();
+  });
+
+  it('claims the enhancer Enter through JCEF beforeinput and a held repeat', async () => {
+    const sendToJava = vi.fn();
+    window.sendToJava = sendToJava;
+    const onSubmit = vi.fn();
+    render(<ChatInputBox onSubmit={onSubmit} />);
+    const editor = screen.getByRole('textbox');
+    typeText(editor, 'original draft');
+    fireEvent.keyDown(editor, { key: '/', metaKey: true });
+    const request = sendToJava.mock.calls.find(([message]) => message.startsWith('enhance_prompt:'))?.[0];
+    const { requestId } = JSON.parse(request.slice('enhance_prompt:'.length));
+    act(() => window.updateEnhancedPrompt?.(JSON.stringify({
+      requestId, done: true, success: true, enhancedPrompt: 'partial draft', error: 'Length limit',
+    })));
+    const beforeInput = () => fireEvent(editor, new InputEvent('beforeinput', {
+      inputType: 'insertParagraph', cancelable: true, bubbles: true,
+    }));
+    expect(beforeInput()).toBe(false);
+    expect(screen.getByRole('button', { name: 'promptEnhancer.useEnhanced' })).toBeTruthy();
+
+    fireEvent.compositionStart(editor);
+    fireEvent.compositionEnd(editor, { data: '文' });
+    fireEvent.keyDown(editor, { key: 'Enter' });
+    expect(beforeInput()).toBe(false);
+    await act(() => vi.advanceTimersByTimeAsync(120));
+    fireEvent.keyDown(editor, { key: 'Enter', repeat: true });
+    expect(screen.getByRole('button', { name: 'promptEnhancer.useEnhanced' })).toBeTruthy();
+    fireEvent.keyUp(editor, { key: 'Enter' });
+
+    fireEvent.keyDown(editor, { key: 'Enter' });
+    expect(editor.innerText).toBe('partial draft');
+    expect(screen.queryByRole('button', { name: 'promptEnhancer.useEnhanced' })).toBeNull();
+    expect(beforeInput()).toBe(false);
+    fireEvent.keyDown(editor, { key: 'Enter', repeat: true });
+    expect(beforeInput()).toBe(false);
+    fireEvent.keyUp(editor, { key: 'Enter' });
+    await act(() => vi.advanceTimersByTimeAsync(20));
+    expect(onSubmit).not.toHaveBeenCalled();
   });
 
   it.each(['imperative', 'controlled', 'clear'] as const)(
