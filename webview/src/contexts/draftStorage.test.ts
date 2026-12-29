@@ -9,6 +9,7 @@ import { finishSessionTransition, prepareSessionTransition } from '../utils/sess
 import {
   DRAFT_MAX_AGE_MS,
   DRAFT_MAX_ENTRIES,
+  FLUSH_RECOVERY_DRAFT,
   completeDraftRestore,
   invalidateRecoveryDraft,
   mirrorDraft,
@@ -257,6 +258,60 @@ describe('draftStorage', () => {
     expect(await readInitialDraft()).toEqual({ text: 'old' });
   });
 
+  it('flushes both pending input and pending storage before a hidden tab stops running timers', async () => {
+    const key = 'host:tab:project:first';
+    window.__CCGUI_DRAFT_CACHE_KEY__ = key;
+    const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible');
+    const hook = renderHook(useUIState, { wrapper: UIStateProvider });
+    const hide = () => {
+      visibility.mockReturnValue('hidden');
+      document.dispatchEvent(new Event('visibilitychange'));
+    };
+    try {
+      await act(async () => {});
+      act(() => hook.result.current.setDraftInput('first'));
+      act(hide);
+      await pruneDrafts();
+      expect(JSON.parse(fake.entries().get(urlFor(key))!).text).toBe('first');
+      const flush = () => hook.result.current.setDraftInput('last key');
+      window.addEventListener(FLUSH_RECOVERY_DRAFT, flush, { once: true });
+      act(hide);
+      await pruneDrafts();
+      expect(JSON.parse(fake.entries().get(urlFor(key))!).text).toBe('last key');
+    } finally {
+      hook.unmount();
+    }
+  });
+
+  it.each(['untouched', 'edited', 'switch', 'composing'])('handles a slow cold-start draft, %s', async action => {
+    window.__CCGUI_DRAFT_CACHE_KEY__ = 'host:tab:project:first';
+    await writeDraft('saved');
+    window.sessionStorage.clear();
+    const cache = await fake.open(CACHE_NAME);
+    const match = cache.match;
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    cache.match = async request => { const row = await match(request); await gate; return row; };
+    fake.open.mockResolvedValue(cache);
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const hook = renderHook(useUIState, { wrapper: UIStateProvider });
+    const busy = (event: Event) => event.preventDefault();
+    try {
+      await act(async () => { vi.advanceTimersByTime(1100); });
+      expect(hook.result.current.draftInput).toBe('');
+      if (action === 'edited') act(() => hook.result.current.setDraftInput('new'));
+      if (action === 'switch') act(() => prepareSessionTransition('other', () => {}, 'switch'));
+      if (action === 'composing') window.addEventListener(FLUSH_RECOVERY_DRAFT, busy);
+      await act(async () => { release(); });
+      expect(hook.result.current.draftInput).toBe(action === 'untouched' ? 'saved' : action === 'edited' ? 'new' : '');
+    } finally {
+      window.removeEventListener(FLUSH_RECOVERY_DRAFT, busy);
+      release();
+      hook.unmount();
+      vi.useRealTimers();
+    }
+  });
+
   it.each(['untouched', 'edited', 'discard', 'switch', 'removed image'])('handles slow recovery after frontend_ready, %s', async action => {
     const large = { ...attachment, data: 'a'.repeat(2 * 1024 * 1024 + 1) };
     await prepareRecoveryDraft(token, false, () => ({ text: 'saved', attachments: [large] }));
@@ -439,6 +494,42 @@ describe('draftStorage', () => {
     expect(fake.entries().size).toBe(DRAFT_MAX_ENTRIES);
     expect(fake.entries().has(urlFor('project:w0'))).toBe(true);
     expect(fake.entries().has(urlFor(`project:w${DRAFT_MAX_ENTRIES + 2}`))).toBe(false);
+  });
+
+  it('keeps restartable tabs across project startup, and retires only an explicitly closed tab', async () => {
+    const first = 'host:tab:a:one';
+    const second = 'host:tab:a:two';
+    const other = 'host:tab:b:other';
+    const savedAt = Date.now() - 100;
+    for (const key of [first, second, other]) fake.seed(key, key, savedAt);
+    window.__CCGUI_DRAFT_CACHE_KEY__ = other;
+    const startup = { scope: 'host:', open: [other], capturedAt: Date.now() };
+    pruneClosedDrafts(JSON.stringify(startup));
+    await pruneDrafts();
+    expect(fake.entries().size).toBe(3);
+
+    pruneClosedDrafts(JSON.stringify({ ...startup, closed: [first] }));
+    await pruneDrafts();
+    expect(fake.entries().has(urlFor(first))).toBe(false);
+    window.__CCGUI_DRAFT_CACHE_KEY__ = second;
+    expect(await readDraft()).toBe(second);
+    await writeDraft('');
+    window.sessionStorage.clear();
+    expect(await readDraft()).toBe('');
+  });
+
+  it('retains expiry and ignores a close message for an open or foreign restartable tab', async () => {
+    const now = Date.now();
+    const own = 'host:tab:a:one';
+    const foreign = 'other:tab:b:two';
+    fake.seed(own, 'active', now - 500);
+    fake.seed(foreign, 'foreign', now - 500);
+    fake.seed('host:tab:a:expired', 'expired', now - DRAFT_MAX_AGE_MS - 1);
+    for (const closed of [own, foreign]) {
+      pruneClosedDrafts(JSON.stringify({ scope: 'host:', open: [own], capturedAt: now, closed: [closed] }));
+    }
+    await pruneDrafts();
+    expect([...fake.entries().keys()]).toEqual([urlFor(own), urlFor(foreign)]);
   });
 
   it('deletes drafts of closed windows in its own scope only', async () => {

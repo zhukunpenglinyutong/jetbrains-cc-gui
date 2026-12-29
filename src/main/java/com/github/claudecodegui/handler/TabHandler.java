@@ -5,7 +5,6 @@ import com.github.claudecodegui.handler.core.HandlerContext;
 
 import com.github.claudecodegui.ui.toolwindow.ClaudeChatWindow;
 import com.github.claudecodegui.ui.toolwindow.ClaudeSDKToolWindow;
-import com.github.claudecodegui.settings.TabStateService;
 import com.intellij.openapi.diagnostic.Logger;
 import com.intellij.openapi.project.Project;
 import com.intellij.openapi.wm.ToolWindow;
@@ -76,21 +75,7 @@ public class TabHandler extends BaseMessageHandler {
                 ClaudeChatWindow newChatWindow = new ClaudeChatWindow(project, true);
                 newChatWindow.inheritSessionPreferencesFrom(sourceWindow);
 
-                // Get tab index before adding content
-                int tabIndex = contentManager.getContentCount();
-
-                // Check if there's a saved name for this tab index
-                TabStateService tabStateService = TabStateService.getInstance(project);
-                String savedName = tabStateService.getTabName(tabIndex);
-
-                // Create a tab name: use saved name or generate new one
-                String tabName;
-                if (savedName != null && !savedName.isEmpty()) {
-                    tabName = savedName;
-                    LOG.info("[TabHandler] Restored tab name from storage: " + tabName);
-                } else {
-                    tabName = ClaudeSDKToolWindow.getNextTabName(toolWindow);
-                }
+                String tabName = ClaudeSDKToolWindow.getNextTabName(toolWindow);
 
                 // Create and add the new tab content
                 ContentFactory contentFactory = ContentFactory.getInstance();

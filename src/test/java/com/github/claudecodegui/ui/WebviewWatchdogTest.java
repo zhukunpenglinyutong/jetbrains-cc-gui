@@ -356,6 +356,28 @@ public class WebviewWatchdogTest {
     }
 
     @Test
+    public void onlyAFreshVisibleFrameCanSkipTheTabRepaintRetry() {
+        AtomicLong now = new AtomicLong(1_000_000L);
+        AtomicInteger reloads = new AtomicInteger();
+        WebviewWatchdog watchdog = windowAwareWatchdog(now, reloads, new AtomicBoolean(true));
+        watchdog.handleHeartbeat(heartbeat(now.get(), now.get(), "visible"));
+        watchdog.markTabActivated();
+        assertFalse(watchdog.hasVisibleFrameSinceActivation());
+        long frozen = now.get() - 60_000;
+        watchdog.handleHeartbeat(heartbeat(now.addAndGet(5_000), frozen, "visible"));
+        assertFalse(watchdog.hasVisibleFrameSinceActivation());
+        watchdog.handleHeartbeat(heartbeat(now.addAndGet(5_000), now.get(), "hidden"));
+        assertFalse(watchdog.hasVisibleFrameSinceActivation());
+        watchdog.handleHeartbeat(heartbeat(now.addAndGet(5_000), frozen, "visible"));
+        assertFalse(watchdog.hasVisibleFrameSinceActivation());
+        watchdog.handleHeartbeat(heartbeat(now.addAndGet(5_000), now.get(), "visible"));
+        assertTrue(watchdog.hasVisibleFrameSinceActivation());
+        watchdog.markTabActivated();
+        assertFalse(watchdog.hasVisibleFrameSinceActivation());
+        assertEquals(0, reloads.get());
+    }
+
+    @Test
     public void stillReloadsWhenRenderStaysFrozenAfterTheWebviewBecameVisible() {
         AtomicLong now = new AtomicLong(1_000_000L);
         AtomicInteger reloads = new AtomicInteger();

@@ -786,6 +786,75 @@ test('client drafts survive offline edits, reload, and a replacement page withou
   await expect(input).toBeEmpty();
 });
 
+test('a restarted workspace restores only the original tab draft after another project opens', async ({ page, context }) => {
+  const original = 'host:tab:project:84ba079e-a4ce-4291-88bf-3b161d2b46c7';
+  const sibling = 'host:tab:project:de05510b-3435-40d0-9bac-5257f9586347';
+  const other = 'host:tab:other:1b346add-e8c9-4716-b95b-fd8f87cd54cc';
+  const draft = '未发送的提示词 💬';
+  const cached = (target: Page, key: string) => target.evaluate(async id => {
+    const cache = await caches.open('ccgui-drafts-v1');
+    const row = await cache.match('https://cc-gui-webview.local/drafts/' + encodeURIComponent(id));
+    return row ? (await row.json()).text : null;
+  }, key);
+  const reopen = async (key: string) => {
+    // A fresh top-level page has no sessionStorage or recovery ticket from the old IDE.
+    const target = await context.newPage();
+    await target.addInitScript(id => { window.__CCGUI_DRAFT_CACHE_KEY__ = id; }, key);
+    await openChat(target);
+    // Two tabs can show the same history while their editors remain independent.
+    if (key !== other) {
+      await target.evaluate(() => {
+        window.setSessionId!('shared-history');
+        window.updateMessages!(JSON.stringify([{ type: 'user', content: 'previous turn' }]));
+      });
+      await expect(target.locator('.message.user')).toContainText('previous turn');
+    }
+    return target;
+  };
+  await page.addInitScript(id => { window.__CCGUI_DRAFT_CACHE_KEY__ = id; }, original);
+  await page.reload();
+  await page.locator('.input-editable').fill(draft);
+  await expect.poll(() => cached(page, original)).toBe(draft);
+  await page.close();
+
+  const first = await reopen(other);
+  await expect(first.locator('.input-editable')).toBeEmpty();
+  await first.evaluate(id => window.pruneClosedDrafts!(JSON.stringify({
+    scope: 'host:', open: [id], capturedAt: Date.now(),
+  })), other);
+  await first.locator('.input-editable').fill('discard on explicit close');
+  await expect.poll(() => cached(first, other)).toBe('discard on explicit close');
+  await first.close();
+
+  const peer = await reopen(sibling);
+  await expect(peer.locator('.input-editable')).toBeEmpty();
+  await peer.evaluate(({ sibling, other }) => window.pruneClosedDrafts!(JSON.stringify({
+    scope: 'host:', open: [sibling], closed: [other], capturedAt: Date.now(),
+  })), { sibling, other });
+  await expect.poll(() => cached(peer, other)).toBeNull();
+  expect(await cached(peer, original)).toBe(draft);
+
+  const peerInput = peer.locator('.input-editable');
+  await peerInput.fill('temporarily edited');
+  await expect.poll(() => cached(peer, sibling)).toBe('temporarily edited');
+  await peerInput.fill('');
+  await expect.poll(() => cached(peer, sibling)).toBeNull();
+  await peer.close();
+
+  const restored = await reopen(original);
+  const input = restored.locator('.input-editable');
+  await expect(input).toHaveText(draft);
+  expect(await sentMessages(restored)).toEqual([]);
+  await input.press('Enter');
+  await expect.poll(() => sentMessages(restored)).toEqual([draft]);
+  await expect.poll(() => cached(restored, original)).toBeNull();
+  await restored.close();
+  const afterSend = await reopen(original);
+  await expect(afterSend.locator('.input-editable')).toBeEmpty();
+  const afterClear = await reopen(sibling);
+  await expect(afterClear.locator('.input-editable')).toBeEmpty();
+});
+
 test('frame recovery cancels while a screenshot or IME composition is pending', async ({ page }) => {
   await page.addInitScript(() => { window.__CCGUI_DRAFT_CACHE_KEY__ = 'busy-editor'; });
   await page.reload();

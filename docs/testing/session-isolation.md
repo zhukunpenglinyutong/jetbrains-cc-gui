@@ -34,6 +34,28 @@ npm run prebuild
 ./node_modules/.bin/playwright test e2e/chat-input.spec.ts -g 'keeps reordered history|Codex retries an incomplete history page'
 ```
 
+## Windows tab switching and draft recovery
+
+Use a local Windows IDE with windowed JCEF. The browser tests cannot observe
+whether Windows actually shows the native child after a tab switch.
+
+1. Leave distinct unsent text in two tabs. Keep one tab in the background for
+   several minutes while another chat streams. Switch back, then switch rapidly
+   between tabs. Each tab should show its own input and transcript without a
+   reload, focus change to a background tab or duplicate send.
+2. Keep the tabs open and restart the IDE. Open a different project first,
+   then the original project. Verify that each draft returns to its original
+   tab, including a tab with no messages. Repeat with a detached chat.
+3. Clear one draft and explicitly close another tab. Restart again. Neither
+   draft should appear in a new tab or in a tab showing the same history.
+4. If the view remains blank, record the switch time and correlate
+   `WebviewSurface` and `WebviewWatchdog` entries by `windowId` in `idea.log`.
+   Omit prompt contents when sharing diagnostics.
+
+Text stays in the client cache for up to seven days, subject to the 32-entry
+limit. Project tab state stores the draft identifier. This check covers text
+only. Image handoff during a page recovery has its own short-lived ticket.
+
 ## Limits of the checks
 
 - A legacy event without a sequence or runtime identifier can be indistinguishable
