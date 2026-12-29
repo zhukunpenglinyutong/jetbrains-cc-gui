@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, writeFileSync, chmodSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, writeFileSync, chmodSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
@@ -491,6 +491,82 @@ test('createPiEventProcessor pairs ID-less tool calls within each stream', () =>
   assert.notEqual(first.toolUses[0].id, second.toolUses[0].id);
   assert.equal(first.toolResults[0].toolUseId, first.toolUses[0].id);
   assert.equal(second.toolResults[0].toolUseId, second.toolUses[0].id);
+});
+
+test('Pi completes a terminal tool batch only after all tools request termination and the agent settles', () => {
+  const message = { role: 'assistant', stopReason: 'toolUse' };
+  const unfinished = 'PI response stream ended before the assistant completed';
+  const cases = [
+    { results: [true], settled: true, expected: unfinished }, // A started tool has no result yet.
+    { results: [true, true], settled: false, expected: unfinished },
+    { results: [false, true], settled: true, expected: unfinished },
+    { results: [true, false], settled: true, expected: unfinished },
+    { results: [true, true], settled: true, expected: '' },
+  ];
+  for (const { results, settled, expected } of cases) {
+    const { events, processor } = createRecorder();
+    const emit = (event) => processor.processLine(JSON.stringify(event));
+    emit({ type: 'turn_start' });
+    emit({ type: 'message_end', message });
+    for (const toolCallId of ['first', 'second']) {
+      emit({ type: 'tool_execution_start', toolCallId, toolName: 'read' });
+    }
+    results.forEach((terminate, index) => {
+      const toolCallId = ['second', 'first'][index];
+      emit({ type: 'tool_execution_end', toolCallId, result: { terminate, content: [] } });
+    });
+    emit({ type: 'turn_end', message });
+    emit({ type: 'agent_end', messages: [message] });
+    if (settled) emit({ type: 'agent_settled', aborted: false });
+    assert.equal(processor.resolveError(), expected);
+    assert.equal(events.toolResults[0].toolUseId, 'second');
+  }
+});
+
+test('Pi tracks a queued turn before an assistant message starts after a successful retry', () => {
+  const { processor } = createRecorder();
+  const emit = (event) => processor.processLine(JSON.stringify(event));
+  const assistant = { role: 'assistant', stopReason: 'stop' };
+  const user = { role: 'user', content: 'Follow-up' };
+  emit({ type: 'message_end', message: { role: 'assistant', stopReason: 'error', errorMessage: '529 overloaded' } });
+  emit({ type: 'auto_retry_start', attempt: 1 });
+  emit({ type: 'turn_start' });
+  emit({ type: 'message_end', message: assistant });
+  emit({ type: 'auto_retry_end', success: true, attempt: 1 });
+  emit({ type: 'turn_end', message: assistant });
+  assert.equal(processor.resolveError(), '');
+
+  emit({ type: 'turn_start' });
+  emit({ type: 'message_start', message: user });
+  emit({ type: 'message_end', message: user });
+  assert.equal(processor.resolveError(), 'PI response stream ended before the assistant completed');
+  emit({ type: 'message_end', message: assistant });
+  emit({ type: 'turn_end', message: assistant });
+  emit({ type: 'agent_settled', aborted: false });
+  assert.equal(processor.resolveError(), '');
+});
+
+test('channel-manager pi send rejects a space-padded flag-like resume ID before spawning', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'pi-invalid-resume-'));
+  try {
+    const started = join(dir, 'spawned');
+    const fakePi = writeFakePiCli(dir, `
+import { writeFileSync } from 'node:fs';
+writeFileSync(${JSON.stringify(started)}, '');
+console.log(JSON.stringify({ type: 'session', id: 'fresh-session' }));
+`);
+    const result = spawnSync(process.execPath, [CHANNEL_MANAGER_PATH, 'pi', 'send'], {
+      env: { ...process.env, PI_BIN: fakePi, PI_USE_STDIN: 'true' },
+      input: JSON.stringify({ message: 'hi', sessionId: '  -saved  ', cwd: dir }),
+      encoding: 'utf8',
+    });
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(existsSync(started), false);
+    assert.doesNotMatch(result.stdout, /^\[SESSION_ID\]/m);
+    assert.match(result.stdout, /^\[SEND_ERROR\] {"error":"Cannot resume the conversation because the session ID is invalid\."}$/m);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test('channel-manager pi send reports in-protocol cancellation or an unfinished retry', () => {

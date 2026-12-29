@@ -44,7 +44,6 @@ import {
   emitUsage,
   endStream,
   isNonEmptySessionId,
-  rejectInvalidResume,
   safePromptArg,
 } from '../../utils/marker-protocol.js';
 import {
@@ -182,6 +181,7 @@ function findLastAssistantMessage(messages) {
  */
 export function createPiEventProcessor(emit = {}) {
   const ids = createToolIds();
+  const toolTerminations = new Map();
   let hasPendingError = false;
   let pendingErrorText = '';
   let truncatedByLength = false;
@@ -276,12 +276,20 @@ export function createPiEventProcessor(emit = {}) {
           if (isSafePiSessionId(event.id)) emit.sessionId?.(event.id.trim());
           break;
         }
+        case 'turn_start': {
+          clearAttemptState();
+          lastAssistantStopReason = '';
+          assistantPending = true;
+          toolTerminations.clear();
+          break;
+        }
         case 'message_start': {
           // Each new assistant attempt starts with a fresh error state so a
           // stale errorMessage from an earlier retry cannot shadow the final
           // attempt's stderr or JSON diagnostics.
           if (event.message && typeof event.message === 'object' && event.message.role === 'assistant') {
             clearAttemptState();
+            toolTerminations.clear();
             if (event.message.stopReason === 'error') {
               recordError(event.message.errorMessage);
             } else if (event.message.stopReason === 'aborted') {
@@ -310,16 +318,20 @@ export function createPiEventProcessor(emit = {}) {
         }
         case 'tool_execution_start': {
           awaitingToolFollowup = true;
+          const id = ids.start(event.toolCallId, event.toolName);
+          toolTerminations.set(id, false);
           emit.toolUse?.({
-            id: ids.start(event.toolCallId, event.toolName),
+            id,
             name: typeof event.toolName === 'string' ? event.toolName : '',
             input: event.args && typeof event.args === 'object' ? event.args : {},
           });
           break;
         }
         case 'tool_execution_end': {
+          const toolUseId = ids.finish(event.toolCallId, event.toolName);
+          toolTerminations.set(toolUseId, toolUseId != null && event.result?.terminate === true);
           emit.toolResult?.({
-            toolUseId: ids.finish(event.toolCallId, event.toolName),
+            toolUseId,
             content: extractToolResultText(event.result),
             isError: Boolean(event.isError),
           });
@@ -334,7 +346,8 @@ export function createPiEventProcessor(emit = {}) {
           break;
         }
         case 'agent_end': {
-          observeAssistantMessage(findLastAssistantMessage(event.messages));
+          // Agent history can still end in the previous assistant message.
+          if (!assistantPending) observeAssistantMessage(findLastAssistantMessage(event.messages));
           break;
         }
         case 'auto_retry_start': {
@@ -354,6 +367,10 @@ export function createPiEventProcessor(emit = {}) {
         case 'agent_settled': {
           if (event.aborted === true) {
             abort();
+          } else if (event.aborted === false && !assistantPending
+            && lastAssistantStopReason === 'toolUse' && toolTerminations.size > 0
+            && [...toolTerminations.values()].every(Boolean)) {
+            awaitingToolFollowup = false;
           }
           break;
         }
@@ -465,8 +482,13 @@ export async function sendMessage(
   reasoningEffort = '',
   attachments = []
 ) {
-  if (rejectInvalidResume(sessionId)) return;
   beginStream();
+  const startsNewSession = sessionId == null || (typeof sessionId === 'string' && /^[ \t]*$/.test(sessionId));
+  if (!startsNewSession && !isSafePiSessionId(sessionId)) {
+    emitSendError('Cannot resume the conversation because the session ID is invalid.', 'PI');
+    endStream();
+    return;
+  }
 
   // PI headless has no dedicated multimodal flag; inject absolute paths and
   // ask the agent to Read the images (best-effort, same as non-vision Claude path).
