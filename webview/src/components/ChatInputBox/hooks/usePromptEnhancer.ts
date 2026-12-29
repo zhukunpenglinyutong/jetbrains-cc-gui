@@ -53,6 +53,7 @@ interface UsePromptEnhancerReturn {
 }
 
 export interface EnhancedPromptPayload {
+  requestId?: string;
   success?: boolean;
   enhancedPrompt?: string;
   error?: string;
@@ -140,10 +141,7 @@ export function usePromptEnhancer({
   const [enhancedPrompt, setEnhancedPrompt] = useState('');
   const [feedback, setFeedback] = useState<EnhanceFeedback | null>(null);
   const [usageInfo, setUsageInfo] = useState<EnhanceUsageInfo | null>(null);
-  /** Bumped on close / new request to ignore late backend updates. */
-  const requestIdRef = useRef(0);
-  /** Generation id for the currently open enhance request. */
-  const activeRequestIdRef = useRef(-1);
+  const activeRequestIdRef = useRef<string | null>(null);
 
   /**
    * Handle enhance prompt action
@@ -154,8 +152,8 @@ export function usePromptEnhancer({
       return;
     }
 
-    requestIdRef.current += 1;
-    activeRequestIdRef.current = requestIdRef.current;
+    const requestId = crypto.randomUUID();
+    activeRequestIdRef.current = requestId;
     // Set original prompt and open dialog
     setOriginalPrompt(content);
     setEnhancedPrompt('');
@@ -168,10 +166,11 @@ export function usePromptEnhancer({
     // chatProvider/chatModel let auto mode follow the model selected in chat.
     if (window.sendToJava) {
       const payload: {
+        requestId: string;
         prompt: string;
         chatProvider?: string;
         chatModel?: string;
-      } = { prompt: content };
+      } = { requestId, prompt: content };
       const provider = currentProvider?.trim();
       const model = selectedModel?.trim();
       if (provider) payload.chatProvider = provider;
@@ -188,7 +187,7 @@ export function usePromptEnhancer({
     editableRef.current.innerText = enhancedPrompt;
     setHasContent(true);
     onInput?.(enhancedPrompt);
-    requestIdRef.current += 1;
+    activeRequestIdRef.current = null;
     setShowEnhancerDialog(false);
     setIsEnhancing(false);
   }, [isEnhancing, enhancedPrompt, editableRef, setHasContent, onInput]);
@@ -197,7 +196,7 @@ export function usePromptEnhancer({
    * Handle keep original prompt
    */
   const handleKeepOriginalPrompt = useCallback(() => {
-    requestIdRef.current += 1;
+    activeRequestIdRef.current = null;
     setShowEnhancerDialog(false);
     setIsEnhancing(false);
   }, []);
@@ -206,7 +205,7 @@ export function usePromptEnhancer({
    * Close enhancer dialog
    */
   const handleCloseEnhancerDialog = useCallback(() => {
-    requestIdRef.current += 1;
+    activeRequestIdRef.current = null;
     setShowEnhancerDialog(false);
     setIsEnhancing(false);
   }, []);
@@ -214,20 +213,16 @@ export function usePromptEnhancer({
   // Register enhanced prompt result callback (supports streaming deltas)
   useEffect(() => {
     window.updateEnhancedPrompt = (result: string) => {
-      // Drop updates that belong to a closed / superseded request
-      if (requestIdRef.current !== activeRequestIdRef.current) {
+      let payload: EnhancedPromptPayload | null;
+      try {
+        payload = JSON.parse(result);
+      } catch {
         return;
       }
-      let data: unknown = result;
-      try {
-        data = JSON.parse(result);
-      } catch {
-        // Older bridges send plain text.
+      if (!payload || !activeRequestIdRef.current || payload.requestId !== activeRequestIdRef.current) {
+        return;
       }
-      const payload: EnhancedPromptPayload = data && typeof data === 'object' && !Array.isArray(data)
-        ? data as EnhancedPromptPayload
-        : { enhancedPrompt: typeof data === 'string' ? data : result };
-      if (payload.done !== false) requestIdRef.current += 1;
+      if (payload.done !== false) activeRequestIdRef.current = null;
       applyEnhancedPromptPayload(payload, { setEnhancedPrompt, setFeedback, setIsEnhancing, setUsageInfo });
     };
 
