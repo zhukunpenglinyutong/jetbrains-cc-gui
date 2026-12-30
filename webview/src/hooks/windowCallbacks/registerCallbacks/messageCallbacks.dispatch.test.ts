@@ -271,6 +271,97 @@ function mockBridge() {
   return sendToJava;
 }
 
+const blockRow = (content: string, ...blocks: unknown[]) => ({
+  ...answer(content), raw: { message: { content: blocks } },
+});
+
+it('rebuilds consecutive Claude block suffixes using the last backend row before React commits', () => {
+  const archived = prompt('older');
+  const state = register([archived], true);
+  window.__prependedHistoryMessageCount = 1;
+  state.streaming.current = true;
+  const thought = { type: 'thinking', thinking: 'closed' };
+  const tool = { type: 'tool_use', id: 't1', name: 'Read' };
+  const result = prompt('[tool_result]');
+  window.updateMessages!(JSON.stringify([prompt('question'), blockRow('one', thought)]), 1);
+  window.updateClaudeBlocks!(JSON.stringify([blockRow(' two', tool), result]), '2', '2', '1', '1', '1', '3');
+  window.updateMessageTail!(JSON.stringify([result]), 3, 3);
+  const revised = { ...tool, name: 'Write' };
+  window.updateClaudeBlocks!(JSON.stringify([blockRow('', revised)]), 4, 4, 3, 1, 1, 7);
+  window.updateClaudeBlocks!(JSON.stringify([blockRow('wrong')]), 4, 2, 1, 1, 0, 0);
+  state.commit();
+  expect(state.rows()).toMatchObject([
+    archived, prompt('question'), { ...blockRow('one two', thought, revised), __turnId: 7 }, result, result,
+  ]);
+  expect(window.__minAcceptedUpdateSequence).toBe(4);
+});
+
+it('ignores Claude block updates that arrive after stream end', () => {
+  const sendToJava = mockBridge();
+  const state = register();
+  state.streaming.current = true;
+  const thought = { type: 'thinking', thinking: 'closed' };
+  const tool = { type: 'tool_use', id: 't1' };
+  const full = JSON.stringify([prompt('question'), blockRow('', thought)]);
+  const patch = JSON.stringify([blockRow('', tool)]);
+  window.updateMessages!(full, 10);
+  window.__flushPendingUpdateMessages!();
+  state.streaming.current = false;
+  window.updateClaudeBlocks!(patch, 2, 12, 10, 1, 1, 0);
+  expect(sendToJava).not.toHaveBeenCalled();
+  expect(state.rows()[1]).toMatchObject(blockRow('', thought));
+  expect(window.__minAcceptedUpdateSequence).toBe(10);
+});
+
+it('commits valid Claude updates queued before a missing block sequence', async () => {
+  const sendToJava = mockBridge();
+  const state = register([], true);
+  state.streaming.current = true;
+  const first = { type: 'tool_use', id: 'first' };
+  const second = { type: 'tool_use', id: 'second' };
+  window.updateMessages!(JSON.stringify([prompt('question'), blockRow('', first)]), 10);
+  window.updateClaudeBlocks!(JSON.stringify([blockRow('', second)]), 2, 11, 10, 1, 1, 0);
+  window.updateClaudeBlocks!(JSON.stringify([blockRow('gap')]), 2, 13, 12, 1, 2, 0);
+  window.updateMessageTail!(JSON.stringify([prompt('dependent')]), 2, 14);
+  state.commit();
+  await Promise.resolve();
+  expect(state.rows()).toMatchObject([prompt('question'), blockRow('', first, second)]);
+  expect(sendToJava).toHaveBeenCalledExactlyOnceWith('request_transcript_replay:');
+});
+
+it('requests a single replay when a Claude block prefix is missing and resumes on a new baseline', async () => {
+  const sendToJava = mockBridge();
+  const state = register();
+  state.streaming.current = true;
+  const thought = { type: 'thinking', thinking: 'preserved' };
+  const tool = { type: 'tool_use', id: 't1' };
+  const full = JSON.stringify([prompt('question'), blockRow('', thought)]);
+  const patch = JSON.stringify([blockRow('', tool)]);
+  window.updateMessages!(full, 10);
+  window.updateClaudeBlocks!(patch, 2, 12, 11, 1, 1, 0);
+  window.updateClaudeBlocks!(patch, 2, 13, 12, 1, 1, 0);
+  await Promise.resolve();
+  expect(sendToJava).toHaveBeenCalledExactlyOnceWith('request_transcript_replay:');
+  expect(state.rows()[1]).toMatchObject(blockRow('', thought));
+  window.updateMessages!(full, 14);
+  window.updateClaudeBlocks!(patch, 2, 15, 14, 1, 1, 0);
+  expect(state.rows()[1]).toMatchObject(blockRow('', thought, tool));
+});
+
+it('counts only backend rows when a steer bubble precedes the patched assistant', () => {
+  const state = register();
+  state.streaming.current = true;
+  const thought = { type: 'thinking', thinking: 'closed' };
+  window.updateMessages!(JSON.stringify([prompt('question'), blockRow('', thought)]), 10);
+  window.__flushPendingUpdateMessages!();
+  const steer = { ...prompt('steer'), steerId: 'local', steered: true };
+  state.options.setMessages(([first, second]) => [first, steer, second]);
+  const tool = { type: 'tool_use', id: 't1' };
+  window.updateClaudeBlocks!(JSON.stringify([blockRow('', tool)]), 2, 11, 10, 1, 1, 0);
+  expect(state.rows()).toContainEqual(steer);
+  expect(state.rows().find(row => row.type === 'assistant')).toMatchObject(blockRow('', thought, tool));
+});
+
 it.each([true, false])('requests one replay when the prefix already includes the send (optimistic=%s)', async isOptimistic => {
   const sendToJava = mockBridge();
   const first = prompt('first');

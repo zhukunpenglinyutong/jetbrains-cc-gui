@@ -141,6 +141,15 @@ describe('session tool result snapshots', () => {
     raw: { content: [toolUse('tool-1', 'Write', { file_path: filePath, content: 'same content' })] },
   });
 
+  it('reads tool receipts from nested blocks before outer display text', () => {
+    const receipt: ClaudeMessage = {
+      type: 'user', content: '[tool_result]',
+      raw: { content: 'outer', message: { content: [{ type: 'tool_result', tool_use_id: 'tool-1', content: 'done' }] } },
+    };
+    const { result } = mount([write('/a'), receipt]);
+    expect(result.current.findToolResult('tool-1', 0)?.content).toBe('done');
+  });
+
   it('invalidates the repeated lookup for corrections, filtering, prepends, clear and session changes', () => {
     const a = write('/a'), b = write('/b'), prompt = user('next');
     const tail = reply('stream');

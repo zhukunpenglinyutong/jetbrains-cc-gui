@@ -1,6 +1,7 @@
 package com.github.claudecodegui.session;
 
 import com.github.claudecodegui.handler.core.HandlerContext;
+import com.github.claudecodegui.util.MessageJsonConverter;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 import org.junit.Test;
@@ -27,6 +28,58 @@ import static org.junit.Assert.assertTrue;
  * accepted by the ordered webview queue.
  */
 public class StreamMessageCoalescerStreamEndHookTest {
+
+    /** Settled thoughts and tool results must not grow the next Claude tool delivery. */
+    @Test
+    public void sendsOnlyChangedClaudeBlocksAndAppendedResults() {
+        List<ClaudeSession.Message> live = messages(1);
+        JsonObject thought = new JsonObject();
+        thought.addProperty("type", "thinking");
+        thought.addProperty("thinking", "a".repeat(3_000_000));
+        JsonArray blocks = new JsonArray();
+        blocks.add(thought);
+        JsonObject raw = new JsonObject();
+        JsonObject body = new JsonObject();
+        body.add("content", blocks);
+        raw.add("message", body);
+        ClaudeSession.Message assistant = new ClaudeSession.Message(ClaudeSession.Message.Type.ASSISTANT, "start", raw);
+        live.add(assistant);
+        for (int i = 0; i < 200; i++) {
+            live.add(new ClaudeSession.Message(ClaudeSession.Message.Type.USER, "[tool_result]"));
+        }
+        List<ClaudeSession.Message> previous = StreamMessageCoalescer.copyMessagesForTransport(live);
+        JsonObject tool = new JsonObject();
+        tool.addProperty("type", "tool_use");
+        tool.addProperty("id", "new-tool");
+        blocks.add(tool);
+        assistant.content += " continued";
+        raw.addProperty("uuid", "latest");
+        live.add(new ClaudeSession.Message(ClaudeSession.Message.Type.USER, "[tool_result]"));
+        var update = StreamMessageCoalescer.selectMessageTransport(live, previous, true);
+        assertEquals(new StreamMessageCoalescer.ClaudeBlockUpdate(1, 1, 5), update.blocks());
+        assertEquals(202, update.baseIndex());
+        assertEquals(2, update.messages().size());
+        assertSame(live.get(202), update.messages().get(1));
+        String payload = MessageJsonConverter.convertMessagesToJson(update.messages());
+        assertTrue(payload.length() < 1000);
+        assertTrue(payload.contains("new-tool"));
+        assertTrue(payload.contains("latest"));
+        assertEquals(" continued", update.messages().get(0).content);
+        assertEquals(2, blocks.size());
+        assertEquals(202, StreamMessageCoalescer.selectMessageTransport(live, previous).messages().size());
+
+        previous = StreamMessageCoalescer.copyMessagesForTransport(live);
+        tool.addProperty("name", "corrected");
+        var corrected = StreamMessageCoalescer.selectMessageTransport(live, previous, true);
+        assertEquals(1, corrected.blocks().retainedBlocks());
+        assertEquals(1, corrected.messages().size());
+        assertTrue(MessageJsonConverter.convertMessagesToJson(corrected.messages()).contains("corrected"));
+        live.get(2).raw = new JsonObject();
+        assertEquals(1, StreamMessageCoalescer.selectMessageTransport(live, previous, true).baseIndex());
+        live.get(2).raw = null;
+        live.add(new ClaudeSession.Message(ClaudeSession.Message.Type.SYSTEM, "compact"));
+        assertEquals(1, StreamMessageCoalescer.selectMessageTransport(live, previous, true).baseIndex());
+    }
 
     /** Raw body corrections must travel before a later tool batch even when display summaries stay unchanged. */
     @Test

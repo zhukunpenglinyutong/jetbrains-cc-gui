@@ -32,6 +32,19 @@ public class MessageJsonConverterTest {
                 """), baseline.get("boundaries"));
     }
 
+    /** Mixed envelopes must select the same block array as the WebView. */
+    @Test
+    public void replayPrefersNestedBlocksAndFallsBackToOuterBlocksForStringBodies() {
+        var raw = JsonParser.parseString("""
+                {"content":[{"type":"thinking","thinking":"outer"}],
+                 "message":{"content":[{"type":"thinking","thinking":"nested"}]}}
+                """).getAsJsonObject();
+        var assistant = new ClaudeSession.Message(ClaudeSession.Message.Type.ASSISTANT, "", raw);
+        assertEquals("nested", MessageJsonConverter.buildStreamingReplayBaseline(List.of(assistant), false).get("thinking").getAsString());
+        raw.getAsJsonObject("message").addProperty("content", "summary");
+        assertEquals("outer", MessageJsonConverter.buildStreamingReplayBaseline(List.of(assistant), false).get("thinking").getAsString());
+    }
+
     /** A steer continues the current reply while a deferred prompt starts a new one. */
     @Test
     public void replayBaselineSkipsOnlySteersInsertedIntoTheCurrentTurn() {
@@ -319,6 +332,39 @@ public class MessageJsonConverterTest {
 
         assertEquals("tool-1", transportToolResult.get("tool_use_id").getAsString());
         assertTrue(transportToolResult.get("content").getAsString().contains("truncated"));
+    }
+
+    /** Limit the text without changing sibling image blocks or the provider record. */
+    @Test
+    public void truncateRawForTransportTruncatesNestedArrayToolResultTextAndKeepsOuterContent() {
+        JsonObject text = new JsonObject();
+        text.addProperty("type", "text");
+        text.addProperty("text", "x".repeat(25000));
+        JsonObject image = new JsonObject();
+        image.addProperty("type", "image");
+        JsonArray items = new JsonArray();
+        items.add(text);
+        items.add(image);
+        JsonObject toolResult = new JsonObject();
+        toolResult.addProperty("type", "tool_result");
+        toolResult.addProperty("tool_use_id", "tool-1");
+        toolResult.add("content", items);
+        JsonArray nestedContent = new JsonArray();
+        nestedContent.add(toolResult);
+        JsonObject nested = new JsonObject();
+        nested.add("content", nestedContent);
+        JsonObject raw = new JsonObject();
+        raw.addProperty("type", "user");
+        raw.addProperty("content", "outer");
+        raw.add("message", nested);
+
+        JsonObject transport = MessageJsonConverter.truncateRawForTransport(raw);
+        JsonArray blocks = transport.getAsJsonObject("message").getAsJsonArray("content");
+        JsonObject truncated = blocks.get(0).getAsJsonObject().getAsJsonArray("content").get(0).getAsJsonObject();
+        assertEquals(20000, truncated.get("text").getAsString().length());
+        assertTrue(truncated.get("text").getAsString().contains("original length: 25000 chars"));
+        assertEquals(image, blocks.get(0).getAsJsonObject().getAsJsonArray("content").get(1));
+        assertEquals("outer", transport.get("content").getAsString());
     }
 
     /** A steered user row keeps its provenance so the webview can render it. */

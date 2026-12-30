@@ -62,36 +62,41 @@ export function truncateErrorContent(content, maxLen = 1000) {
   return content.substring(0, maxLen) + `... [truncated, total ${content.length} chars]`;
 }
 
+// Match MessageJsonConverter.truncateString so history restores the same text.
+function truncateToolText(text) {
+  const marker = '\n...\n(truncated, original length: ' + text.length + ' chars)\n...\n';
+  const available = MAX_TOOL_RESULT_CONTENT_CHARS - marker.length;
+  const head = Math.floor(available * 2 / 3);
+  return text.slice(0, head) + marker + text.slice(head - available);
+}
+
 export function truncateToolResultBlock(block) {
-  if (!block || !block.content) return block;
-  const content = block.content;
+  const content = block?.content;
   if (typeof content === 'string' && content.length > MAX_TOOL_RESULT_CONTENT_CHARS) {
-    const head = Math.floor(MAX_TOOL_RESULT_CONTENT_CHARS * 0.65);
-    const tail = MAX_TOOL_RESULT_CONTENT_CHARS - head;
-    return {
-      ...block,
-      content: content.substring(0, head) +
-        `\n...\n(truncated, original length: ${content.length} chars)\n...\n` +
-        content.substring(content.length - tail)
-    };
+    return { ...block, content: truncateToolText(content) };
   }
   if (Array.isArray(content)) {
     let changed = false;
     const truncated = content.map(item => {
-      if (item && item.type === 'text' && typeof item.text === 'string' && item.text.length > MAX_TOOL_RESULT_CONTENT_CHARS) {
+      if (item?.type === 'text' && typeof item.text === 'string' && item.text.length > MAX_TOOL_RESULT_CONTENT_CHARS) {
         changed = true;
-        const head = Math.floor(MAX_TOOL_RESULT_CONTENT_CHARS * 0.65);
-        const tail = MAX_TOOL_RESULT_CONTENT_CHARS - head;
-        return {
-          ...item,
-          text: item.text.substring(0, head) +
-            `\n...\n(truncated, original length: ${item.text.length} chars)\n...\n` +
-            item.text.substring(item.text.length - tail)
-        };
+        return { ...item, text: truncateToolText(item.text) };
       }
       return item;
     });
-    return changed ? { ...block, content: truncated } : block;
+    if (changed) return { ...block, content: truncated };
   }
   return block;
+}
+
+/** Keep the sole tool-result delivery in [MESSAGE] so Java retains metadata without appending duplicate rows. */
+export function truncateToolResultMessage(msg) {
+  if (msg.type !== 'user') return msg;
+  const content = msg.message?.content ?? msg.content;
+  if (!Array.isArray(content)) return msg;
+  const truncated = content.map(block => block?.type === 'tool_result' ? truncateToolResultBlock(block) : block);
+  if (truncated.every((block, index) => block === content[index])) return msg;
+  return Array.isArray(msg.message?.content)
+    ? { ...msg, message: { ...msg.message, content: truncated } }
+    : { ...msg, content: truncated };
 }

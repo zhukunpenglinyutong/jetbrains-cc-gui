@@ -12,7 +12,7 @@ import java.util.Set;
  * Content-block traversal and identities shared by snapshot and history consumers.
  * The webview mirrors block identities in rawMessageBlocks.ts.
  */
-final class MessageStructure {
+public final class MessageStructure {
 
     /** Block types whose identities survive snapshot reconciliation. */
     static final List<String> STRUCTURAL_BLOCK_TYPES =
@@ -32,7 +32,7 @@ final class MessageStructure {
      * @param raw raw message object, possibly {@code null}
      * @return the content array, or {@code null} when the message carries none
      */
-    static JsonArray findContentArray(JsonObject raw) {
+    public static JsonArray findContentArray(JsonObject raw) {
         if (raw == null) {
             return null;
         }

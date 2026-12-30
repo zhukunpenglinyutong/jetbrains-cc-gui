@@ -2,10 +2,44 @@ package com.github.claudecodegui.ui;
 
 import org.junit.Test;
 
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
 /** Tests that startup reports distinguish native peers, main-frame loading and bridge submission. */
 public class WebviewStartupProgressTest {
+    /** A ready callback and quick recreation cannot both claim the same page. */
+    @Test
+    public void readyAndReloadRecreationAreMutuallyExclusivePerGeneration() {
+        WebviewStartupProgress progress = new WebviewStartupProgress();
+        progress.beginPageLoad(1);
+        assertTrue(progress.acceptFrontendReady(1));
+        assertFalse(progress.tryClaimReloadRecreation(1, () -> { throw new AssertionError("spent a recovery permit"); }));
+
+        progress.beginPageLoad(2);
+        assertFalse(progress.tryClaimReloadRecreation(1, () -> true));
+        assertFalse(progress.tryClaimReloadRecreation(2, () -> false));
+        assertTrue(progress.tryClaimReloadRecreation(2, () -> true));
+        assertFalse(progress.acceptFrontendReady(2));
+        assertFalse(progress.tryClaimReloadRecreation(2, () -> true));
+
+        progress.beginPageLoad(3);
+        assertFalse(progress.acceptFrontendReady(2));
+        assertTrue(progress.acceptFrontendReady(3));
+    }
+
+    /** Only a reload with no observed main-frame loading can spend the quick recovery permit. */
+    @Test
+    public void mainFrameProgressPreventsQuickRecreation() {
+        WebviewStartupProgress progress = new WebviewStartupProgress();
+        progress.beginPageLoad(1);
+        progress.mainFrameStarted();
+        assertFalse(progress.tryClaimReloadRecreation(1, () -> { throw new AssertionError("spent a recovery permit"); }));
+        progress.mainFrameFailed("ERR_FAILED");
+        assertFalse(progress.tryClaimReloadRecreation(1, () -> true));
+        progress.mainFrameFinished(200);
+        assertFalse(progress.tryClaimReloadRecreation(1, () -> true));
+    }
+
     /** Reloading starts a fresh page report without forgetting the existing native peer. */
     @Test
     public void reloadResetsPageMilestonesButKeepsNativePeer() {

@@ -1,8 +1,58 @@
 import { getTranscriptIdentity } from '../../../utils/sessionTransitionState';
+import { findStreamingAssistantIndex } from '../../../utils/turnScope';
+import type { ClaudeMessage } from '../../../types';
 import { isOlderSequence, parseSequence } from '../parseSequence';
 import { applyFullSnapshot } from './fullMessageSnapshot';
 import { parseMessageSnapshot, type SnapshotContext } from './messageSnapshotContext';
 import { applyMessageTail } from './messageTail';
+
+function recordSnapshotTiming(sequence: number | null, start: number) {
+  const snapshotMs = Math.round(performance.now() - start);
+  if (sequence != null && snapshotMs > (window.__snapshotTiming?.snapshotMs ?? -1)) {
+    window.__snapshotTiming = { snapshotSequence: sequence, snapshotMs };
+  }
+}
+
+function rememberClaudeAssistant(ctx: SnapshotContext, rows: ClaudeMessage[], base: number) {
+  if (!ctx.isStreamingRef.current || ctx.options.currentProviderRef.current !== 'claude') {
+    ctx.claudeAssistant = null;
+    return;
+  }
+  const index = findStreamingAssistantIndex(rows);
+  if (index >= 0) {
+    ctx.claudeAssistant = { index: base + index, row: rows[index] };
+  } else if (ctx.claudeAssistant && ctx.claudeAssistant.index >= base) {
+    ctx.claudeAssistant = null;
+  }
+}
+
+interface BlockUpdate {
+  baseSequence: number;
+  index: number;
+  blocks: number;
+  chars: number;
+}
+
+function restoreClaudeAssistant(ctx: SnapshotContext, suffix: ClaudeMessage, update: BlockUpdate) {
+  const base = ctx.claudeAssistant;
+  if (!base || update.baseSequence !== window.__minAcceptedUpdateSequence || update.index !== base.index
+      || suffix?.type !== 'assistant' || suffix.timestamp !== base.row.timestamp) return;
+  const before = typeof base.row.raw === 'object' && base.row.raw?.message?.content;
+  const raw = typeof suffix.raw === 'object' ? suffix.raw : undefined;
+  const added = raw?.message?.content;
+  const text = base.row.content ?? '';
+  if (!raw || !Array.isArray(before) || !Array.isArray(added) || update.blocks > before.length
+      || update.chars > text.length) return;
+  const retained = update.blocks === before.length ? before : before.slice(0, update.blocks);
+  return {
+    index: update.index,
+    row: {
+      ...suffix,
+      content: text.slice(0, update.chars) + (suffix.content ?? ''),
+      raw: { ...raw, message: { ...raw.message, content: added.length ? retained.concat(added) : retained } },
+    },
+  };
+}
 
 function resetPendingFields() {
   window.__pendingUpdateTimer = null;
@@ -61,13 +111,16 @@ function processUpdateMessages(
   if (isStaleUpdate(sequence)) return;
 
   try {
+    const start = performance.now();
     const backendMessages = parseMessageSnapshot(json);
     if (!backendMessages) return;
     if (sequence != null) {
       window.__minAcceptedUpdateSequence = sequence;
     }
     window.__messageBaseIndex = 0;
+    rememberClaudeAssistant(ctx, backendMessages, 0);
     applyFullSnapshot(ctx, backendMessages, sequence, forceSnapshot);
+    recordSnapshotTiming(sequence, start);
     window.__lastAcceptedMessageCount = backendMessages.length;
     ctx.refreshRestoredHistoryIfPending(backendMessages.length);
   } catch (error) {
@@ -114,7 +167,10 @@ function createPendingSnapshot(ctx: SnapshotContext) {
   return {
     queue,
     flush: flushPendingUpdateMessages,
-    clear: clearPendingSnapshot,
+    clear: () => {
+      clearPendingSnapshot();
+      ctx.claudeAssistant = null;
+    },
     get sequence() { return pendingUpdateSequence; },
   };
 }
@@ -185,7 +241,7 @@ export function registerSnapshotCallbacks(ctx: SnapshotContext): PendingSnapshot
       pending.queue(json, sequence);
       // Stream end can consume just the final answer and discard the timer.
       // A replay must restore the prefix and user IDs before that happens.
-      if (ctx.pendingReplayTranscript === getTranscriptIdentity()) pending.flush();
+      if (ctx.tailBatch.replay?.transcript === getTranscriptIdentity()) pending.flush();
       return;
     }
 
@@ -196,35 +252,52 @@ export function registerSnapshotCallbacks(ctx: SnapshotContext): PendingSnapshot
     json: string,
     baseIndexArg: string | number,
     sequenceArg?: string | number,
+    update?: BlockUpdate,
   ) => {
     if (window.__sessionTransitioning) return;
     const sequence = parseSequence(sequenceArg);
     // A tail extends the backend's last delivered baseline, which may still be waiting on our timer.
     pending.flush();
-    if (options.replaySnapshotStateRef?.current != null) return;
+    if (options.replaySnapshotStateRef?.current != null || ctx.tailBatch.replay?.transcript === getTranscriptIdentity()) return;
     if (isStaleUpdate(sequence)) return;
+    // A block update extends a live Claude stream baseline. Updates that arrive after stream end
+    // or the next turn must not mutate the closed row or request a replay of the finished turn.
+    if (update && (options.currentProviderRef.current !== 'claude' || !isStreamingRef.current
+        || sequence === window.__minAcceptedUpdateSequence)) return;
 
     if (isStreamingRef.current && window.__lastStreamActivityAt !== undefined) {
       window.__lastStreamActivityAt = Date.now();
     }
 
-    const baseIndex = typeof baseIndexArg === 'number'
-      ? baseIndexArg
-      : Number(baseIndexArg);
+    const baseIndex = Number(baseIndexArg);
     if (!Number.isSafeInteger(baseIndex) || baseIndex < 0) return;
 
     try {
-      const tail = parseMessageSnapshot(json);
-      if (!tail) return;
+      const start = performance.now();
+      const rows = parseMessageSnapshot(json);
+      if (!rows) return;
+      const replacement = update && restoreClaudeAssistant(ctx, rows[0], update);
+      if (update && !replacement) {
+        applyMessageTail(ctx, null, baseIndex);
+        return;
+      }
+      const tail = replacement ? rows.slice(1) : rows;
+      if (replacement) ctx.claudeAssistant = replacement;
+      else rememberClaudeAssistant(ctx, tail, baseIndex);
       if (sequence != null) {
         window.__minAcceptedUpdateSequence = sequence;
       }
-      applyMessageTail(ctx, tail, baseIndex);
+      applyMessageTail(ctx, tail, baseIndex, replacement);
+      recordSnapshotTiming(sequence, start);
     } catch (error) {
       console.error('[Frontend] Failed to parse message tail:', error);
     }
   };
   window.updateMessageTail = processMessageTail;
+  window.updateClaudeBlocks = (json, base, sequence, previous, index, blocks, chars) =>
+    processMessageTail(json, base, sequence, {
+      baseSequence: Number(previous), index: Number(index), blocks: Number(blocks), chars: Number(chars),
+    });
   drainPendingMessages(window.updateMessages);
   return pending;
 }

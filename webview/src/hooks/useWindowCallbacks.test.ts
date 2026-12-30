@@ -2155,7 +2155,7 @@ describe('useWindowCallbacks integration', () => {
     });
 
     it('REGRESSION: parallel tool_use with SEPARATE tool_result user messages are not falsely denied', () => {
-      // Backend (ClaudeMessageHandler.handleToolResult) creates ONE user message
+      // Backend (ClaudeMessageHandler.handleUserMessage) stores ONE user message
       // per tool_result — so 3 parallel tool_use produce 3 consecutive user
       // messages, each carrying a single tool_result. collectUnresolvedToolUseIds
       // 'lastTurn' only inspects messages[i+1]; if it does not look beyond the
@@ -2600,6 +2600,22 @@ describe('useWindowCallbacks integration', () => {
       type: 'user', content: '[tool_result]', raw: { content: [{ type: 'tool_result', tool_use_id: id, content: id }] },
     });
 
+    it('settles a nested tool receipt even when the outer envelope has display text', () => {
+      const { opts, buffer } = createOptsWithMessages([]);
+      renderHook(() => useWindowCallbacks(opts));
+      const receipt = { ...result('done'), raw: { content: 'outer', message: result('done').raw } };
+      act(() => {
+        window.onStreamStart!();
+        window.updateMessages!(JSON.stringify([
+          { type: 'assistant', raw: { message: { content: [{ type: 'tool_use', id: 'done' }] } } },
+          receipt,
+        ]), 8);
+        window.onStreamEnd!('8');
+      });
+      expect(buffer.current[1]).toMatchObject(receipt);
+      expect(window.__deniedToolIds).not.toContain('done');
+    });
+
     it.each(['object', 'string'])('recovers the last assistant with %s raw and ordered, unique results', shape => {
       const { opts, buffer } = createOptsWithMessages([]);
       renderHook(() => useWindowCallbacks(opts));
@@ -2657,6 +2673,66 @@ describe('useWindowCallbacks integration', () => {
     const [messages, setMessages] = useState<ClaudeMessage[]>([]);
     useWindowCallbacks(createOptions({ setMessages, currentProviderRef: { current: provider }, ...useStreamingMessages() }));
     return messages;
+  });
+
+  it('keeps one live Claude reply across 200 incremental tool calls without requesting a replay', async () => {
+    const { result } = renderStreamingCallbacks();
+    const tool = (id: number) => ({ type: 'tool_use', id: String(id), name: 'Read', input: {} });
+    const receipt = (id: number) => ({
+      type: 'user', content: '[tool_result]',
+      raw: { message: { content: [{ type: 'tool_result', tool_use_id: String(id), content: 'ok' }] } },
+    });
+    const assistant = (blocks: unknown[]) => ({
+      type: 'assistant', timestamp: 123, content: '', raw: { message: { content: blocks } },
+    });
+    const thought = { type: 'thinking', thinking: 'opening' };
+    act(() => window.updateMessages!(JSON.stringify([{ type: 'user', content: 'question' }]), 1));
+    act(() => {
+      window.onStreamStart!();
+      window.onThinkingDelta!('opening');
+      window.updateMessageTail!(JSON.stringify([assistant([thought, tool(0)])]), 1, 2);
+    });
+    for (let id = 1; id < 200; id++) {
+      act(() => window.updateClaudeBlocks!(
+        JSON.stringify([assistant([tool(id)]), receipt(id - 1)]),
+        id + 1, id + 2, id + 1, 1, id + 1, 0,
+      ));
+    }
+    act(() => window.updateMessageTail!(JSON.stringify([receipt(199)]), 201, 202));
+    await Promise.resolve();
+    expect(window.sendToJava).not.toHaveBeenCalledWith('request_transcript_replay:');
+    expect(result.current).toHaveLength(202);
+    expect(result.current[1]).toMatchObject(assistant([thought, ...Array.from({ length: 200 }, (_, i) => tool(i))]));
+    expect(result.current.slice(2)).toMatchObject(Array.from({ length: 200 }, (_, i) => receipt(i)));
+    act(() => window.onStreamEnd!('-1'));
+    expect(result.current[1].isStreaming).toBe(false);
+  });
+
+  it('keeps accepted tools when React replays a pending delta across a transcript gap', async () => {
+    vi.useFakeTimers();
+    const { result } = renderStreamingCallbacks();
+    const tool = (id: string) => ({ type: 'tool_use', id, name: 'Read', input: {} });
+    const row = (id: string) => ({
+      type: 'assistant', timestamp: 123, content: '', raw: { message: { content: [tool(id)] } },
+    });
+    act(() => window.updateMessages!(JSON.stringify([{ type: 'user', content: 'question' }]), 1));
+    act(() => {
+      window.onStreamStart!();
+      window.updateMessageTail!(JSON.stringify([row('first')]), 1, 2);
+    });
+    act(() => {
+      window.onContentDelta!('continued');
+      vi.advanceTimersByTime(33);
+      window.updateClaudeBlocks!(JSON.stringify([row('second')]), 2, 3, 2, 1, 1, 0);
+      window.updateClaudeBlocks!(JSON.stringify([row('missing base')]), 2, 5, 4, 1, 2, 0);
+    });
+    await Promise.resolve();
+    expect(result.current[1]).toMatchObject({
+      content: 'continued',
+      raw: { message: { content: [tool('first'), tool('second'), { type: 'text', text: 'continued' }] } },
+    });
+    expect(vi.mocked(window.sendToJava!).mock.calls.filter(([event]) => event === 'request_transcript_replay:')).toHaveLength(1);
+    act(() => window.onStreamEnd!('-1'));
   });
 
   it('commits the full prefix when stream end follows a requested replay in the same batch', async () => {
@@ -4503,6 +4579,28 @@ describe('useWindowCallbacks integration', () => {
       expect(result.current).toMatchObject([{
         isStreaming: false,
         raw: { message: { content: [{ type: 'text', text: 'Opening' }, { type: 'thinking', thinking: 'Reasoning' }] } },
+      }]);
+    });
+
+    it('keeps Claude blocks and later thinking when a replay, a block update and stop share a batch', () => {
+      const { result } = renderStreamingCallbacks();
+      const text = { type: 'text', text: 'Opening' };
+      const tool = { type: 'tool_use', id: 't' };
+      act(() => {
+        window.onStreamStart?.('replay', JSON.stringify({ content: 'Opening' }), '40');
+        window.updateMessages?.(JSON.stringify([{ type: 'user', content: 'Question' }, {
+          type: 'assistant', content: 'Opening', timestamp: 123, raw: { message: { content: [text] } },
+        }]), '40');
+        window.updateClaudeBlocks?.(JSON.stringify([{
+          type: 'assistant', content: '', timestamp: 123, raw: { message: { content: [tool] } },
+        }]), '2', '41', '40', '1', '1', '7');
+        window.onBlockReset?.();
+        window.onThinkingDelta?.('Reasoning');
+        window.onStreamEnd?.('-1');
+      });
+      expect(result.current).toMatchObject([{ content: 'Question' }, {
+        isStreaming: false, content: 'Opening',
+        raw: { message: { content: [text, tool, { type: 'thinking', thinking: 'Reasoning' }] } },
       }]);
     });
 

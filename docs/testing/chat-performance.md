@@ -241,6 +241,56 @@ five to 25 turns, received 30 sequential updates in order and kept all
 served the production assets over loopback and simulated the Java bridge.
 It did not measure the full IDE tool window or real provider traffic.
 
+## Claude tool loops and WebView recovery
+
+The Claude daemon and single-send path emit each tool result in its original
+user `[MESSAGE]` envelope. Both preserve sibling blocks and tool metadata.
+A tool receipt resumes the running phase. A prompt echo only patches its UUID.
+The 20,000-character limit on each tool output string includes the truncation
+marker. Live and restored messages reserve two thirds of the remaining
+space for the beginning of the output and the rest for its end.
+
+During a live Claude stream, a new tool can change an assistant row before
+hundreds of settled tool results. `updateClaudeBlocks` sends the changed suffix
+of that assistant's blocks and text, followed by any new tool-result rows.
+Its arguments are the JSON array, previous backend row count, sequence,
+base sequence, assistant index, retained block count and retained UTF-16
+character count. The WebView reconstructs the row from the last backend
+snapshot before merging live deltas. With a complete prefix, the update
+reuses settled rows without recomputing earlier turns' usage and duration.
+A missing baseline requests one full replay in dispatch order. Earlier valid
+updates in the same React batch remain visible even if React replays a
+deferred delta. Each full snapshot starts a new batch. A compaction or changed result
+row uses the ordinary snapshot path.
+Final flushes and reloads still send a full snapshot.
+
+The [transport regression](../../src/test/java/com/github/claudecodegui/session/StreamMessageCoalescerStreamEndHookTest.java)
+uses a three-million-character thought and 200 existing results. The next
+tool and its result must fit in 1,000 JSON characters. The [dispatch tests](../../webview/src/hooks/windowCallbacks/registerCallbacks/messageCallbacks.dispatch.test.ts)
+cover successive updates in one React batch, prepended history, local steers
+and recovery after a missed sequence.
+
+When both raw content fields exist, rendering and replay prefer the nested
+block array. The tool index and stream finalization prefer the outer array
+because normalized display blocks can omit receipts. A plain string in one
+field never hides the other field's blocks.
+
+In IDEA logs, match `[WebviewTransport]` to `[WebviewWatchdog]` using
+`windowId` and the snapshot sequence. Large or slow deliveries log
+`blockUpdate`, `payload chars` and `buildMs`. Each heartbeat can report
+the slowest synchronous snapshot dispatch since the previous heartbeat
+as `snapshotSequence` and `snapshotMs`. This measures JSON parsing and
+synchronous callback work. React may commit later. The watchdog retains
+the latest reported sample for that page. A stalled page cannot report a
+new sample until its heartbeat resumes.
+
+Activation gives a ready, showing window one grace period. A new visible
+foreground frame restores eligibility. Hidden pages keep their visibility
+gate. The streaming, idle and startup timeouts remain 180, 45 and 15 seconds.
+If a reload has no main-frame start after five seconds, a showing panel can
+use one existing startup recovery attempt to recreate the browser. Compare
+reloads and recreations separately by window and page generation.
+
 ## Repeated work covered by tests
 
 These counts compare the same inputs before and after the changes. The tests

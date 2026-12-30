@@ -122,11 +122,6 @@ class ClaudeStreamAdapter {
             return;
         }
 
-        if (line.startsWith("[TOOL_RESULT]")) {
-            callback.onMessage("tool_result", line.substring("[TOOL_RESULT]".length()).trim());
-            return;
-        }
-
         if (line.startsWith("[USAGE]")) {
             callback.onMessage("usage", line.substring("[USAGE]".length()).trim());
             return;

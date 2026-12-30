@@ -4,6 +4,7 @@ import com.github.claudecodegui.handler.core.HandlerContext;
 import com.github.claudecodegui.handler.provider.ModelProviderHandler;
 import com.github.claudecodegui.session.ClaudeSession;
 import com.github.claudecodegui.session.MessageParser;
+import com.github.claudecodegui.session.MessageStructure;
 import com.google.gson.Gson;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
@@ -90,9 +91,8 @@ public class MessageJsonConverter {
         StringBuilder content = new StringBuilder();
         StringBuilder thinking = new StringBuilder();
         JsonArray boundaries = new JsonArray();
-        JsonElement rawContent = assistant == null || assistant.raw == null ? null : findContentElement(assistant.raw);
-        if (rawContent != null && rawContent.isJsonArray()) {
-            JsonArray blocks = rawContent.getAsJsonArray();
+        JsonArray blocks = assistant == null ? null : MessageStructure.findContentArray(assistant.raw);
+        if (blocks != null) {
             for (int i = 0; i < blocks.size(); i++) {
                 if (!blocks.get(i).isJsonObject()) {
                     continue;
@@ -186,104 +186,46 @@ public class MessageJsonConverter {
 
     private static JsonObject truncateRawForTransport(JsonObject raw, boolean userMessage) {
         JsonObject transport = buildTransportRaw(userMessage ? PluginIdeContext.visibleMessage(raw) : raw);
-        JsonElement contentEl = findContentElement(transport);
-
-        if (contentEl == null) {
-            return transport;
+        // buildTransportRaw already owns deep copies of both content fields.
+        truncateContent(transport);
+        if (transport.has("message")) {
+            truncateContent(transport.getAsJsonObject("message"));
         }
+        return transport;
+    }
 
-        // Handle string content (frontend normalizeBlocks also handles this case)
-        if (contentEl.isJsonPrimitive() && contentEl.getAsJsonPrimitive().isString()) {
-            String s = contentEl.getAsString();
-            if (s.length() > MAX_ERROR_CONTENT_CHARS && isErrorContent(s)) {
-                JsonObject copied = transport.deepCopy();
-                String truncated = truncateErrorContent(s);
-                if (copied.has("content")) {
-                    copied.addProperty("content", truncated);
-                } else if (copied.has("message") && copied.get("message").isJsonObject()) {
-                    copied.getAsJsonObject("message").addProperty("content", truncated);
-                }
-                return copied;
-            }
-            return transport;
+    private static void truncateContent(JsonObject message) {
+        JsonElement content = message.get("content");
+        if (!(content instanceof JsonArray blocks)) {
+            truncateTextField(message, "content", false);
+            return;
         }
-
-        if (!contentEl.isJsonArray()) {
-            return transport;
-        }
-
-        JsonArray contentArr = contentEl.getAsJsonArray();
-        boolean needsCopy = false;
-        for (JsonElement el : contentArr) {
-            if (!el.isJsonObject()) { continue; }
-            JsonObject block = el.getAsJsonObject();
-            if (!block.has("type") || block.get("type").isJsonNull()) { continue; }
-            String blockType = block.get("type").getAsString();
-            // Check tool_result blocks for oversized content
-            if ("tool_result".equals(blockType)) {
-                if (!block.has("content") || block.get("content").isJsonNull()) { continue; }
-                JsonElement c = block.get("content");
-                if (c.isJsonPrimitive() && c.getAsJsonPrimitive().isString()) {
-                    if (c.getAsString().length() > MAX_TOOL_RESULT_CHARS) {
-                        needsCopy = true;
-                        break;
+        for (JsonElement item : blocks) {
+            if (!(item instanceof JsonObject block)) { continue; }
+            switch (stringValue(block.get("type"))) {
+                case "text" -> truncateTextField(block, "text", false);
+                case "tool_result" -> {
+                    if (block.get("content") instanceof JsonArray results) {
+                        for (JsonElement result : results) {
+                            if (result instanceof JsonObject part && "text".equals(stringValue(part.get("type")))) {
+                                truncateTextField(part, "text", true);
+                            }
+                        }
+                    } else {
+                        truncateTextField(block, "content", true);
                     }
                 }
-            }
-            // Check text blocks for oversized error content
-            if ("text".equals(blockType) && block.has("text") && !block.get("text").isJsonNull()) {
-                JsonElement t = block.get("text");
-                if (t.isJsonPrimitive() && t.getAsJsonPrimitive().isString()) {
-                    String s = t.getAsString();
-                    if (s.length() > MAX_ERROR_CONTENT_CHARS && isErrorContent(s)) {
-                        needsCopy = true;
-                        break;
-                    }
-                }
+                default -> { }
             }
         }
+    }
 
-        if (!needsCopy) {
-            return transport;
+    private static void truncateTextField(JsonObject owner, String field, boolean toolResult) {
+        String text = stringValue(owner.get(field));
+        String shortened = toolResult ? truncateString(text) : truncateErrorContent(text);
+        if (!shortened.equals(text)) {
+            owner.addProperty(field, shortened);
         }
-
-        JsonObject copied = transport.deepCopy();
-        JsonElement copiedContentEl = findContentElement(copied);
-
-        if (copiedContentEl == null || !copiedContentEl.isJsonArray()) {
-            return copied;
-        }
-
-        JsonArray copiedArr = copiedContentEl.getAsJsonArray();
-        for (JsonElement el : copiedArr) {
-            if (!el.isJsonObject()) { continue; }
-            JsonObject block = el.getAsJsonObject();
-            if (!block.has("type") || block.get("type").isJsonNull()) { continue; }
-            String blockType = block.get("type").getAsString();
-            // Truncate oversized tool_result content
-            if ("tool_result".equals(blockType)) {
-                if (!block.has("content") || block.get("content").isJsonNull()) { continue; }
-                JsonElement c = block.get("content");
-                if (c.isJsonPrimitive() && c.getAsJsonPrimitive().isString()) {
-                    String s = c.getAsString();
-                    if (s.length() > MAX_TOOL_RESULT_CHARS) {
-                        block.addProperty("content", truncateString(s));
-                    }
-                }
-            }
-            // Truncate error content in text blocks
-            if ("text".equals(blockType) && block.has("text") && !block.get("text").isJsonNull()) {
-                JsonElement t = block.get("text");
-                if (t.isJsonPrimitive() && t.getAsJsonPrimitive().isString()) {
-                    String s = t.getAsString();
-                    if (s.length() > MAX_ERROR_CONTENT_CHARS && isErrorContent(s)) {
-                        block.addProperty("text", truncateErrorContent(s));
-                    }
-                }
-            }
-        }
-
-        return copied;
     }
 
     private static JsonObject buildTransportRaw(JsonObject raw) {
@@ -363,19 +305,6 @@ public class MessageJsonConverter {
         }
         LOG.warn("buildTransportRaw: no recognized fields in raw JSON, returning empty object");
         return new JsonObject();
-    }
-
-    private static JsonElement findContentElement(JsonObject raw) {
-        if (raw.has("content")) {
-            return raw.get("content");
-        }
-        if (raw.has("message") && raw.get("message").isJsonObject()) {
-            JsonObject message = raw.getAsJsonObject("message");
-            if (message.has("content")) {
-                return message.get("content");
-            }
-        }
-        return null;
     }
 
     private static void copyFieldIfPresent(JsonObject source, JsonObject target, String fieldName) {

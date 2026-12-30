@@ -1,4 +1,4 @@
-import { parseRawMessage } from '../../utils/rawMessage';
+import { getDisplayContent, parseRawMessage } from '../../utils/rawMessage';
 
 // Raw block identity, shape and ordering for live and final message snapshots.
 const isTextLikeBlock = (block: unknown): block is Record<string, unknown> => {
@@ -203,18 +203,9 @@ export const structuralBlockKey = (block: unknown): string | null => {
   return null;
 };
 
-/**
- * Read the content block array of a raw message, whichever shape it uses.
- *
- * Nested `message.content` wins over a flat `content` — the same order
- * MessageStructure.findContentArray uses on the Java side, so a raw carrying
- * both shapes resolves to the same blocks in the history guards and here.
- */
 export const getRawBlocks = (raw: Record<string, unknown> | null): unknown[] => {
-  if (!raw) return [];
-  const nested = raw.message as Record<string, unknown> | undefined;
-  if (Array.isArray(nested?.content)) return nested.content;
-  return Array.isArray(raw.content) ? raw.content : [];
+  const content = getDisplayContent(raw);
+  return Array.isArray(content) ? content : [];
 };
 
 /**

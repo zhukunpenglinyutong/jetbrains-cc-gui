@@ -22,7 +22,7 @@ import { buildIDEContextPrompt, buildTurnIDEContextPrompt } from '../system-prom
 import { buildQuickFixPrompt } from '../quickfix-prompts.js';
 import { registerActiveQueryResult, removeSession } from './message-service.js';
 import { normalizePermissionMode } from './permission-mode.js';
-import { MAX_SEND_ERROR_LENGTH, prependSdkStderr, redactSecrets, truncateString } from './message-output-filter.js';
+import { MAX_SEND_ERROR_LENGTH, prependSdkStderr, redactSecrets, truncateString, truncateToolResultMessage } from './message-output-filter.js';
 import { buildClaudeChatEnv, extractResultError } from './message-utils.js';
 import {
   beginRuntimeTurn,
@@ -78,7 +78,6 @@ import {
   prepareMessageOutput,
   processMessageContent,
   processStreamEvent,
-  processToolResultMessages,
   shouldOutputMessage,
 } from './stream-event-processor.js';
 import { projectTrustFor, settingSourcesFor } from './project-trust.js';
@@ -493,7 +492,7 @@ _runtimeCleanupTimer.unref();
       if (!prepareMessageOutput(msg, turnState)) continue;
       const outputMessage = shouldOutputMessage(msg, turnState);
       if (outputMessage) {
-        console.log('[MESSAGE]', JSON.stringify(msg));
+        console.log('[MESSAGE]', JSON.stringify(truncateToolResultMessage(msg)));
       }
 
       processMessageContent(msg, turnState, outputMessage);
@@ -503,7 +502,6 @@ _runtimeCleanupTimer.unref();
       // In streaming mode, this overwrites any intermediate [USAGE] values sent during streaming.
       // The Java backend (ClaudeMessageHandler.handleAssistantMessage) relies on this for correct totals.
       emitUsageTag(msg);
-      processToolResultMessages(msg);
 
       // A result-only turn has no init frame. Publish its session before
       // flushing early steer receipts, without rebinding an existing session.

@@ -157,6 +157,25 @@ public class ClaudeSDKBridgeRefactorTest {
         assertEquals(null, lastNodeError.get());
     }
 
+    /** Only the SDK envelope carries the receipt identity and subagent metadata. */
+    @Test
+    public void streamAdapterRoutesToolReceiptOnceWithItsEnvelope() {
+        ClaudeStreamAdapter adapter = new ClaudeStreamAdapter(new Gson());
+        RecordingCallback callback = new RecordingCallback();
+        SDKResult result = new SDKResult();
+        String block = """
+                {"type":"tool_result","tool_use_id":"tool","content":"ok"}""";
+        String envelope = """
+                {"type":"user","uuid":"receipt","toolUseResult":{"agentId":"agent"},"message":{"content":[%s]}}""".formatted(block);
+        for (String line : List.of("[MESSAGE] " + envelope, "[TOOL_RESULT] " + block)) {
+            adapter.processOutputLine(line, callback, result, new StringBuilder(), new AtomicBoolean(), new AtomicReference<>());
+        }
+        assertEquals(1, result.messages.size());
+        assertEquals(1, callback.events.size());
+        assertEquals("user", callback.events.get(0).type);
+        assertEquals(envelope, callback.events.get(0).payload);
+    }
+
     @Test
     public void streamAdapterRoutesBlockResetLines() {
         ClaudeStreamAdapter adapter = new ClaudeStreamAdapter(new Gson());

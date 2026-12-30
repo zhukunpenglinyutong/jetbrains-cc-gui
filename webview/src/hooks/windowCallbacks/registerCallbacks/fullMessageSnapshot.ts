@@ -228,8 +228,7 @@ export function applyFullSnapshot(
   forceSnapshot: boolean,
 ) {
   const { options, setMessages, findLastAssistantIndex } = ctx;
-  ctx.fullSnapshotVersion += 1;
-  ctx.pendingReplayTranscript = null;
+  ctx.tailBatch = { count: 0, replay: null };
   const dispatch = captureSnapshotDispatch(ctx, backendMessages);
   const { streamingAtDispatch, turnAtDispatch } = dispatch;
   const replay = captureReplay(ctx, backendMessages, sequence, dispatch);

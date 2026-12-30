@@ -9,7 +9,9 @@ import {
   hasCompactionInTurn,
   hasOverlappingUserIdentity,
   isCodexMessageSnapshot,
+  isWebviewOnlySteerRow,
   preserveLastAssistantIdentity,
+  preserveMessageIdentity,
   preserveLatestMessagesOnShrink,
   preserveStreamingAssistantContent,
   reconcileCompactionRows,
@@ -27,15 +29,19 @@ import {
 } from './messageSnapshotContext';
 import { acceptNativeSnapshots, reviseMatchingNativeTail } from './nativeMessageSnapshots';
 
-function requestTranscriptReplay(ctx: SnapshotContext, version: number, transcript: string) {
+function requestTranscriptReplay(ctx: SnapshotContext, batch: SnapshotContext['tailBatch'], transcript: string, order: number) {
   // A deferred updater may run after a full snapshot was dispatched or the
   // transcript was cleared. Neither case still needs the old tail's replay.
-  const isCurrent = () => ctx.fullSnapshotVersion === version && getTranscriptIdentity() === transcript;
+  const isCurrent = () => ctx.tailBatch === batch && getTranscriptIdentity() === transcript;
   if (!isCurrent()) return;
-  ctx.pendingReplayTranscript = transcript;
+  if (batch.replay?.transcript === transcript) {
+    batch.replay.from = Math.min(batch.replay.from, order);
+    return;
+  }
+  batch.replay = { transcript, from: order };
   queueMicrotask(() => {
     if (isCurrent() && !sendBridgeEvent('request_transcript_replay')) {
-      ctx.pendingReplayTranscript = null;
+      batch.replay = null;
     }
   });
 }
@@ -108,23 +114,60 @@ function mergeTailRows(
   return finalizeMessageList(ctx, prev, merged);
 }
 
-export function applyMessageTail(ctx: SnapshotContext, tail: ClaudeMessage[], baseIndex: number) {
+export function applyMessageTail(
+  ctx: SnapshotContext, tail: ClaudeMessage[] | null, baseIndex: number,
+  replacement?: SnapshotContext['claudeAssistant'],
+) {
   const { options, setMessages, findLastAssistantIndex } = ctx;
+  const batch = ctx.tailBatch;
+  const order = ++batch.count;
+  const transcript = getTranscriptIdentity();
+  const reject = () => requestTranscriptReplay(ctx, batch, transcript, order);
+  if (!tail) return reject();
   const dispatch = captureSnapshotDispatch(ctx, tail);
   const { streamingAtDispatch, turnAtDispatch } = dispatch;
-  const version = ctx.fullSnapshotVersion;
-  const transcript = getTranscriptIdentity();
   setMessages(prev => {
-    // Java has already advanced past the rejected tail. Even a subsequent
-    // suffix that fits by length would splice into the wrong local rows.
-    if (version === ctx.fullSnapshotVersion && ctx.pendingReplayTranscript === transcript) return prev;
+    // React can reapply earlier tools after a deferred delta. Only the
+    // failed update and its dependants have lost their baseline.
+    if (batch.replay?.transcript === transcript && order >= batch.replay.from) return prev;
     const splice = locateTailPrefix(prev, tail, baseIndex);
     if (!splice) {
-      requestTranscriptReplay(ctx, version, transcript);
+      reject();
       return prev;
     }
     const { prefix, hasFullPrefix } = splice;
     const active = isActiveDispatch(ctx, dispatch);
+    if (replacement) {
+      const index = findStreamingAssistantIndex(prefix);
+      const prependedCount = getPrependedHistoryMessageCount(prev.length);
+      let backendIndex = index - prependedCount;
+      if (backendIndex !== replacement.index) {
+        for (let i = prependedCount; i < index; i++) {
+          if (isWebviewOnlySteerRow(prefix[i])) backendIndex--;
+        }
+      }
+      const previous = prefix[index];
+      if (!hasFullPrefix || backendIndex !== replacement.index || !previous || turnAtDispatch <= 0
+          || (previous.__turnId != null && previous.__turnId !== turnAtDispatch)) {
+        reject();
+        return prev;
+      }
+      // The captured segment belongs to this dispatch even when stream end
+      // has already cleared the live refs before React runs the updater.
+      prefix[index] = dispatch.segment.patch({
+        ...replacement.row, __turnId: turnAtDispatch,
+      });
+      // A complete prefix already contains the settled history, local steers and attachments.
+      // Only the live assistant changes, and the appended receipts cannot open another turn.
+      if (active && prefix.length === prev.length) {
+        prefix[index] = preserveMessageIdentity(previous, prefix[index]);
+        ctx.streamingMessageIndexRef.current = index;
+        prefix.push(...tail);
+        return preserveStreamingAssistantContent(
+          prev, prefix, ctx.isStreamingRef, dispatch.segment.content, findStreamingAssistantIndex, dispatch.segment.patch,
+        );
+      }
+    }
     if (options.currentProviderRef.current === 'codex' && hasFullPrefix && active && turnAtDispatch > 0) {
       const revised = reviseMatchingNativeTail(ctx, prev, tail, prefix.length, turnAtDispatch);
       if (revised) return revised;

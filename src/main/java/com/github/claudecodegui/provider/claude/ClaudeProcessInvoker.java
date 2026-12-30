@@ -279,7 +279,6 @@ class ClaudeProcessInvoker {
                 || line.startsWith("[STREAM_START]")
                 || line.startsWith("[STREAM_END]")
                 || line.startsWith("[SESSION_ID]")
-                || line.startsWith("[TOOL_RESULT]")
                 || line.startsWith("[USAGE]")
                 || line.startsWith("[MESSAGE_START]")
                 || line.startsWith("[BLOCK_RESET]")

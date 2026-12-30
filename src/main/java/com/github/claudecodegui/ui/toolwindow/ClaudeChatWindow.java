@@ -389,6 +389,11 @@ public class ClaudeChatWindow {
         );
         this.streamCoalescer = new StreamMessageCoalescer(new StreamMessageCoalescer.JsCallbackTarget() {
             @Override
+            public int getWindowId() {
+                return System.identityHashCode(ClaudeChatWindow.this);
+            }
+
+            @Override
             public boolean callJavaScript(String functionName, String... args) {
                 return ClaudeChatWindow.this.callJavaScript(functionName, args);
             }
@@ -944,6 +949,7 @@ public class ClaudeChatWindow {
     }
 
     private void onWindowActivation(String trigger) {
+        this.webviewWatchdog.markWindowActivated();
         // Same windowed repaint as tab activation; the callee skips local OSR, unready and disposed panels.
         requestCurrentWindowedSurfaceRefresh(trigger);
         resumePendingSurfaceWork(trigger);
@@ -3827,6 +3833,7 @@ public class ClaudeChatWindow {
                         surfaceRefreshCoordinator.invalidate();
                         cancelScheduledOsrSurfaceRefresh();
                         activePageGeneration = pageGeneration;
+                        ClaudeChatWindow.this.webviewWatchdog.setPageGeneration(pageGeneration);
                         webviewEventQueue.pageChanged();
                         streamCoalescer.resetDeliveryBaseline();
                     }

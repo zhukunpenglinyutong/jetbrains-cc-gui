@@ -42,10 +42,17 @@ public class WebviewWatchdog {
     private volatile boolean resumePending;
     private volatile long lastResumeAtMs;
     private volatile long lastRafAtMs;
+    private long lastClientRafAtMs = Long.MIN_VALUE;
     private volatile long rafTrustedSinceMs;
     private volatile String lastVisibility = null;
     /** Observed start of the current inactive-window stretch, or -1 while active; guarded by this. */
     private long windowInactiveSinceMs = -1L;
+    // Only a fresh foreground frame can restore the grace spent on window activation.
+    private boolean activationGraceUsed;
+    private long lastWindowActivationAtMs = -1L;
+    private record SnapshotTiming(long sequence, double ms) { }
+
+    private volatile SnapshotTiming lastSnapshotTiming;
     private boolean delayReported;
     private volatile int stallCount = 0;
     private volatile long lastRecoveryAtMs = 0L;
@@ -106,6 +113,7 @@ public class WebviewWatchdog {
 
     private final JPanel mainPanel;
     private int windowId;
+    private volatile int pageGeneration;
     private final BooleanSupplier browserAvailableCheck;
     private final Runnable onReloadWebview;
     private final Runnable onRecreateWebview;
@@ -240,6 +248,11 @@ public class WebviewWatchdog {
         this.windowId = windowId;
     }
 
+    /** Associates health diagnostics with the page currently owned by this window. */
+    public void setPageGeneration(int pageGeneration) {
+        this.pageGeneration = pageGeneration;
+    }
+
     /** Enable bounded frame recovery only on hosts that own a local Windows browser. */
     void setFrameRecoveryHandler(Consumer<FrameRecovery> handler) {
         this.frameRecoveryHandler = handler;
@@ -298,7 +311,7 @@ public class WebviewWatchdog {
      * @return whether the caller should reconcile a transport gap of at least three missing
      *         heartbeat intervals now; see {@link #takePendingResume(long)}
      */
-    public boolean handleHeartbeat(String content) {
+    public synchronized boolean handleHeartbeat(String content) {
         terminatedPage.set(null);
         long now = currentTimeMillis.getAsLong();
         // Health resets on tab activation must not hide a transport gap from session recovery.
@@ -317,13 +330,21 @@ public class WebviewWatchdog {
         try {
             JsonObject json = new Gson().fromJson(content, JsonObject.class);
             if (json != null) {
+                if (json.has("snapshotSequence") && json.has("snapshotMs")) {
+                    this.lastSnapshotTiming = new SnapshotTiming(
+                            json.get("snapshotSequence").getAsLong(),
+                            json.get("snapshotMs").getAsDouble());
+                }
                 long reportedRafAtMs = now;
+                boolean newFrame = false;
                 if (json.has("raf") && json.has("ts")) {
+                    long clientRafAtMs = json.get("raf").getAsLong();
                     // Both values come from the client; comparing its wall clock to the Host's
                     // makes healthy remote pages look frozen when the clocks differ.
-                    long renderAgeMs = Math.max(0L,
-                            json.get("ts").getAsLong() - json.get("raf").getAsLong());
+                    long renderAgeMs = Math.max(0L, json.get("ts").getAsLong() - clientRafAtMs);
                     reportedRafAtMs = now - renderAgeMs;
+                    newFrame = clientRafAtMs != this.lastClientRafAtMs;
+                    this.lastClientRafAtMs = clientRafAtMs;
                 }
                 boolean wasHidden = lastVisibility != null && !"visible".equals(lastVisibility);
                 if (json.has("visibility")) {
@@ -331,6 +352,10 @@ public class WebviewWatchdog {
                 }
                 boolean active = observeWindowActivation(now);
                 lastRafAtMs = effectiveRafAtMs(reportedRafAtMs, wasHidden, now);
+                if (newFrame && active && this.mainPanel.isShowing() && "visible".equals(this.lastVisibility)
+                        && reportedRafAtMs > this.lastWindowActivationAtMs) {
+                    this.activationGraceUsed = false;
+                }
                 if (frameRecoveryHandler != null) {
                     if (active && mainPanel.isShowing() && "visible".equals(lastVisibility)
                             && readyCheck.isFrontendReady() && json.has("raf") && json.has("ts")
@@ -365,9 +390,12 @@ public class WebviewWatchdog {
                 windowInactiveSinceMs = now;
             }
         } else if (windowInactiveSinceMs >= 0) {
-            long activeStallMs = Math.max(0L,
-                    windowInactiveSinceMs - Math.max(lastRafAtMs, rafTrustedSinceMs));
-            rafTrustedSinceMs = now - activeStallMs;
+            // An explicit activation may already have granted a newer render window.
+            if (this.rafTrustedSinceMs <= this.windowInactiveSinceMs) {
+                long activeStallMs = Math.max(0L,
+                        this.windowInactiveSinceMs - Math.max(this.lastRafAtMs, this.rafTrustedSinceMs));
+                this.rafTrustedSinceMs = now - activeStallMs;
+            }
             windowInactiveSinceMs = -1L;
         }
         return active;
@@ -407,15 +435,20 @@ public class WebviewWatchdog {
     /**
      * Reset heartbeat timestamps (e.g., after a recovery action).
      */
-    public void resetTimestamps() {
+    public synchronized void resetTimestamps() {
         frames.resetSamples();
         long now = currentTimeMillis.getAsLong();
         lastHeartbeatAtMs = now;
         lastRafAtMs = now;
         rafTrustedSinceMs = now;
         lastVisibility = null;
+        this.activationGraceUsed = false;
+        this.lastWindowActivationAtMs = -1L;
+        this.lastClientRafAtMs = Long.MIN_VALUE;
+        this.lastSnapshotTiming = null;
     }
 
+    /** Resets health and recovery tracking for a page that completed its frontend handshake. */
     public void markFrontendReady() {
         terminatedPage.set(null);
         resetTimestamps();
@@ -434,6 +467,20 @@ public class WebviewWatchdog {
         }
     }
 
+    /** Gives a ready window one health interval to resume without refilling its recovery budget. */
+    public synchronized void markWindowActivated() {
+        if (!this.readyCheck.isFrontendReady() || !this.mainPanel.isShowing() || !this.isContainingWindowActive()) {
+            return;
+        }
+        long now = this.currentTimeMillis.getAsLong();
+        if (!this.activationGraceUsed) {
+            this.lastHeartbeatAtMs = now;
+            this.rafTrustedSinceMs = now;
+            this.activationGraceUsed = true;
+        }
+        this.lastWindowActivationAtMs = now;
+    }
+
     /** A timer heartbeat alone cannot confirm a frame since the last activation. */
     public boolean hasVisibleFrameSinceActivation() {
         return "visible".equals(lastVisibility) && lastRafAtMs > rafTrustedSinceMs;
@@ -449,12 +496,17 @@ public class WebviewWatchdog {
     String describeHealth() {
         long now = currentTimeMillis.getAsLong();
         String visibility = lastVisibility;
+        SnapshotTiming timing = this.lastSnapshotTiming;
         return "frontendReady=" + readyCheck.isFrontendReady()
                 + ", streaming=" + streamActiveCheck.isStreamActive()
                 + ", visibility=" + (visibility == null ? "unknown" : "visible".equals(visibility) ? "visible" : "hidden")
                 + ", heartbeatAgeMs=" + (now - lastReceivedHeartbeatAtMs)
                 + ", rafAgeMs=" + (now - Math.max(lastRafAtMs, rafTrustedSinceMs))
-                + ", windowId=" + windowId;
+                + ", windowId=" + this.windowId
+                + ", pageGeneration=" + this.pageGeneration
+                + ", windowActive=" + this.isContainingWindowActive()
+                + (timing != null ? ", snapshotSequence=" + timing.sequence()
+                        + ", snapshotMs=" + timing.ms() : "");
     }
 
     void checkHealth() {
@@ -498,7 +550,9 @@ public class WebviewWatchdog {
                 LOG.info("[WebviewWatchdog] delayed, timeoutMs=" + effectiveTimeoutMs + ", " + describeHealth());
             }
             delayReported = delayed;
-            stallCount = 0;
+            if (frontendReady) {
+                this.stallCount = 0;
+            }
             return;
         }
 
@@ -523,6 +577,20 @@ public class WebviewWatchdog {
                 return true;
             }
         }
+    }
+
+    /** Charges a reload that never started to the ordinary bounded startup recovery state. */
+    boolean tryStartReloadRecreation() {
+        if (this.disposedCheck.isDisposed() || this.readyCheck.isFrontendReady()
+                || !this.recoveryAllowed.getAsBoolean() || !this.tryAcquireRecoveryPermit(false)) {
+            return false;
+        }
+        long now = this.currentTimeMillis.getAsLong();
+        this.lastRecoveryAtMs = now;
+        this.lastHeartbeatAtMs = now;
+        this.lastRafAtMs = now;
+        this.stallCount = 0;
+        return true;
     }
 
     private void resetRecoveryState() {
@@ -596,7 +664,10 @@ public class WebviewWatchdog {
         long effectiveTimeoutMs = heartbeatTimeoutMs(
                 frontendReady, streamActiveCheck.isStreamActive());
         if (exit == null && heartbeatAgeMs <= effectiveTimeoutMs && (!windowActive || rafAgeMs <= effectiveTimeoutMs)) {
-            stallCount = 0;
+            // A heartbeat before readiness must not turn a failed reload into another reload.
+            if (frontendReady) {
+                this.stallCount = 0;
+            }
             return;
         }
         // Preparing or quarantined browsers cannot be recreated. A skipped request must

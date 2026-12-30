@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { emitAccumulatedUsage, mergeUsage } from '../../utils/usage-utils.js';
-import { truncateErrorContent, truncateToolResultBlock } from './message-output-filter.js';
+import { truncateErrorContent } from './message-output-filter.js';
 import {
   deferAmbiguousDelta,
   normalizeStreamDelta,
@@ -226,17 +226,6 @@ function emitSnapshotThinking(thinkingText, turnState, blockIndex) {
   turnState.lastThinkingContent = text;
 }
 
-export function processToolResultMessages(msg) {
-  if (msg.type !== 'user') return;
-  const content = msg.message?.content ?? msg.content;
-  if (!Array.isArray(content)) return;
-  for (const block of content) {
-    if (block.type === 'tool_result') {
-      console.log('[TOOL_RESULT]', JSON.stringify(truncateToolResultBlock(block)));
-    }
-  }
-}
-
 export function shouldOutputMessage(msg, turnState) {
   // Always output non-assistant messages
   if (msg.type !== 'assistant') {
@@ -251,10 +240,7 @@ export function shouldOutputMessage(msg, turnState) {
   // Streaming mode: only emit [MESSAGE] when the snapshot carries tool_use blocks.
   // Pure text/thinking content is delivered via [CONTENT_DELTA] / [THINKING_DELTA]
   // (processStreamEvent for live deltas, processMessageContent for tail-fill).
-  // Mirrors the legacy message-sender.js shouldOutput rule. Emitting redundant
-  // [MESSAGE] for text-only assistants forces the Java ReplayDeduplicator to
-  // reconcile the same content twice and was the upstream cause of duplicated
-  // markdown blocks reported on v0.4.x streaming.
+  // A second delivery would make Java reconcile the same text twice.
   const content = msg?.message?.content;
   if (!Array.isArray(content)) return false;
   return content.some((block) => block?.type === 'tool_use');

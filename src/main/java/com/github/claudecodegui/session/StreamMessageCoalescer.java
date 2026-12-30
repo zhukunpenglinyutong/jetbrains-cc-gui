@@ -63,6 +63,7 @@ public class StreamMessageCoalescer {
     private long requestedSequence;
     private long requestedDeliveryEpoch;
     private boolean requestedForceFull;
+    private boolean requestedClaudeStream;
     private long deliveryEpoch;
     private long streamId;
     private LongConsumer requestedAfterFlush;
@@ -92,13 +93,24 @@ public class StreamMessageCoalescer {
         }
 
         HandlerContext getHandlerContext();
+
+        /** Correlate large deliveries with the destination's watchdog. */
+        default int getWindowId() {
+            return 0;
+        }
     }
+
+    record ClaudeBlockUpdate(int assistantIndex, int retainedBlocks, int retainedChars) { }
 
     record MessageTransport(
             List<ClaudeSession.Message> messages,
             int baseIndex,
-            boolean tailUpdate
+            boolean tailUpdate,
+            ClaudeBlockUpdate blocks
     ) {
+        MessageTransport(List<ClaudeSession.Message> messages, int baseIndex, boolean tailUpdate) {
+            this(messages, baseIndex, tailUpdate, null);
+        }
     }
 
     /**
@@ -510,6 +522,9 @@ public class StreamMessageCoalescer {
         this.requestedSequence = sequence;
         this.requestedDeliveryEpoch = this.deliveryEpoch;
         this.requestedForceFull = this.requestedForceFull || forceFull;
+        // Only Claude can materialize every new text/thinking segment from deltas.
+        this.requestedClaudeStream = this.streamActive && this.latestStructuralSignature != null
+                && this.signatureIgnoresTextBlocks;
         this.requestedAfterFlush = chainCallbacks(this.requestedAfterFlush, afterFlush);
         if (this.snapshotBuildRunning) {
             return null;
@@ -536,6 +551,8 @@ public class StreamMessageCoalescer {
         final long sequence;
         final LongConsumer afterFlush;
         final boolean forceFull;
+        final boolean claudeStream;
+        final long baseSequence;
         final List<ClaudeSession.Message> deliveredSnapshot;
         final long snapshotDeliveryEpoch;
         synchronized (lock) {
@@ -547,6 +564,8 @@ public class StreamMessageCoalescer {
             sequence = requestedSequence;
             afterFlush = requestedAfterFlush;
             forceFull = requestedForceFull;
+            claudeStream = this.requestedClaudeStream;
+            baseSequence = this.lastPushedSequence;
             deliveredSnapshot = lastDeliveredSnapshot;
             snapshotDeliveryEpoch = requestedDeliveryEpoch;
             requestedSnapshot = null;
@@ -560,7 +579,7 @@ public class StreamMessageCoalescer {
         try {
             MessageTransport transport = forceFull
                     ? new MessageTransport(messages, 0, false)
-                    : selectMessageTransport(messages, deliveredSnapshot);
+                    : selectMessageTransport(messages, deliveredSnapshot, claudeStream);
             long buildStartedAt = System.nanoTime();
             String messagesJson = MessageJsonConverter.convertMessagesToJson(transport.messages());
             int payloadChars = messagesJson.length();
@@ -576,6 +595,8 @@ public class StreamMessageCoalescer {
                         + ", messages=" + messages.size()
                         + ", transportedMessages=" + transport.messages().size()
                         + ", tailBaseIndex=" + transport.baseIndex()
+                        + ", blockUpdate=" + (transport.blocks() != null)
+                        + ", windowId=" + this.callbackTarget.getWindowId()
                         + ", buildMs=" + payloadBuildMs
                         + ", sequence=" + sequence
                         + ", forceFull=" + forceFull);
@@ -599,7 +620,14 @@ public class StreamMessageCoalescer {
             if (pushSequence >= 0L && !disposed && !callbackTarget.isDisposed()) {
                 boolean accepted = callbackTarget.isAvailable();
                 if (accepted) {
-                    if (transport.tailUpdate()) {
+                    ClaudeBlockUpdate blocks = transport.blocks();
+                    if (blocks != null) {
+                        accepted = this.callbackTarget.callJavaScript(
+                                "updateClaudeBlocks", escapedMessagesJson,
+                                String.valueOf(transport.baseIndex()), String.valueOf(pushSequence),
+                                String.valueOf(baseSequence), String.valueOf(blocks.assistantIndex()),
+                                String.valueOf(blocks.retainedBlocks()), String.valueOf(blocks.retainedChars()));
+                    } else if (transport.tailUpdate()) {
                         accepted = callbackTarget.callJavaScript(
                                 "updateMessageTail",
                                 escapedMessagesJson,
@@ -765,17 +793,9 @@ public class StreamMessageCoalescer {
     /**
      * Choose what to transport for one snapshot delivery.
      *
-     * <p>Streaming changes concentrate at the tail of the transcript (new blocks,
-     * new messages, text appended to the last message), so instead of gating
-     * incremental delivery on conversation length this finds the first index
-     * where the new snapshot diverges from the delivered one and ships only the
-     * suffix from that point. A 50-message conversation with a 300k-char
-     * transcript then pushes a few KB per update instead of the full transcript,
-     * which is what kept the JCEF renderer busy enough to trip the webview
-     * watchdog. Any change ahead of the tail — an edited or compacted middle
-     * message — is detected by the same walk and simply widens the suffix; only
-     * a divergence at index 0 (or a shrunk/unknown baseline) falls back to a
-     * full snapshot.</p>
+     * <p>Normally the first differing row starts a replacement suffix. Claude also
+     * grows one assistant ahead of many settled tool results, so a streaming
+     * update can replace just its changed blocks and append the new rows.</p>
      *
      * <p>The prefix walk runs on the snapshot executor thread. {@code String.equals}
      * bails on length and the identity shortcut covers shared entries, so the
@@ -783,6 +803,12 @@ public class StreamMessageCoalescer {
      */
     static MessageTransport selectMessageTransport(List<ClaudeSession.Message> messages,
                                                     List<ClaudeSession.Message> previousMessages) {
+        return selectMessageTransport(messages, previousMessages, false);
+    }
+
+    static MessageTransport selectMessageTransport(List<ClaudeSession.Message> messages,
+                                                    List<ClaudeSession.Message> previousMessages,
+                                                    boolean claudeStream) {
         if (previousMessages == null || messages.size() < previousMessages.size()) {
             return new MessageTransport(messages, 0, false);
         }
@@ -791,9 +817,61 @@ public class StreamMessageCoalescer {
             // No stable prefix to build on, or nothing changed at all.
             return new MessageTransport(messages, 0, false);
         }
+        if (claudeStream && divergence < previousMessages.size()) {
+            MessageTransport update = selectClaudeBlocks(messages, previousMessages, divergence);
+            if (update != null) { return update; }
+        }
         List<ClaudeSession.Message> transportMessages =
                 List.copyOf(messages.subList(divergence, messages.size()));
         return new MessageTransport(transportMessages, divergence, true);
+    }
+
+    private static MessageTransport selectClaudeBlocks(List<ClaudeSession.Message> messages,
+                                                        List<ClaudeSession.Message> previous, int index) {
+        ClaudeSession.Message before = previous.get(index);
+        ClaudeSession.Message current = messages.get(index);
+        if (before.type != ClaudeSession.Message.Type.ASSISTANT || current.type != before.type
+                || current.timestamp != before.timestamp || current.raw == null || current.raw.has("content")
+                || before.raw == null || before.raw.has("content")) {
+            return null;
+        }
+        // A compact boundary, another prompt or a second changed row needs the ordinary suffix.
+        for (int i = index + 1; i < messages.size(); i++) {
+            ClaudeSession.Message row = messages.get(i);
+            if (row.type != ClaudeSession.Message.Type.USER || !"[tool_result]".equals(row.content)
+                    || (i < previous.size() && !sameStableMessage(previous.get(i), row))) {
+                return null;
+            }
+        }
+        JsonArray oldBlocks = MessageStructure.findContentArray(before.raw);
+        JsonArray blocks = MessageStructure.findContentArray(current.raw);
+        if (oldBlocks == null || blocks == null) { return null; }
+        int keep = 0;
+        while (keep < oldBlocks.size() && keep < blocks.size() && oldBlocks.get(keep).equals(blocks.get(keep))) {
+            keep++;
+        }
+        // Serialize the changed suffix using the same trimming and metadata rules as a full row.
+        // The worker owns stable snapshots, so only the two enclosing objects need new maps.
+        JsonArray suffix = new JsonArray();
+        for (int i = keep; i < blocks.size(); i++) {
+            suffix.add(blocks.get(i));
+        }
+        JsonObject raw = new JsonObject();
+        current.raw.entrySet().forEach(field -> raw.add(field.getKey(), field.getValue()));
+        JsonObject body = new JsonObject();
+        current.raw.getAsJsonObject("message").entrySet().forEach(field -> body.add(field.getKey(), field.getValue()));
+        body.add("content", suffix);
+        raw.add("message", body);
+        String text = Objects.requireNonNullElse(current.content, "");
+        String prior = Objects.requireNonNullElse(before.content, "");
+        int chars = text.startsWith(prior) && !MessageJsonConverter.isErrorContent(text)
+                && !MessageJsonConverter.isErrorContent(text.substring(prior.length())) ? prior.length() : 0;
+        ClaudeSession.Message replacement = new ClaudeSession.Message(current.type, text.substring(chars), raw);
+        replacement.timestamp = current.timestamp;
+        List<ClaudeSession.Message> rows = new ArrayList<>();
+        rows.add(replacement);
+        rows.addAll(messages.subList(previous.size(), messages.size()));
+        return new MessageTransport(rows, previous.size(), true, new ClaudeBlockUpdate(index, keep, chars));
     }
 
     /**

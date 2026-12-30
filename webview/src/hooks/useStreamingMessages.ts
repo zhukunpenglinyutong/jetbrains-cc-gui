@@ -1,4 +1,5 @@
 import { useRef } from 'react';
+import { getRawBlocks, setRawBlocks } from './windowCallbacks/rawMessageBlocks';
 import type { ClaudeMessage } from '../types';
 import { findStreamingAssistantIndex } from '../utils/turnScope';
 
@@ -192,7 +193,15 @@ export function useStreamingMessages(): UseStreamingMessagesReturn {
       return blocks;
     }
 
-    if (!cumulative.startsWith(blockTexts.join(''))) {
+    // Joining closed thoughts would allocate a second copy of the whole
+    // turn on every delta. The offsets use the same UTF-16 units as slice.
+    let matched = 0;
+    const matchesPrefix = blockTexts.every(text => {
+      if (!cumulative.startsWith(text, matched)) return false;
+      matched += text.length;
+      return true;
+    });
+    if (!matchesPrefix) {
       // Revisions to closed blocks can invalidate the cumulative prefix. The
       // recorded edges still locate the active block when the counts agree.
       const last = segments.length - 1;
@@ -226,7 +235,7 @@ export function useStreamingMessages(): UseStreamingMessagesReturn {
         .some((block) => block?.type === 'tool_use' || block?.type === 'tool_result')) {
         return blocks;
       }
-      nextBlocks = [...nextBlocks];
+      if (nextBlocks === blocks) nextBlocks = [...blocks];
       nextBlocks[blockIndex] = setBlockText(nextBlocks[blockIndex], expectedText);
     }
 
@@ -241,14 +250,8 @@ export function useStreamingMessages(): UseStreamingMessagesReturn {
     return nextBlocks;
   };
 
-  // Helper: Extract raw blocks from message
-  const extractRawBlocks = (raw: unknown): ContentBlock[] => {
-    if (!raw || typeof raw !== 'object') return [];
-    const rawObj = raw as Record<string, unknown>;
-    const msg = rawObj.message as Record<string, unknown> | undefined;
-    const blocks = Array.isArray(rawObj.content) ? rawObj.content : msg?.content;
-    return Array.isArray(blocks) ? blocks : [];
-  };
+  const extractRawBlocks = (raw: unknown): ContentBlock[] =>
+    raw && typeof raw === 'object' ? getRawBlocks(raw as Record<string, unknown>) as ContentBlock[] : [];
 
   // Both delta buffers cover one assistant row. Match each segment in order so
   // a delayed delta or an earlier backend revision cannot rewrite a closed block.
@@ -347,9 +350,9 @@ export function useStreamingMessages(): UseStreamingMessagesReturn {
         }
       }
       const blocks = syncStreamingBlocks(syncStreamingBlocks(mergedBlocks, 'thinking', deltaThinking), 'text', bestContent);
-      patchedRaw = (rawObj && !rawObj.message
-        ? { ...rawObj, content: blocks }
-        : { ...rawObj, message: { ...rawObj?.message, content: blocks } }) as ClaudeMessage['raw'];
+      if (blocks !== snapshotBlocks || !rawObj) {
+        patchedRaw = setRawBlocks(rawObj ?? { message: {} }, blocks);
+      }
     }
 
     return {
