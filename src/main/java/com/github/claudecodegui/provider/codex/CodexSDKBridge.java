@@ -286,8 +286,13 @@ public class CodexSDKBridge extends BaseSDKBridge {
                     params,
                     deadlineAt);
             JsonObject routed = data.deepCopy();
+            CodexInteractionRegistry.PageToken pageToken =
+                    this.interactionRegistry.currentPageToken(entry.interactionKey());
             routed.addProperty("interactionKey", entry.interactionKey());
-            routed.addProperty("dialogToken", this.interactionRegistry.pageToken(entry.interactionKey()));
+            routed.addProperty("dialogToken", pageToken == null ? "" : pageToken.token());
+            if (pageToken != null) {
+                routed.addProperty("dialogTokenVersion", pageToken.version());
+            }
             routed.addProperty("deliverySequence", entry.deliverySequence());
             routed.addProperty("resolved", false);
             data = routed;
@@ -342,8 +347,14 @@ public class CodexSDKBridge extends BaseSDKBridge {
             payload.add("params", entry.params().deepCopy());
             payload.add("rpcId", entry.rpcId() == null ? new JsonObject() : entry.rpcId().deepCopy());
             replay.add("payload", payload);
+            CodexInteractionRegistry.PageToken pageToken =
+                    this.interactionRegistry.issuePageTokenWithVersion(entry.interactionKey());
+            if (pageToken == null) {
+                continue;
+            }
             replay.addProperty("interactionKey", entry.interactionKey());
-            replay.addProperty("dialogToken", this.interactionRegistry.issuePageToken(entry.interactionKey()));
+            replay.addProperty("dialogToken", pageToken.token());
+            replay.addProperty("dialogTokenVersion", pageToken.version());
             replay.addProperty("deliverySequence", entry.deliverySequence());
             replay.addProperty("resolved", false);
             callback.onMessage("codex_runtime_event", replay.toString());
@@ -358,6 +369,11 @@ public class CodexSDKBridge extends BaseSDKBridge {
      */
     public void refreshCodexInteractionPage(String channelId, long pageGeneration) {
         replayPendingCodexInteractions(channelId);
+    }
+
+    /** Return the current page token and monotonic version for a pending interaction, or null if retired. */
+    public CodexInteractionRegistry.PageToken currentCodexInteractionPageToken(String interactionKey) {
+        return this.interactionRegistry.currentPageToken(interactionKey);
     }
 
     /** Record a page delivery acknowledgement without resolving native work. */

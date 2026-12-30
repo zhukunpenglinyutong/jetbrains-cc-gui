@@ -1,4 +1,4 @@
-import { createContext, memo, useContext, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode, type Dispatch, type SetStateAction } from 'react';
+import { createContext, memo, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode, type Dispatch, type SetStateAction } from 'react';
 import { useTranslation } from 'react-i18next';
 import { DialogContext } from '../contexts/DialogContext';
 import type { ClaudeMessage, CodexRequestOrigin } from '../types';
@@ -8,7 +8,7 @@ import { deepEqual } from '../utils/deepEqual';
 import { FILE_MODIFY_TOOL_NAMES, normalizeToolName } from '../utils/toolConstants';
 import type { AssistantLayout } from './MessageItem/activityTimeline';
 import { activityKind, groupSlotIndex, groupToolBlocks, type GroupedBlock } from './MessageItem/groupBlocks';
-import { buildPermissionGroupBreakdown, extractSafeExecutable } from './permissionReceipt';
+import { buildPermissionGroupBreakdown, buildPermissionReceipt, extractSafeExecutable } from './permissionReceipt';
 
 export type Kind = 'permission' | 'question' | 'plan';
 interface RequestIdentity {
@@ -46,6 +46,7 @@ interface RecordState {
   session: string;
   active?: RequestIdentity;
   last?: Receipt;
+  lastExternal: readonly Receipt[];
   detached: boolean;
   records: RecordedRequest[];
   slots: CallSlot[];
@@ -85,10 +86,33 @@ interface Journal {
   /** Requests of other kinds waiting behind the active one; their deadlines keep running. */
   queued: number;
   last?: Receipt;
+  /** Settled native IDE decisions recorded without opening a webview dialog. */
+  externalReceipts: readonly Receipt[];
   record: (label: string, detail?: string, meta?: ReceiptMeta) => void;
 }
-const JournalContext = createContext<Journal>({ queued: 0, record: () => {} });
+const emptyReceipts: readonly Receipt[] = [];
+const MAX_EXTERNAL_RECEIPTS = 128;
+const JournalContext = createContext<Journal>({ queued: 0, externalReceipts: emptyReceipts, record: () => {} });
 export const useRequestJournal = () => useContext(JournalContext);
+
+function firstNonEmptyId(...values: unknown[]): string | undefined {
+  return values.find((value): value is string => typeof value === 'string' && value.trim().length > 0)?.trim();
+}
+
+interface NativeDecisionRecordedEvent {
+  kind?: string;
+  threadId?: string | null;
+  turnId?: string | null;
+  itemId?: string | null;
+  interactionKey?: string;
+  deliverySequence?: number;
+  decision?: string;
+  timedOut?: boolean;
+  payload?: {
+    method?: string;
+    params?: Record<string, unknown>;
+  };
+}
 
 // The pending row can only toggle the sheet. Decisions stay in the sheet.
 export function useSheetControl(open: boolean, collapsed: boolean, setCollapsed: SheetControl['setCollapsed']) {
@@ -103,7 +127,11 @@ export function useSheetControl(open: boolean, collapsed: boolean, setCollapsed:
 // Each native queue owns its own deadlines, cancellation and retries. Select one
 // head here so two mounted key listeners can never answer the same keystroke.
 export function RequestJournalProvider({ children, provider }: { children: ReactNode; provider?: string }) {
+  const { t } = useTranslation();
+  const tRef = useRef(t);
+  tRef.current = t;
   const identity = useSyncExternalStore(subscribeTranscript, getTranscriptIdentity);
+  const scopeKey = `${identity}\u0000${provider ?? ''}`;
   const cache = useMemo<JournalCache>(() => ({ keys: { current: undefined }, expanded: new Set() }), [identity, provider]);
   const dialogs = useContext(DialogContext);
   const permission = dialogs?.currentPermissionRequest;
@@ -132,13 +160,87 @@ export function RequestJournalProvider({ children, provider }: { children: React
   const active = ordered.find(item => item.kind !== 'question' || question?.isBlocking !== false) ?? ordered[0];
   const [control, register] = useState<SheetControl>();
   const [last, setLast] = useState<Receipt>();
+  const [externalState, setExternalState] = useState<{ scopeKey: string; items: readonly Receipt[] }>({
+    scopeKey,
+    items: emptyReceipts,
+  });
+  const externalReceipts = externalState.scopeKey === scopeKey ? externalState.items : emptyReceipts;
+  if (externalState.scopeKey !== scopeKey) {
+    setExternalState({ scopeKey, items: emptyReceipts });
+  }
+  useEffect(() => {
+    if (provider && provider !== 'codex') return;
+    const handleNativeDecision = (event: Event) => {
+      const detail = (event as CustomEvent<NativeDecisionRecordedEvent>).detail;
+      if (!detail || detail.kind !== 'interactionDecisionRecorded' || !detail.interactionKey) return;
+      const translate = tRef.current;
+      const method = detail.payload?.method || 'item/fileChange/requestApproval';
+      const params = detail.payload?.params && typeof detail.payload.params === 'object'
+        ? detail.payload.params
+        : {};
+      const toolUseId = firstNonEmptyId(detail.itemId, params.itemId, params.item_id, params.callId, params.call_id);
+      const codexOrigin: CodexRequestOrigin = {
+        threadId: firstNonEmptyId(detail.threadId, params.threadId, params.thread_id),
+        turnId: firstNonEmptyId(detail.turnId, params.turnId, params.turn_id),
+      };
+      const timedOut = detail.timedOut === true;
+      const decision = detail.decision;
+      let decisionLabel: string;
+      let outcome: ReceiptMeta['outcome'];
+      let granted: boolean;
+      if (timedOut) {
+        decisionLabel = translate('permission.timedOut');
+        outcome = 'timedOut';
+        granted = false;
+      } else if (decision === 'accept') {
+        decisionLabel = translate('permission.allow');
+        granted = true;
+      } else if (decision === 'acceptForSession') {
+        decisionLabel = translate('permission.allowSession');
+        granted = true;
+      } else {
+        decisionLabel = translate('permission.deny');
+        outcome = 'denied';
+        granted = false;
+      }
+      const formatted = buildPermissionReceipt(
+        { toolName: method, codexMethod: method, inputs: params },
+        decisionLabel,
+        translate,
+        { granted },
+      );
+      const receipt: Receipt = {
+        id: `permission:native:${detail.interactionKey}:${detail.deliverySequence ?? 0}`,
+        kind: 'permission',
+        toolName: method,
+        toolUseId,
+        codexOrigin: codexOrigin.threadId || codexOrigin.turnId ? codexOrigin : undefined,
+        label: formatted.label,
+        detail: formatted.detail,
+        outcome,
+        tool: formatted.tool,
+        target: formatted.target,
+        detailItems: formatted.detailItems,
+      };
+      setExternalState((prev) => {
+        const base = prev.scopeKey === scopeKey ? prev.items : emptyReceipts;
+        if (base.some((entry) => entry.id === receipt.id)) return prev;
+        const next = base.length >= MAX_EXTERNAL_RECEIPTS
+          ? [...base.slice(base.length - MAX_EXTERNAL_RECEIPTS + 1), receipt]
+          : [...base, receipt];
+        return { scopeKey, items: next };
+      });
+    };
+    window.addEventListener('codex-runtime-event', handleNativeDecision);
+    return () => window.removeEventListener('codex-runtime-event', handleNativeDecision);
+  }, [provider, scopeKey]);
   const queued = ordered.length - (active ? 1 : 0);
   const journal = useMemo(() => ({
-    active, queued, last, control, register,
+    active, queued, last, externalReceipts, control, register,
     record(label: string, detail?: string, meta?: ReceiptMeta) {
       if (active) setLast({ ...active, label, detail, ...meta });
     },
-  }), [active, queued, last, control, register]);
+  }), [active, queued, last, externalReceipts, control, register]);
   return <JournalCacheContext.Provider value={cache}>
     <JournalContext.Provider value={journal}>{children}</JournalContext.Provider>
   </JournalCacheContext.Provider>;
@@ -406,17 +508,29 @@ export function useRequestRecords(
   session: string, keys: readonly string[], turns: readonly number[], layouts: ReadonlyMap<number, AssistantLayout>,
   messages: readonly ClaudeMessage[] = emptyMessages,
 ) {
-  const { active, last } = useRequestJournal();
+  const { active, last, externalReceipts } = useRequestJournal();
   const cache = useContext(JournalCacheContext);
   const [state, setState] = useState<RecordState>(() => {
     if (cache?.state?.session === session) return cache.state;
     const tail = tailPosition(keys, turns, layouts, messages, active);
     const tracked = new Set(active?.toolUseId ? [active.toolUseId] : []);
+    for (const entry of externalReceipts) {
+      if (entry.toolUseId) tracked.add(entry.toolUseId);
+    }
     const slots = collectSlots(layouts, keys, turns, tracked, messages);
     const position = active ? restoredPosition(slots, active, tail) : tail;
+    const initialRecords: RecordedRequest[] = [];
+    for (const entry of externalReceipts) {
+      const entryTail = tailPosition(keys, turns, layouts, messages, entry);
+      const entryPos = restoredPosition(slots, entry, entryTail);
+      if (entryPos.anchor || entry.toolUseId) {
+        initialRecords.push({ ...entry, ...entryPos });
+      }
+    }
+    const records = initialRecords.length ? initialRecords : emptyEntries;
     return {
-      session, active, last, detached: false, records: emptyEntries, slots, position,
-      fallbacks: collectFallbacks(layouts, keys, messages, emptyEntries, active, position),
+      session, active, last, lastExternal: externalReceipts, detached: false, records, slots, position,
+      fallbacks: collectFallbacks(layouts, keys, messages, records, active, position),
     };
   });
   useLayoutEffect(() => {
@@ -425,12 +539,27 @@ export function useRequestRecords(
     cache.state = state;
   }, [cache, state]);
   const restored = Boolean(!state.position.anchor && keys.length && session === state.session);
-  const eventChanged = session !== state.session || active !== state.active || last !== state.last || restored;
+  const externalChanged = externalReceipts !== state.lastExternal;
+  const eventChanged = session !== state.session || active !== state.active
+    || last !== state.last || externalChanged || restored;
   let nextRecords = session === state.session ? state.records : emptyEntries;
   if (eventChanged) {
     if (!state.detached && session === state.session && last && last !== state.last && state.active?.id === last.id
         && (state.position.anchor || last.toolUseId)) {
       nextRecords = [...nextRecords, { ...last, ...state.position }];
+    }
+    if (session === state.session && externalChanged && externalReceipts.length) {
+      const previousIds = new Set(state.lastExternal.map(entry => entry.id));
+      const newExternal = externalReceipts.filter(
+        entry => !previousIds.has(entry.id) && !nextRecords.some(existing => existing.id === entry.id),
+      );
+      if (newExternal.length) {
+        const added = newExternal.flatMap((entry) => {
+          const entryTail = tailPosition(keys, turns, layouts, messages, entry);
+          return entryTail.anchor || entry.toolUseId ? [{ ...entry, ...entryTail }] : [];
+        });
+        if (added.length) nextRecords = [...nextRecords, ...added];
+      }
     }
     // A rejected transport can reopen the exact same native request.
     if (active && nextRecords.some(entry => entry.id === active.id)) {
@@ -470,7 +599,10 @@ export function useRequestRecords(
     [layouts, keys, messages, nextRecords, active, position]);
   if (eventChanged || moved || !deepEqual(state.fallbacks, fallbacks)) {
     const detached = Boolean(active && active === state.active && (session !== state.session || state.detached));
-    setState({ session, active, position, last, detached, records: nextRecords, slots, fallbacks });
+    setState({
+      session, active, position, last, lastExternal: externalReceipts,
+      detached, records: nextRecords, slots, fallbacks,
+    });
   }
   return useMemo(() => buildRecordViews(
     state.records, state.slots, keys, state.position,

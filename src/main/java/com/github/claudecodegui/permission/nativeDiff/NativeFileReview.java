@@ -2,9 +2,12 @@ package com.github.claudecodegui.permission.nativeDiff;
 
 import com.github.claudecodegui.handler.core.HandlerContext;
 import com.github.claudecodegui.i18n.ClaudeCodeGuiBundle;
+import com.github.claudecodegui.provider.codex.CodexInteractionRegistry;
 import com.github.claudecodegui.provider.codex.CodexSDKBridge;
 import com.github.claudecodegui.session.ClaudeSession;
 import com.github.claudecodegui.util.WslPathUtil;
+import com.google.gson.JsonArray;
+import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.intellij.notification.NotificationGroup;
 import com.intellij.notification.NotificationGroupManager;
@@ -31,6 +34,13 @@ import java.util.function.LongSupplier;
 public final class NativeFileReview {
     private static final Logger LOG = Logger.getInstance(NativeFileReview.class);
     private static final String NOTIFICATION_GROUP_ID = "CC GUI Notifications";
+    private static final List<String> RECEIPT_CHANGE_STRING_FIELDS = List.of(
+            "path", "file_path", "filePath", "movePath", "move_path", "newPath", "new_path");
+    private static final List<String> RECEIPT_KIND_STRING_FIELDS = List.of(
+            "type", "movePath", "move_path", "newPath", "new_path");
+    private static final List<String> RECEIPT_TOP_LEVEL_FIELDS = List.of(
+            "channelId", "rootThreadId", "threadId", "turnId", "itemId", "interactionKey");
+
     private final ReviewQueue queue;
 
     public NativeFileReview(HandlerContext context, LongSupplier timeoutSeconds) {
@@ -60,6 +70,33 @@ public final class NativeFileReview {
                 }
                 Project project = context.getProject();
                 return project != null && project.getName() != null ? project.getName() : "";
+            }
+
+            @Override
+            public Object capturePageBinding() {
+                return context.captureJavaScriptExecutor();
+            }
+
+            @Override
+            public String currentToken(String interactionKey) {
+                CodexSDKBridge bridge = context.getCodexSDKBridge();
+                if (bridge == null) {
+                    return null;
+                }
+                CodexInteractionRegistry.PageToken token =
+                        bridge.currentCodexInteractionPageToken(interactionKey);
+                return token == null ? null : token.token();
+            }
+
+            @Override
+            public long currentTokenVersion(String interactionKey) {
+                CodexSDKBridge bridge = context.getCodexSDKBridge();
+                if (bridge == null) {
+                    return 0L;
+                }
+                CodexInteractionRegistry.PageToken token =
+                        bridge.currentCodexInteractionPageToken(interactionKey);
+                return token == null ? 0L : token.version();
             }
 
             @Override
@@ -179,10 +216,35 @@ public final class NativeFileReview {
 
             @Override
             public void fallback(String rawEventJson) {
+                fallback(rawEventJson, null);
+            }
+
+            @Override
+            public void fallback(String rawEventJson, Object pageBinding) {
                 if (rawEventJson == null || rawEventJson.isBlank()) {
                     return;
                 }
+                if (pageBinding instanceof HandlerContext.JsSender sender) {
+                    String escaped = context.escapeJs(rawEventJson);
+                    String script = "if (typeof window.onCodexRuntimeEvent === 'function') { "
+                            + "window.onCodexRuntimeEvent('" + escaped + "'); "
+                            + "} else { "
+                            + "window.__pendingCodexRuntimeEvents = window.__pendingCodexRuntimeEvents || []; "
+                            + "window.__pendingCodexRuntimeEvents.push('" + escaped + "'); "
+                            + "}";
+                    sender.send(script);
+                    return;
+                }
                 context.callJavaScript("onCodexRuntimeEvent", context.escapeJs(rawEventJson));
+            }
+
+            @Override
+            public void recordDecision(JsonObject event, ReviewQueue.Decision decision, boolean timedOut) {
+                if (event == null || decision == null || !active()) {
+                    return;
+                }
+                JsonObject receiptEvent = buildDecisionReceiptEvent(event, decision, timedOut);
+                context.callJavaScript("onCodexRuntimeEvent", context.escapeJs(receiptEvent.toString()));
             }
 
             @Override
@@ -197,6 +259,9 @@ public final class NativeFileReview {
                     case CONFLICTING_FILE_CHANGES -> ClaudeCodeGuiBundle.message(
                             "codex.nativeDiff.conflictDetected",
                             detail == null ? "" : detail);
+                    case STALE_PREVIEW -> ClaudeCodeGuiBundle.message(
+                            "codex.nativeDiff.stalePreview",
+                            detail == null ? "" : detail);
                 };
                 LOG.warn("[CodexNativeDiff] " + notice + (detail == null || detail.isEmpty() ? "" : ": " + detail));
                 ApplicationManager.getApplication().invokeLater(() -> {
@@ -205,7 +270,8 @@ public final class NativeFileReview {
                     }
                     try {
                         NotificationGroupManager manager = NotificationGroupManager.getInstance();
-                        NotificationGroup group = manager == null ? null : manager.getNotificationGroup(NOTIFICATION_GROUP_ID);
+                        NotificationGroup group = manager == null ? null
+                                : manager.getNotificationGroup(NOTIFICATION_GROUP_ID);
                         if (group != null) {
                             group.createNotification(message, NotificationType.WARNING).notify(project);
                         }
@@ -221,6 +287,87 @@ public final class NativeFileReview {
                         error);
             }
         });
+    }
+
+    /**
+     * Builds a compact non-prompting runtime event so the webview chat journal can record
+     * the native decision receipt (with file targets) without reopening any dialog or shipping
+     * full patch contents over JCEF.
+     */
+    static JsonObject buildDecisionReceiptEvent(
+            JsonObject sourceEvent,
+            ReviewQueue.Decision decision,
+            boolean timedOut
+    ) {
+        JsonObject receipt = new JsonObject();
+        receipt.addProperty("kind", "interactionDecisionRecorded");
+        for (String field : RECEIPT_TOP_LEVEL_FIELDS) {
+            String value = FilePreview.text(sourceEvent, field);
+            if (!value.isEmpty()) {
+                receipt.addProperty(field, value);
+            }
+        }
+        if (sourceEvent.has("deliverySequence") && sourceEvent.get("deliverySequence").isJsonPrimitive()) {
+            receipt.add("deliverySequence", sourceEvent.get("deliverySequence").deepCopy());
+        }
+        receipt.addProperty("decision", decision.wireValue());
+        receipt.addProperty("timedOut", timedOut);
+
+        JsonObject payload = new JsonObject();
+        JsonObject sourcePayload = sourceEvent.has("payload") && sourceEvent.get("payload").isJsonObject()
+                ? sourceEvent.getAsJsonObject("payload") : null;
+        String method = sourcePayload == null ? "" : FilePreview.text(sourcePayload, "method");
+        payload.addProperty("method", method.isEmpty() ? "item/fileChange/requestApproval" : method);
+
+        JsonObject compactParams = new JsonObject();
+        JsonObject sourceParams = sourcePayload != null
+                && sourcePayload.has("params") && sourcePayload.get("params").isJsonObject()
+                ? sourcePayload.getAsJsonObject("params") : null;
+        if (sourceParams != null) {
+            for (String idField : List.of("itemId", "item_id", "callId", "call_id",
+                    "threadId", "thread_id", "turnId", "turn_id")) {
+                String value = FilePreview.text(sourceParams, idField);
+                if (!value.isEmpty()) {
+                    compactParams.addProperty(idField, value);
+                }
+            }
+            if (sourceParams.has("proposedChanges") && sourceParams.get("proposedChanges").isJsonArray()) {
+                JsonArray compactChanges = new JsonArray();
+                for (JsonElement element : sourceParams.getAsJsonArray("proposedChanges")) {
+                    if (element == null || !element.isJsonObject()) {
+                        continue;
+                    }
+                    JsonObject entry = element.getAsJsonObject();
+                    JsonObject compactEntry = new JsonObject();
+                    for (String field : RECEIPT_CHANGE_STRING_FIELDS) {
+                        String value = FilePreview.text(entry, field);
+                        if (!value.isEmpty()) {
+                            compactEntry.addProperty(field, value);
+                        }
+                    }
+                    if (entry.has("kind")) {
+                        if (entry.get("kind").isJsonPrimitive()) {
+                            compactEntry.add("kind", entry.get("kind").deepCopy());
+                        } else if (entry.get("kind").isJsonObject()) {
+                            JsonObject srcKind = entry.getAsJsonObject("kind");
+                            JsonObject compactKind = new JsonObject();
+                            for (String field : RECEIPT_KIND_STRING_FIELDS) {
+                                String value = FilePreview.text(srcKind, field);
+                                if (!value.isEmpty()) {
+                                    compactKind.addProperty(field, value);
+                                }
+                            }
+                            compactEntry.add("kind", compactKind);
+                        }
+                    }
+                    compactChanges.add(compactEntry);
+                }
+                compactParams.add("proposedChanges", compactChanges);
+            }
+        }
+        payload.add("params", compactParams);
+        receipt.add("payload", payload);
+        return receipt;
     }
 
     /**

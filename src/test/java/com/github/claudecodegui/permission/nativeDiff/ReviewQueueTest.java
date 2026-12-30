@@ -13,22 +13,29 @@ import org.junit.Test;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
+import java.lang.management.ManagementFactory;
 import java.lang.reflect.Field;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.text.MessageFormat;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Properties;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.Predicate;
+import java.util.function.Supplier;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
 public class ReviewQueueTest {
@@ -66,8 +73,11 @@ public class ReviewQueueTest {
         final List<ReviewQueue.Decision> responses = new ArrayList<>();
         final List<String> tokens = new ArrayList<>();
         final List<String> fallbacks = new ArrayList<>();
+        final List<Object> fallbackBindings = new ArrayList<>();
         final List<ReviewQueue.OutcomeNotice> notices = new ArrayList<>();
         final List<String> noticeDetails = new ArrayList<>();
+        final List<RecordedDecision> recordedDecisions = new ArrayList<>();
+        final List<Runnable> scheduledTimers = new ArrayList<>();
         Runnable timeout;
         boolean active = true;
         Runnable onActiveCheck;
@@ -77,10 +87,17 @@ public class ReviewQueueTest {
         boolean deferUi;
         final ArrayDeque<Runnable> uiWork = new ArrayDeque<>();
         Predicate<FilePreview> unchangedHook;
+        Supplier<Object> pageBindingSupplier;
+        Function<String, String> currentTokenLookup;
+        Function<String, Long> currentTokenVersionLookup;
+        Runnable onShowStart;
         ReviewQueue.ReplyResult replyResult = ReviewQueue.ReplyResult.deliveredOk();
         Function<JsonObject, ReviewQueue.ReplyResult> respondHandler;
         int closed;
         int failures;
+
+        record RecordedDecision(JsonObject event, ReviewQueue.Decision decision, boolean timedOut) {
+        }
 
         FakeEnv(Path root) {
             this.root = root;
@@ -94,6 +111,21 @@ public class ReviewQueueTest {
         @Override
         public String chatTitle() {
             return chatTitle;
+        }
+
+        @Override
+        public Object capturePageBinding() {
+            return pageBindingSupplier == null ? null : pageBindingSupplier.get();
+        }
+
+        @Override
+        public String currentToken(String interactionKey) {
+            return currentTokenLookup == null ? null : currentTokenLookup.apply(interactionKey);
+        }
+
+        @Override
+        public long currentTokenVersion(String interactionKey) {
+            return currentTokenVersionLookup == null ? 0L : currentTokenVersionLookup.apply(interactionKey);
         }
 
         @Override
@@ -141,6 +173,7 @@ public class ReviewQueueTest {
         @Override
         public ReviewQueue.Timer schedule(Runnable task, long delay) {
             timeout = task;
+            scheduledTimers.add(task);
             return () -> {
             };
         }
@@ -156,6 +189,9 @@ public class ReviewQueueTest {
                 long deadlineMillis,
                 Consumer<ReviewQueue.Decision> answer
         ) {
+            if (onShowStart != null) {
+                onShowStart.run();
+            }
             assertTrue("Preview changed the source", file.unchanged());
             shownRoots.add(workingDirectory);
             shownChatTitles.add(dialogChatTitle);
@@ -180,6 +216,18 @@ public class ReviewQueueTest {
         @Override
         public void fallback(String rawEventJson) {
             fallbacks.add(rawEventJson);
+            fallbackBindings.add(null);
+        }
+
+        @Override
+        public void fallback(String rawEventJson, Object pageBinding) {
+            fallbacks.add(rawEventJson);
+            fallbackBindings.add(pageBinding);
+        }
+
+        @Override
+        public void recordDecision(JsonObject event, ReviewQueue.Decision decision, boolean timedOut) {
+            recordedDecisions.add(new RecordedDecision(event, decision, timedOut));
         }
 
         @Override
@@ -991,17 +1039,376 @@ public class ReviewQueueTest {
             assertTrue(env.buttons.isEmpty());
         }
 
+        // Unsaved editor changes are a known mismatch -> decline with STALE_PREVIEW instead of opening web card.
         FakeEnv unsavedEnv = new FakeEnv(root);
         unsavedEnv.unchangedOverride = false;
         ReviewQueue unsavedQueue = new ReviewQueue(unsavedEnv);
-        JsonObject unsavedEvent = request("fallback-unsaved", 10L, 1);
+        JsonObject unsavedEvent = request("stale-unsaved", 10L, 1);
         assertTrue(unsavedQueue.handle(unsavedEvent.toString()));
         unsavedEnv.drain();
-        assertTrue(unsavedEnv.responses.isEmpty());
-        assertEquals(1, unsavedEnv.fallbacks.size());
-        assertTrue(unsavedQueue.handle(unsavedEvent.toString()));
-        assertEquals(2, unsavedEnv.fallbacks.size());
-        assertEquals(deadlineOf(unsavedEnv.fallbacks.get(0)), deadlineOf(unsavedEnv.fallbacks.get(1)));
+        assertEquals(List.of(ReviewQueue.Decision.DECLINE), unsavedEnv.responses);
+        assertTrue(unsavedEnv.fallbacks.isEmpty());
+        assertEquals(List.of(ReviewQueue.OutcomeNotice.STALE_PREVIEW), unsavedEnv.notices);
+    }
+
+    @Test
+    public void overlappingReplayDuringDialogCreationDoesNotDeadlock() throws Exception {
+        FakeEnv env = new FakeEnv(root);
+        ReviewQueue queue = new ReviewQueue(env);
+        JsonObject initial = request("deadlock-check", 1L, 1);
+        initial.addProperty("dialogToken", "token-1");
+        initial.addProperty("dialogTokenVersion", 1L);
+
+        CountDownLatch insideShow = new CountDownLatch(1);
+        CountDownLatch replayDone = new CountDownLatch(1);
+        env.onShowStart = () -> {
+            insideShow.countDown();
+            try {
+                assertTrue("Replay thread deadlocked while show() was in progress",
+                        replayDone.await(5, TimeUnit.SECONDS));
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        };
+
+        assertTrue(queue.handle(initial.toString()));
+        Thread showThread = new Thread(env::drain, "show-thread");
+        showThread.start();
+        assertTrue(insideShow.await(5, TimeUnit.SECONDS));
+
+        JsonObject replay = initial.deepCopy();
+        replay.addProperty("dialogToken", "token-2");
+        replay.addProperty("dialogTokenVersion", 2L);
+        Thread replayThread = new Thread(() -> {
+            assertTrue(queue.handle(replay.toString()));
+            replayDone.countDown();
+        }, "replay-thread");
+        replayThread.start();
+
+        replayThread.join(5_000L);
+        showThread.join(5_000L);
+        assertFalse("Replay thread did not finish", replayThread.isAlive());
+        assertFalse("Show thread did not finish", showThread.isAlive());
+        assertNull("JVM detected a deadlock",
+                ManagementFactory.getThreadMXBean().findDeadlockedThreads());
+        assertEquals("At most one actionable prompt may open", 1, env.buttons.size());
+        assertTrue(env.fallbacks.isEmpty());
+
+        env.buttons.get(0).accept(ReviewQueue.Decision.ACCEPT);
+        env.drain();
+        assertEquals(List.of(ReviewQueue.Decision.ACCEPT), env.responses);
+        assertEquals(List.of("token-2"), env.tokens);
+    }
+
+    @Test
+    public void handlesFreshReplayArrivingBeforeDelayedOriginalAndBoundsFreshTokenWait() throws Exception {
+        // 1. Fresh replay B arrives BEFORE delayed original A (with monotonic dialogTokenVersion).
+        AtomicLong clock = new AtomicLong(1_000_000L);
+        FakeEnv envBFirst = new FakeEnv(root);
+        ReviewQueue queueBFirst = new ReviewQueue(envBFirst, clock::get);
+        JsonObject originalA = request("out-of-order", 1L, 1);
+        originalA.addProperty("dialogToken", "token-A");
+        originalA.addProperty("dialogTokenVersion", 1L);
+        JsonObject replayB = originalA.deepCopy();
+        replayB.addProperty("dialogToken", "token-B");
+        replayB.addProperty("dialogTokenVersion", 2L);
+
+        assertTrue(queueBFirst.handle(replayB.toString()));
+        // Late original A arrives after B and must NOT overwrite B.
+        assertTrue(queueBFirst.handle(originalA.toString()));
+        envBFirst.drain();
+
+        envBFirst.buttons.get(0).accept(ReviewQueue.Decision.ACCEPT);
+        envBFirst.drain();
+        assertEquals(List.of("token-B"), envBFirst.tokens);
+        assertEquals(List.of(ReviewQueue.Decision.ACCEPT), envBFirst.responses);
+
+        // 2. Real CodexInteractionRegistry / CodexSDKBridge with B arriving before A (no further refresh).
+        CodexSDKBridge bridge = new CodexSDKBridge();
+        Field registryField = CodexSDKBridge.class.getDeclaredField("interactionRegistry");
+        registryField.setAccessible(true);
+        CodexInteractionRegistry registry = (CodexInteractionRegistry) registryField.get(bridge);
+        CodexInteractionRegistry.Entry entry = registry.register(
+                new JsonPrimitive(99),
+                "item/fileChange/requestApproval",
+                "chat-1",
+                "epoch-1",
+                "1",
+                "thread-1",
+                "thread-1",
+                "turn-1",
+                "item-99",
+                new JsonObject(),
+                clock.get() + 60_000L);
+        CodexInteractionRegistry.PageToken tokA = registry.currentPageToken(entry.interactionKey());
+        CodexInteractionRegistry.PageToken tokB = registry.issuePageTokenWithVersion(entry.interactionKey());
+        assertTrue(tokB.version() > tokA.version());
+
+        FakeEnv bridgeEnv = new FakeEnv(root);
+        bridgeEnv.currentTokenLookup = key -> {
+            CodexInteractionRegistry.PageToken cur = bridge.currentCodexInteractionPageToken(key);
+            return cur == null ? null : cur.token();
+        };
+        bridgeEnv.currentTokenVersionLookup = key -> {
+            CodexInteractionRegistry.PageToken cur = bridge.currentCodexInteractionPageToken(key);
+            return cur == null ? 0L : cur.version();
+        };
+        ReviewQueue bridgeQueue = new ReviewQueue(bridgeEnv, clock::get);
+
+        JsonObject evB = request(entry.interactionKey(), entry.deliverySequence(), 1);
+        evB.addProperty("dialogToken", tokB.token());
+        evB.addProperty("dialogTokenVersion", tokB.version());
+        JsonObject evA = request(entry.interactionKey(), entry.deliverySequence(), 1);
+        evA.addProperty("dialogToken", tokA.token());
+        evA.addProperty("dialogTokenVersion", tokA.version());
+
+        assertTrue(bridgeQueue.handle(evB.toString()));
+        assertTrue(bridgeQueue.handle(evA.toString()));
+        bridgeEnv.drain();
+        bridgeEnv.buttons.get(0).accept(ReviewQueue.Decision.ACCEPT);
+        bridgeEnv.drain();
+        assertEquals(List.of(tokB.token()), bridgeEnv.tokens);
+        assertEquals(List.of(ReviewQueue.Decision.ACCEPT), bridgeEnv.responses);
+
+        // 3. Bounded wait: STALE_DIALOG_TOKEN arrives and no fresh token ever comes -> expires at original deadline.
+        AtomicLong waitClock = new AtomicLong(2_000_000L);
+        FakeEnv waitEnv = new FakeEnv(root);
+        waitEnv.replyResult = ReviewQueue.ReplyResult.fromAcknowledgement(
+                ackError("Unknown or stale Codex interaction", CodexSDKBridge.STALE_DIALOG_TOKEN, false, null));
+        ReviewQueue waitQueue = new ReviewQueue(waitEnv, waitClock::get);
+        JsonObject waitEvent = request("bounded-wait", 3L, 1);
+
+        assertTrue(waitQueue.handle(waitEvent.toString()));
+        waitEnv.drain();
+        waitEnv.buttons.get(0).accept(ReviewQueue.Decision.ACCEPT);
+        waitEnv.drain();
+        assertEquals(1, waitEnv.responses.size());
+        assertEquals("A bounded wait timer must be scheduled while awaiting fresh token",
+                2, waitEnv.scheduledTimers.size());
+
+        // Advance past original deadline and fire the bounded wait timer.
+        waitClock.set(2_000_000L + waitEnv.timeoutMillis() + 50L);
+        waitEnv.scheduledTimers.get(1).run();
+        waitEnv.drain();
+        assertEquals(List.of(ReviewQueue.OutcomeNotice.DECLINE_FAILED), waitEnv.notices);
+        assertTrue(waitEnv.fallbacks.isEmpty());
+        // Late replay after wait-timeout stays closed.
+        JsonObject lateFresh = waitEvent.deepCopy();
+        lateFresh.addProperty("dialogToken", "too-late-token");
+        assertTrue(waitQueue.handle(lateFresh.toString()));
+        waitEnv.drain();
+        assertEquals(1, waitEnv.responses.size());
+    }
+
+    @Test
+    public void declinesStaleProposalsAndRevalidatesBeforeDeliveryRetry() throws IOException {
+        Path existing = root.resolve("edited.txt");
+        Files.writeString(existing, "saved newer text\n");
+
+        // 1. Delete proposal whose file was edited before preview preparation -> declined, never web fallback.
+        FakeEnv deleteEnv = new FakeEnv(root);
+        ReviewQueue deleteQueue = new ReviewQueue(deleteEnv);
+        JsonObject staleDelete = request("stale-delete", 1L,
+                arrayOf(FilePreviewTest.change("edited.txt", "delete", "old text\n")));
+        assertTrue(deleteQueue.handle(staleDelete.toString()));
+        deleteEnv.drain();
+        assertTrue("Stale delete must not open native dialog", deleteEnv.buttons.isEmpty());
+        assertTrue("Stale delete must not open actionable web card", deleteEnv.fallbacks.isEmpty());
+        assertEquals(List.of(ReviewQueue.Decision.DECLINE), deleteEnv.responses);
+        assertEquals(List.of(ReviewQueue.OutcomeNotice.STALE_PREVIEW), deleteEnv.notices);
+
+        // 2. Empty ADD over an existing file -> declined, never web fallback.
+        FakeEnv addEnv = new FakeEnv(root);
+        ReviewQueue addQueue = new ReviewQueue(addEnv);
+        JsonObject emptyAdd = request("stale-empty-add", 2L,
+                arrayOf(FilePreviewTest.change("edited.txt", "add", "")));
+        assertTrue(addQueue.handle(emptyAdd.toString()));
+        addEnv.drain();
+        assertTrue(addEnv.buttons.isEmpty());
+        assertTrue(addEnv.fallbacks.isEmpty());
+        assertEquals(List.of(ReviewQueue.Decision.DECLINE), addEnv.responses);
+        assertEquals(List.of(ReviewQueue.OutcomeNotice.STALE_PREVIEW), addEnv.notices);
+
+        // 3. Revalidate before offering a delivery retry: file changes while initial Allow fails transiently.
+        FakeEnv retryEnv = new FakeEnv(root);
+        ReviewQueue retryQueue = new ReviewQueue(retryEnv);
+        JsonObject event = request("stale-before-retry", 3L, 1);
+        retryEnv.respondHandler = current -> {
+            if (retryEnv.responses.size() == 1) {
+                try {
+                    Files.writeString(root.resolve("new-0"), "created externally");
+                } catch (IOException e) {
+                    throw new RuntimeException(e);
+                }
+                return ReviewQueue.ReplyResult.retryableFailure("daemon busy");
+            }
+            return ReviewQueue.ReplyResult.deliveredOk();
+        };
+        assertTrue(retryQueue.handle(event.toString()));
+        retryEnv.drain();
+        retryEnv.buttons.get(0).accept(ReviewQueue.Decision.ACCEPT);
+        retryEnv.drain();
+        assertTrue("Stale file must not be offered for delivery retry in webview", retryEnv.fallbacks.isEmpty());
+        assertEquals(List.of(ReviewQueue.Decision.ACCEPT, ReviewQueue.Decision.DECLINE), retryEnv.responses);
+        assertEquals(List.of(ReviewQueue.OutcomeNotice.STALE_PREVIEW), retryEnv.notices);
+    }
+
+    @Test
+    public void makesSingleDeadlineDecisionAcrossExactBoundaryOnConfirmedSendFailure() {
+        // Clock reads (deadline - 1) on earlier checks, then advances to exact deadline on finishDelivery's single sample.
+        AtomicLong baseClock = new AtomicLong(1_000_000L);
+        AtomicInteger boundaryTick = new AtomicInteger(0);
+        FakeEnv env = new FakeEnv(root);
+        long deadline = baseClock.get() + env.timeoutMillis();
+        ReviewQueue queue = new ReviewQueue(env, () -> {
+            if (boundaryTick.get() > 0) {
+                // Simulates a clock crossing the boundary between two consecutive reads:
+                // 1st read = deadline - 1, 2nd read = deadline.
+                int n = boundaryTick.getAndIncrement();
+                return n == 1 ? deadline - 1L : deadline;
+            }
+            return baseClock.get();
+        });
+
+        JsonObject event = request("boundary-clock", 1L, 1);
+        env.respondHandler = current -> {
+            if (env.responses.size() == 1) {
+                // Activate boundary ticking right as finishDelivery runs.
+                boundaryTick.set(1);
+                return ReviewQueue.ReplyResult.retryableFailure("transient");
+            }
+            return ReviewQueue.ReplyResult.deliveredOk();
+        };
+
+        assertTrue(queue.handle(event.toString()));
+        env.drain();
+        env.buttons.get(0).accept(ReviewQueue.Decision.ACCEPT);
+        env.drain();
+
+        // Single clock sample must pick EITHER webview fallback OR expiry decline, never neither!
+        boolean fellBack = env.fallbacks.size() == 1;
+        boolean declined = env.responses.equals(List.of(ReviewQueue.Decision.ACCEPT, ReviewQueue.Decision.DECLINE));
+        assertTrue("Must either hand off to webview or send expiry decline", fellBack ^ declined);
+    }
+
+    @Test
+    public void capturesPageBindingForFallbackAndEmitsNativeDecisionReceiptsOnce() throws IOException {
+        Files.writeString(root.resolve("rename-src.txt"), "old\n");
+        JsonObject renameChange = FilePreviewTest.change("rename-src.txt", "update", "@@ -1 +1 @@\n-old\n+new\n");
+        JsonObject renameKind = new JsonObject();
+        renameKind.addProperty("type", "update");
+        renameKind.addProperty("move_path", "rename-dst.txt");
+        renameChange.add("kind", renameKind);
+
+        // 1. Page-bound fallback preserves the originating page binding and updates it on replay.
+        FakeEnv fallbackEnv = new FakeEnv(root);
+        AtomicInteger pageGen = new AtomicInteger(1);
+        fallbackEnv.pageBindingSupplier = () -> "page-" + pageGen.get();
+        ReviewQueue fallbackQueue = new ReviewQueue(fallbackEnv);
+        JsonObject renameEvent = request("page-bound-fallback", 1L, arrayOf(renameChange));
+        assertTrue(fallbackQueue.handle(renameEvent.toString()));
+        // Page replaces before prepare() finishes: fallback still uses page-1 binding!
+        pageGen.set(2);
+        fallbackEnv.drain();
+        assertEquals(List.of("page-1"), fallbackEnv.fallbackBindings);
+
+        // Replay on page-2 captures page-2 binding.
+        JsonObject replayOnPage2 = renameEvent.deepCopy();
+        replayOnPage2.addProperty("dialogToken", "page-2-token");
+        assertTrue(fallbackQueue.handle(replayOnPage2.toString()));
+        assertEquals(List.of("page-1", "page-2"), fallbackEnv.fallbackBindings);
+
+        // 2. Native decisions record chat receipts once (accept, acceptForSession, decline, timedOut).
+        FakeEnv receiptEnv = new FakeEnv(root);
+        ReviewQueue receiptQueue = new ReviewQueue(receiptEnv);
+        JsonObject acceptEvent = request("receipt-accept", 10L, 2);
+        acceptEvent.addProperty("threadId", "thread-1");
+        acceptEvent.addProperty("turnId", "turn-1");
+        acceptEvent.addProperty("itemId", "item-10");
+        assertTrue(receiptQueue.handle(acceptEvent.toString()));
+        receiptEnv.drain();
+        receiptEnv.buttons.get(0).accept(ReviewQueue.Decision.ACCEPT);
+        receiptEnv.buttons.get(1).accept(ReviewQueue.Decision.ACCEPT_FOR_SESSION);
+        receiptEnv.drain();
+        assertEquals(1, receiptEnv.recordedDecisions.size());
+        assertEquals(ReviewQueue.Decision.ACCEPT_FOR_SESSION, receiptEnv.recordedDecisions.get(0).decision());
+        assertFalse(receiptEnv.recordedDecisions.get(0).timedOut());
+
+        // Timeout records a timed-out receipt.
+        JsonObject timeoutEvent = request("receipt-timeout", 11L, 1);
+        assertTrue(receiptQueue.handle(timeoutEvent.toString()));
+        receiptEnv.drain();
+        receiptEnv.timeout.run();
+        receiptEnv.drain();
+        assertEquals(2, receiptEnv.recordedDecisions.size());
+        assertEquals(ReviewQueue.Decision.DECLINE, receiptEnv.recordedDecisions.get(1).decision());
+        assertTrue(receiptEnv.recordedDecisions.get(1).timedOut());
+
+        // Compact receipt event preserves IDs and file paths while stripping bulky diffs.
+        JsonObject compact = NativeFileReview.buildDecisionReceiptEvent(
+                acceptEvent, ReviewQueue.Decision.ACCEPT_FOR_SESSION, false);
+        assertEquals("interactionDecisionRecorded", FilePreview.text(compact, "kind"));
+        assertEquals("thread-1", FilePreview.text(compact, "threadId"));
+        assertEquals("turn-1", FilePreview.text(compact, "turnId"));
+        assertEquals("item-10", FilePreview.text(compact, "itemId"));
+        assertEquals("acceptForSession", FilePreview.text(compact, "decision"));
+        JsonArray compactChanges = compact.getAsJsonObject("payload")
+                .getAsJsonObject("params").getAsJsonArray("proposedChanges");
+        assertEquals(2, compactChanges.size());
+        assertEquals("new-0", FilePreview.text(compactChanges.get(0).getAsJsonObject(), "path"));
+        assertFalse("Bulky diff payload should be stripped from receipt event",
+                compactChanges.get(0).getAsJsonObject().has("diff"));
+    }
+
+    @Test
+    public void declinesBatchWhenHardLinkSwapOccursDuringReviewAndAllowsHardLinkDeletes() throws Exception {
+        Path a = root.resolve("hl-a.txt");
+        Path b = root.resolve("hl-b.txt");
+        Files.writeString(a, "identical\n");
+        Files.writeString(b, "identical\n");
+        boolean hardLinksSupported = false;
+        Path probe = root.resolve("hl-probe.txt");
+        try {
+            Files.createLink(probe, a);
+            hardLinksSupported = Files.isSameFile(a, probe);
+            Files.deleteIfExists(probe);
+        } catch (UnsupportedOperationException | IOException | SecurityException ignored) {
+            // Hard links may not be supported on some filesystems.
+        }
+        if (!hardLinksSupported) {
+            return;
+        }
+
+        // 1. Replace b with a hard link to a while user is reviewing -> dispatch revalidation declines!
+        FakeEnv swapEnv = new FakeEnv(root);
+        ReviewQueue swapQueue = new ReviewQueue(swapEnv);
+        JsonArray twoUpdates = new JsonArray();
+        twoUpdates.add(FilePreviewTest.change("hl-a.txt", "update", "@@ -1 +1 @@\n-identical\n+one\n"));
+        twoUpdates.add(FilePreviewTest.change("hl-b.txt", "update", "@@ -1 +1 @@\n-identical\n+two\n"));
+        assertTrue(swapQueue.handle(request("hardlink-swap", 1L, twoUpdates).toString()));
+        swapEnv.drain();
+        assertEquals(1, swapEnv.buttons.size());
+
+        Files.delete(b);
+        Files.createLink(b, a);
+        swapEnv.buttons.get(0).accept(ReviewQueue.Decision.ACCEPT);
+        swapEnv.buttons.get(1).accept(ReviewQueue.Decision.ACCEPT);
+        swapEnv.drain();
+
+        assertEquals(List.of(ReviewQueue.Decision.DECLINE), swapEnv.responses);
+        assertEquals(List.of(ReviewQueue.OutcomeNotice.CONFLICTING_FILE_CHANGES), swapEnv.notices);
+
+        // 2. Deleting one hard link while updating the other opens native diff normally.
+        FakeEnv validEnv = new FakeEnv(root);
+        ReviewQueue validQueue = new ReviewQueue(validEnv);
+        JsonArray deleteAndUpdate = new JsonArray();
+        deleteAndUpdate.add(FilePreviewTest.change("hl-a.txt", "delete", "identical\n"));
+        deleteAndUpdate.add(FilePreviewTest.change("hl-b.txt", "update", "@@ -1 +1 @@\n-identical\n+updated\n"));
+        assertTrue(validQueue.handle(request("hardlink-del-upd", 2L, deleteAndUpdate).toString()));
+        validEnv.drain();
+        assertEquals(1, validEnv.buttons.size());
+        assertTrue(validEnv.notices.isEmpty());
+        assertTrue(validEnv.responses.isEmpty());
     }
 
     @Test
@@ -1280,6 +1687,7 @@ public class ReviewQueueTest {
                 "codex.nativeDiff.unconfirmed",
                 "codex.nativeDiff.declineFailed",
                 "codex.nativeDiff.conflictDetected",
+                "codex.nativeDiff.stalePreview",
                 "codex.nativeDiff.originBanner",
                 "codex.nativeDiff.sessionScopeHint"
         );
@@ -1293,6 +1701,14 @@ public class ReviewQueueTest {
                 String value = props.getProperty(key);
                 assertNotNull("Missing key " + key + " in " + resource, value);
                 assertFalse("Blank key " + key + " in " + resource, value.isBlank());
+            }
+            // Verify parameterized messages substitute {0} cleanly (guards against unescaped French apostrophes).
+            for (String parameterizedKey : List.of(
+                    "codex.nativeDiff.conflictDetected",
+                    "codex.nativeDiff.stalePreview")) {
+                String formatted = MessageFormat.format(props.getProperty(parameterizedKey), "src/App.java");
+                assertTrue("Unreplaced placeholder in " + resource + " (" + parameterizedKey + "): " + formatted,
+                        formatted.contains("src/App.java") && !formatted.contains("{0}"));
             }
         }
     }

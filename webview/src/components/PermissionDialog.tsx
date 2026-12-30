@@ -26,8 +26,12 @@ export interface PermissionRequest {
   suggestions?: unknown;
   deadlineMs?: number;
   dialogToken?: string;
+  /** Monotonic version issued by the bridge so out-of-order replays never downgrade a fresher token. */
+  dialogTokenVersion?: number;
   /** Opaque key for a native Codex server request. */
   codexInteractionKey?: string;
+  /** Monotonic delivery sequence paired with {@code codexInteractionKey}. */
+  codexDeliverySequence?: number;
   /** Native method retained so the response adapter can preserve its union. */
   codexMethod?: string;
   provider?: 'claude' | 'codex' | string;

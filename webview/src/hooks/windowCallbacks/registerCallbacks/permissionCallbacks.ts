@@ -27,8 +27,11 @@ interface CodexRuntimeEnvelope {
   itemId?: string | null;
   interactionKey?: string;
   dialogToken?: string;
+  dialogTokenVersion?: number;
   deliverySequence?: number;
   resolved?: boolean;
+  decision?: string;
+  timedOut?: boolean;
   payload?: {
     method?: string;
     params?: Record<string, unknown>;
@@ -299,6 +302,10 @@ export function registerPermissionCallbacks(options: PermissionCallbacks, getTra
         window.updateSessionTitle?.(event.threadId, event.payload.threadName);
         return;
       }
+      // Native IDE diff decisions emit a non-prompting receipt event handled by RequestJournalProvider.
+      if (event.kind === 'interactionDecisionRecorded') {
+        return;
+      }
       const acknowledgeCodexDelivery = (phase: 'show' | 'close') => {
         if (!event.interactionKey || !event.dialogToken || typeof event.deliverySequence !== 'number') {
           return;
@@ -370,7 +377,9 @@ export function registerPermissionCallbacks(options: PermissionCallbacks, getTra
         suggestions: buildCodexApprovalSuggestions(params),
         deadlineMs: deadlineAt,
         dialogToken,
+        dialogTokenVersion: typeof event.dialogTokenVersion === 'number' ? event.dialogTokenVersion : undefined,
         codexInteractionKey: event.interactionKey,
+        codexDeliverySequence: typeof event.deliverySequence === 'number' ? event.deliverySequence : undefined,
         codexMethod: method,
         provider: 'codex',
       });

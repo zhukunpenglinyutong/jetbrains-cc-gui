@@ -507,4 +507,107 @@ describe('Codex command approval suggestions', () => {
     expect(result.current.currentPermissionRequest?.toolUseId).toBe('codex-item-42');
     expect(result.current.currentPermissionRequest?.codexOrigin).toEqual({ threadId: 'thread-A', turnId: 'turn-7' });
   });
+
+  it('keeps a single web card across page replacement in both arrival orders and preserves the earlier deadline', () => {
+    // Order 1: old fallback token arrives first, then fresh replay token arrives second.
+    const first = renderHook(() => useDialogManagement({ t }));
+    act(() => { registerDialogCallbacks(first.result.current); });
+    act(() => {
+      window.onCodexRuntimeEvent?.(JSON.stringify({
+        kind: 'interactionRequested',
+        channelId: 'C',
+        interactionKey: 'file-key',
+        dialogToken: 'old-token',
+        dialogTokenVersion: 1,
+        deliverySequence: 3,
+        payload: { method: 'item/fileChange/requestApproval', params: { deadlineAt: 10_000 } },
+      }));
+      window.onCodexRuntimeEvent?.(JSON.stringify({
+        kind: 'interactionRequested',
+        channelId: 'C',
+        interactionKey: 'file-key',
+        dialogToken: 'fresh-token',
+        dialogTokenVersion: 2,
+        deliverySequence: 3,
+        payload: { method: 'item/fileChange/requestApproval', params: { deadlineAt: 50_000 } },
+      }));
+    });
+    expect(first.result.current.currentPermissionRequest?.dialogToken).toBe('fresh-token');
+    expect(first.result.current.currentPermissionRequest?.deadlineMs).toBe(10_000);
+    act(() => { first.result.current.handlePermissionSkip('C'); });
+    expect(first.result.current.currentPermissionRequest).toBeNull();
+
+    // Order 2: fresh replay token arrives first, then delayed old fallback token arrives second.
+    const second = renderHook(() => useDialogManagement({ t }));
+    act(() => { registerDialogCallbacks(second.result.current); });
+    act(() => {
+      window.onCodexRuntimeEvent?.(JSON.stringify({
+        kind: 'interactionRequested',
+        channelId: 'C',
+        interactionKey: 'file-key',
+        dialogToken: 'fresh-token',
+        dialogTokenVersion: 2,
+        deliverySequence: 4,
+        payload: { method: 'item/fileChange/requestApproval', params: { deadlineAt: 50_000 } },
+      }));
+      window.onCodexRuntimeEvent?.(JSON.stringify({
+        kind: 'interactionRequested',
+        channelId: 'C',
+        interactionKey: 'file-key',
+        dialogToken: 'old-token',
+        dialogTokenVersion: 1,
+        deliverySequence: 4,
+        payload: { method: 'item/fileChange/requestApproval', params: { deadlineAt: 10_000 } },
+      }));
+    });
+    expect(second.result.current.currentPermissionRequest?.dialogToken).toBe('fresh-token');
+    expect(second.result.current.currentPermissionRequest?.deadlineMs).toBe(10_000);
+    act(() => { second.result.current.handlePermissionSkip('C'); });
+    expect(second.result.current.currentPermissionRequest).toBeNull();
+
+    // Delayed old copy arriving AFTER the user already denied the fresh card must not reopen a duplicate.
+    act(() => {
+      window.onCodexRuntimeEvent?.(JSON.stringify({
+        kind: 'interactionRequested',
+        channelId: 'C',
+        interactionKey: 'file-key',
+        dialogToken: 'late-old-token',
+        dialogTokenVersion: 1,
+        deliverySequence: 4,
+        payload: { method: 'item/fileChange/requestApproval', params: { deadlineAt: 10_000 } },
+      }));
+    });
+    expect(second.result.current.currentPermissionRequest).toBeNull();
+  });
+
+  it('forwards interactionDecisionRecorded without opening a permission dialog or sending delivery ack', () => {
+    const { result } = renderHook(() => useDialogManagement({ t }));
+    const received = vi.fn();
+    window.addEventListener('codex-runtime-event', received);
+    try {
+      act(() => { registerDialogCallbacks(result.current); });
+      act(() => {
+        window.onCodexRuntimeEvent?.(JSON.stringify({
+          kind: 'interactionDecisionRecorded',
+          channelId: 'C',
+          threadId: 'thread-1',
+          turnId: 'turn-1',
+          itemId: 'item-1',
+          interactionKey: 'native-key',
+          deliverySequence: 5,
+          decision: 'accept',
+          timedOut: false,
+          payload: {
+            method: 'item/fileChange/requestApproval',
+            params: { proposedChanges: [{ path: 'src/app.ts', kind: 'update' }] },
+          },
+        }));
+      });
+      expect(result.current.currentPermissionRequest).toBeNull();
+      expect(received).toHaveBeenCalledTimes(1);
+      expect(sendBridgeEvent).not.toHaveBeenCalled();
+    } finally {
+      window.removeEventListener('codex-runtime-event', received);
+    }
+  });
 });

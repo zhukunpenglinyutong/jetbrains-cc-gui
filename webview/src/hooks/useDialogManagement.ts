@@ -132,9 +132,35 @@ const permissionId = (request: PermissionRequest) => request.channelId;
 const questionId = (request: AskUserQuestionRequest) => request.requestId;
 const planId = (request: PlanApprovalRequest) => request.requestId;
 
+function earliestDeadline(a?: number, b?: number): number | undefined {
+  const validA = typeof a === 'number' && a > 0 ? a : undefined;
+  const validB = typeof b === 'number' && b > 0 ? b : undefined;
+  if (validA !== undefined && validB !== undefined) return Math.min(validA, validB);
+  return validA ?? validB;
+}
+
+// Keep a single web card per Codex interaction key + delivery sequence across page reloads,
+// preserving the newer dialog token and the earlier deadline in either arrival order.
+const codexPermissionSupersede = {
+  identityKey: (request: PermissionRequest) =>
+    request.codexInteractionKey
+      ? `${request.codexInteractionKey}\u0000${request.codexDeliverySequence ?? ''}`
+      : null,
+  merge: (existing: PermissionRequest, incoming: PermissionRequest): PermissionRequest => {
+    const incomingIsOlder = typeof existing.dialogTokenVersion === 'number'
+      && typeof incoming.dialogTokenVersion === 'number'
+      && incoming.dialogTokenVersion < existing.dialogTokenVersion;
+    const chosen = incomingIsOlder ? existing : incoming;
+    return {
+      ...chosen,
+      deadlineMs: earliestDeadline(existing.deadlineMs, incoming.deadlineMs),
+    };
+  },
+};
+
 /** Manage independent permission, question and plan queues alongside rewind and context usage. */
 export function useDialogManagement({ t, addToast }: UseDialogManagementOptions): UseDialogManagementReturn {
-  const permission = useDialogQueue('permission', permissionId);
+  const permission = useDialogQueue('permission', permissionId, undefined, codexPermissionSupersede);
   const question = useDialogQueue('askUserQuestion', questionId, grokQuestionReplacement);
   const plan = useDialogQueue('planApproval', planId);
 

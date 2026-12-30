@@ -727,3 +727,81 @@ describe('RequestRecords grouping within a RequestSlot', () => {
     ])).toBe('A ×2, B ×1, …');
   });
 });
+
+describe('Native Codex decision receipts in RequestJournal', () => {
+  it('records settled native diff decisions once on the matching fileChange tool block without opening a dialog', () => {
+    const firstCall = call('Edit', 'fc-item-1');
+    const secondCall = call('Edit', 'fc-item-2');
+    const codexMessage = {
+      type: 'assistant',
+      raw: { codexThreadId: 'thread-1', codexTurnId: 'turn-1' },
+    } as unknown as ClaudeMessage;
+    const rows: Rows = {
+      session: 's1',
+      keys: ['u1', 'a1'],
+      turns: [0],
+      layouts: new Map([[1, layout(firstCall, secondCall)]]),
+      messages: [{} as ClaudeMessage, codexMessage],
+    };
+
+    const { result } = renderHook(
+      (props: Rows) => useRequestRecords(props.session, props.keys, props.turns, props.layouts, props.messages),
+      {
+        initialProps: rows,
+        wrapper: ({ children }: { children: ReactNode }) => (
+          <DialogContext.Provider value={{
+            currentAskUserQuestionRequest: null,
+            currentPermissionRequest: null,
+            currentPlanApprovalRequest: null,
+          } as never}>
+            <RequestJournalProvider provider="codex">{children}</RequestJournalProvider>
+          </DialogContext.Provider>
+        ),
+      },
+    );
+
+    const emitNativeDecision = (itemId: string, deliverySequence: number, decision: string, timedOut = false) => {
+      window.dispatchEvent(new CustomEvent('codex-runtime-event', {
+        detail: {
+          kind: 'interactionDecisionRecorded',
+          threadId: 'thread-1',
+          turnId: 'turn-1',
+          itemId,
+          interactionKey: 'native-fc-key',
+          deliverySequence,
+          decision,
+          timedOut,
+          payload: {
+            method: 'item/fileChange/requestApproval',
+            params: {
+              proposedChanges: [
+                { path: 'src/a.ts', kind: 'update' },
+                { path: 'src/b.ts', kind: 'add' },
+              ],
+            },
+          },
+        },
+      }));
+    };
+
+    act(() => {
+      emitNativeDecision('fc-item-1', 1, 'accept');
+      // Duplicate event for same key + deliverySequence must be deduplicated.
+      emitNativeDecision('fc-item-1', 1, 'accept');
+    });
+
+    const slot = result.current.get('a1')?.get(0);
+    expect(slot?.pending).toBe(false);
+    expect(slot?.records).toHaveLength(1);
+    expect(slot?.records[0].target).toBe('src/a.ts (+1)');
+    expect(slot?.records[0].detailItems).toEqual(['src/a.ts', 'src/b.ts']);
+
+    // Timed-out native decision on the second fileChange item records with timedOut outcome.
+    act(() => {
+      emitNativeDecision('fc-item-2', 2, 'decline', true);
+    });
+    const updatedSlot = result.current.get('a1')?.get(0);
+    expect(updatedSlot?.records).toHaveLength(2);
+    expect(updatedSlot?.records[1].outcome).toBe('timedOut');
+  });
+});

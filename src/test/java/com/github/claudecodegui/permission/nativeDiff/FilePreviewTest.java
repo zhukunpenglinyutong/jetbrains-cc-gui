@@ -1,5 +1,6 @@
 package com.github.claudecodegui.permission.nativeDiff;
 
+import com.google.gson.JsonArray;
 import com.google.gson.JsonNull;
 import com.google.gson.JsonObject;
 import org.junit.After;
@@ -15,6 +16,8 @@ import java.util.Locale;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotEquals;
+import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
 
@@ -353,6 +356,198 @@ public class FilePreviewTest {
         Files.write(hugeFile, new byte[(int) FilePreview.MAX_PREVIEW_BYTES + 16]);
         JsonObject hugeUpdate = change("huge.txt", "update", "@@ -1 +1 @@\n-a\n+b\n");
         assertThrowsIllegalArgument(() -> FilePreview.read(root, hugeUpdate));
+
+        // Literal ADD must also enforce consistent line-count and UTF-8 byte-size limits.
+        JsonObject tallAdd = change("tall-add.txt", "add", manyLines.toString());
+        assertThrowsIllegalArgument(() -> FilePreview.read(root, tallAdd));
+
+        // 400,000 Chinese chars = 400,000 chars (< 1M chars) but 1,200,000 UTF-8 bytes (> 1 MiB).
+        String multibyteOver1MiB = "中".repeat(400_000);
+        JsonObject multibyteAdd = change("chinese-add.txt", "add", multibyteOver1MiB);
+        assertThrowsIllegalArgument(() -> FilePreview.read(root, multibyteAdd));
+    }
+
+    @Test
+    public void preservesCompleteWslUncRootsForExplicitCwdAndProjectBaseFallback() {
+        // Explicit forward-slash WSL UNC cwd must not be double-prefixed by wslToUnc.
+        Path explicitLocalhost = FilePreview.normalizeRootPath(
+                "//wsl.localhost/Ubuntu/home/me/repo",
+                null,
+                true,
+                p -> "\\\\wsl.localhost\\Ubuntu" + p.replace('/', '\\'));
+        assertEquals(Path.of("\\\\wsl.localhost\\Ubuntu\\home\\me\\repo"), explicitLocalhost);
+
+        Path explicitWslDollar = FilePreview.normalizeRootPath(
+                "//wsl$/Ubuntu-22.04/home/me/repo",
+                null,
+                true,
+                p -> "\\\\wsl$\\Ubuntu-22.04" + p.replace('/', '\\'));
+        assertEquals(Path.of("\\\\wsl$\\Ubuntu-22.04\\home\\me\\repo"), explicitWslDollar);
+
+        // projectBasePath fallback when sessionCwd is null/blank preserves complete UNC root.
+        Path fallbackLocalhost = FilePreview.normalizeRootPath(
+                null,
+                "//wsl.localhost/Ubuntu/home/me/repo",
+                true,
+                p -> "\\\\wsl.localhost\\Ubuntu" + p.replace('/', '\\'));
+        assertEquals(Path.of("\\\\wsl.localhost\\Ubuntu\\home\\me\\repo"), fallbackLocalhost);
+
+        Path fallbackWslDollar = FilePreview.normalizeRootPath(
+                "   ",
+                "//wsl$/Debian/home/me/repo",
+                true,
+                p -> "\\\\wsl$\\Debian" + p.replace('/', '\\'));
+        assertEquals(Path.of("\\\\wsl$\\Debian\\home\\me\\repo"), fallbackWslDollar);
+    }
+
+    @Test
+    public void distinguishesStaleMismatchFromUnsupportedFormatInPreflight() throws Exception {
+        Path existing = root.resolve("keep.txt");
+        Files.writeString(existing, "newer user text\n");
+
+        // Deleting a file whose disk contents changed -> stale mismatch (not unsupported format).
+        JsonArray staleDelete = new JsonArray();
+        staleDelete.add(change("keep.txt", "delete", "older text\n"));
+        FilePreview.BatchPreflight deleteResult = FilePreview.preflightBatch(root, staleDelete, null, null);
+        assertTrue(deleteResult.isStale());
+        assertFalse(deleteResult.hasConflict());
+        assertEquals("keep.txt", deleteResult.staleDetail());
+
+        // Empty ADD over an existing file -> stale mismatch (must never truncate existing file).
+        JsonArray emptyAddOverExisting = new JsonArray();
+        emptyAddOverExisting.add(change("keep.txt", "add", ""));
+        FilePreview.BatchPreflight addResult = FilePreview.preflightBatch(root, emptyAddOverExisting, null, null);
+        assertTrue(addResult.isStale());
+        assertFalse(addResult.hasConflict());
+        assertEquals("keep.txt", addResult.staleDetail());
+
+        // Clean rename -> unsupported display format (neither conflict nor stale).
+        JsonObject rename = change("keep.txt", "update", "@@ -1 +1 @@\n-newer user text\n+updated\n");
+        JsonObject renameKind = new JsonObject();
+        renameKind.addProperty("type", "update");
+        renameKind.addProperty("move_path", "renamed.txt");
+        rename.add("kind", renameKind);
+        JsonArray cleanRename = new JsonArray();
+        cleanRename.add(rename);
+        FilePreview.BatchPreflight renameResult = FilePreview.preflightBatch(root, cleanRename, null, null);
+        assertFalse(renameResult.hasConflict());
+        assertFalse(renameResult.isStale());
+        assertFalse(renameResult.canShowNative());
+        assertNotNull(renameResult.firstError());
+    }
+
+    @Test
+    public void preflightsEntireBatchIncludingRenameDestinationsAndFileDirCollisions() throws Exception {
+        Files.writeString(root.resolve("src.txt"), "src\n");
+        Files.writeString(root.resolve("a.txt"), "old\n");
+
+        JsonObject renameFirst = change("src.txt", "update", "@@ -1 +1 @@\n-src\n+src2\n");
+        JsonObject renameKind = new JsonObject();
+        renameKind.addProperty("type", "update");
+        renameKind.addProperty("move_path", "moved.txt");
+        renameFirst.add("kind", renameKind);
+
+        JsonObject addLower = change("dup.txt", "add", "one\n");
+        JsonObject addUpper = change("DUP.TXT", "add", "two\n");
+
+        // Rename first must NOT short-circuit conflict detection on later entries.
+        JsonArray renameBeforeConflict = new JsonArray();
+        renameBeforeConflict.add(renameFirst);
+        renameBeforeConflict.add(addLower);
+        renameBeforeConflict.add(addUpper);
+        FilePreview.BatchPreflight beforeResult =
+                FilePreview.preflightBatch(root, renameBeforeConflict, () -> true, null);
+        assertTrue("Conflict after rename must still be detected", beforeResult.hasConflict());
+
+        // Rename last detects the same conflict.
+        JsonArray renameAfterConflict = new JsonArray();
+        renameAfterConflict.add(addLower);
+        renameAfterConflict.add(addUpper);
+        renameAfterConflict.add(renameFirst);
+        FilePreview.BatchPreflight afterResult =
+                FilePreview.preflightBatch(root, renameAfterConflict, () -> true, null);
+        assertTrue(afterResult.hasConflict());
+
+        // Rename destination conflicting with another entry on a case-insensitive volume.
+        JsonObject renameToDest = change("src.txt", "update", "@@ -1 +1 @@\n-src\n+src2\n");
+        JsonObject renameToDestKind = new JsonObject();
+        renameToDestKind.addProperty("type", "update");
+        renameToDestKind.addProperty("move_path", "target.txt");
+        renameToDest.add("kind", renameToDestKind);
+        JsonArray renameDestConflict = new JsonArray();
+        renameDestConflict.add(renameToDest);
+        renameDestConflict.add(change("TARGET.TXT", "add", "other\n"));
+        assertTrue(FilePreview.preflightBatch(root, renameDestConflict, () -> true, null).hasConflict());
+
+        // File-vs-directory ancestor/descendant collision: adding both foo.txt and foo.txt/child.txt.
+        JsonArray fileDirCollision = new JsonArray();
+        fileDirCollision.add(change("foo.txt", "add", "file\n"));
+        fileDirCollision.add(change("foo.txt/child.txt", "add", "nested\n"));
+        assertTrue(FilePreview.preflightBatch(root, fileDirCollision, () -> false, null).hasConflict());
+
+        // Case-insensitive file-vs-directory collision: foo.txt and FOO.TXT/child.txt.
+        JsonArray ciFileDirCollision = new JsonArray();
+        ciFileDirCollision.add(change("foo.txt", "add", "file\n"));
+        ciFileDirCollision.add(change("FOO.TXT/child.txt", "add", "nested\n"));
+        assertTrue(FilePreview.preflightBatch(root, ciFileDirCollision, () -> true, null).hasConflict());
+    }
+
+    @Test
+    public void distinguishesHardLinkRemovalsFromSharedContentWrites() throws Exception {
+        Path link1 = root.resolve("link1.txt");
+        Path link2 = root.resolve("link2.txt");
+        Files.writeString(link1, "shared\n");
+        boolean hardLinkCreated = false;
+        try {
+            Files.createLink(link2, link1);
+            hardLinkCreated = Files.isSameFile(link1, link2);
+        } catch (UnsupportedOperationException | IOException | SecurityException ignored) {
+            // Hard links may not be supported on some filesystems.
+        }
+        if (!hardLinkCreated) {
+            return;
+        }
+
+        // Deleting two distinct hard links is valid (unlinks two directory entries).
+        JsonArray deleteBoth = new JsonArray();
+        deleteBoth.add(change("link1.txt", "delete", "shared\n"));
+        deleteBoth.add(change("link2.txt", "delete", "shared\n"));
+        FilePreview.BatchPreflight deleteBothResult = FilePreview.preflightBatch(root, deleteBoth, null, null);
+        assertFalse("Deleting two distinct hard links must not conflict", deleteBothResult.hasConflict());
+        assertTrue(deleteBothResult.canShowNative());
+
+        // Deleting one hard link while updating the other is valid.
+        JsonArray deleteAndUpdate = new JsonArray();
+        deleteAndUpdate.add(change("link1.txt", "delete", "shared\n"));
+        deleteAndUpdate.add(change("link2.txt", "update", "@@ -1 +1 @@\n-shared\n+updated\n"));
+        FilePreview.BatchPreflight deleteUpdateResult = FilePreview.preflightBatch(root, deleteAndUpdate, null, null);
+        assertFalse("Deleting one hard link while updating another must not conflict",
+                deleteUpdateResult.hasConflict());
+        assertTrue(deleteUpdateResult.canShowNative());
+
+        // Updating both hard links writes shared contents -> conflict!
+        JsonArray updateBoth = new JsonArray();
+        updateBoth.add(change("link1.txt", "update", "@@ -1 +1 @@\n-shared\n+one\n"));
+        updateBoth.add(change("link2.txt", "update", "@@ -1 +1 @@\n-shared\n+two\n"));
+        FilePreview.BatchPreflight updateBothResult = FilePreview.preflightBatch(root, updateBoth, null, null);
+        assertTrue("Updating two hard links to the same file must conflict", updateBothResult.hasConflict());
+
+        // Live batch revalidation detects hard-link substitution after initial preview creation.
+        Path separateA = root.resolve("sep-a.txt");
+        Path separateB = root.resolve("sep-b.txt");
+        Files.writeString(separateA, "same\n");
+        Files.writeString(separateB, "same\n");
+        FilePreview prevA = FilePreview.read(root, change("sep-a.txt", "update", "@@ -1 +1 @@\n-same\n+a\n"));
+        FilePreview prevB = FilePreview.read(root, change("sep-b.txt", "update", "@@ -1 +1 @@\n-same\n+b\n"));
+        assertNull(FilePreview.findLiveBatchConflict(java.util.List.of(prevA, prevB), null));
+
+        // Replace separateB with a hard link to separateA (same content -> per-file unchanged() stays true!).
+        Files.delete(separateB);
+        Files.createLink(separateB, separateA);
+        assertTrue(prevA.unchanged());
+        assertTrue(prevB.unchanged());
+        assertNotNull("Dispatch-time batch revalidation must catch hard-link substitution",
+                FilePreview.findLiveBatchConflict(java.util.List.of(prevA, prevB), null));
     }
 
     @FunctionalInterface
