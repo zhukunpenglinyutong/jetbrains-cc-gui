@@ -1,8 +1,11 @@
 package com.github.claudecodegui.usage;
 
+import com.github.claudecodegui.provider.CustomPricingProvider;
 import com.github.claudecodegui.util.UsageCostCalculator;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
+import org.junit.After;
+import org.junit.Before;
 import org.junit.Rule;
 import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
@@ -18,6 +21,15 @@ import static org.junit.Assert.*;
 public class UsageScanTest {
     @Rule public TemporaryFolder temp = new TemporaryFolder();
     private static final String DATE = "2026-01-01T01:00:00Z";
+
+    @Before public void isolatePricing() {
+        CustomPricingProvider.setInstanceForTests(CustomPricingProvider.createForTests(temp.getRoot().toPath().resolve("config.json")));
+    }
+
+    @After public void resetPricing() {
+        CustomPricingProvider.setInstanceForTests(null);
+    }
+
     private UsageScan.Roots roots() {
         Path dir = temp.getRoot().toPath();
         return new UsageScan.Roots(dir.resolve("cache"),dir.resolve("cx"),dir.resolve("profile"),
@@ -96,6 +108,25 @@ public class UsageScanTest {
         Files.delete(a);
         scan(null);
         assertEquals(48,total(Source.Claude));
+    }
+
+    @Test public void refreshesOldCostsEvenOnAppendAndKeepsDeletedTranscripts() throws Exception {
+        Path log = file("profile/projects/p/main.jsonl", claude("first"));
+        file("profile/projects/p/stable.jsonl", claude("stable"));
+        Path deleted = file("profile/projects/p/old.jsonl", claude("deleted"));
+        assertEquals(3, scan(null).parsed);
+        Files.delete(deleted);
+        Path db = roots().directory().resolve("usage-v3.db");
+        try (var conn = DriverManager.getConnection("jdbc:sqlite:" + db); var sql = conn.createStatement()) {
+            sql.execute("UPDATE files SET cursor=json_remove(cursor, '$.pricingVersion')");
+            sql.execute("UPDATE contributions SET usd=1");
+        }
+        Files.writeString(log, claude("second"), StandardOpenOption.APPEND);
+        assertEquals(2, scan(null).parsed);
+        assertEquals(96, total(Source.Claude));
+        // The missing log keeps its last known cost. All three available requests get repriced.
+        assertEquals(1 + 3 * (30 + 120 + 15 + .6) / 1e6, data.get(0).getAsJsonArray().get(8).getAsDouble(), 1e-9);
+        assertEquals(0, scan(null).parsed);
     }
 
     @Test public void cumulativeAndPartialLines() throws Exception {
@@ -292,6 +323,7 @@ public class UsageScanTest {
     }
 
     @Test public void claudeFiveCostsAgreeWithTurnFooter() {
+        assertClaudeCost("claude-opus-4-7", 0.75, 0.8225);
         assertClaudeCost("claude-opus-5", 0.75, 0.8225);
         assertClaudeCost("claude-sonnet-5", 0.30, 0.329);
         for (String version : List.of("5-5", "5-6", "5.5", "5.6")) {
@@ -299,8 +331,13 @@ public class UsageScanTest {
             assertClaudeCost("claude-sonnet-" + version, 0.30, 0.327);
         }
         assertClaudeCost("claude-fable-5", 1.50, 1.645);
+        assertClaudeCost("claude-fable-5-20261101", 1.50, 1.645);
+        assertClaudeCost("claude-fable-5-1", 1.50, 1.630);
+        assertClaudeCost("claude-fable-5.1", 1.50, 1.630);
         assertClaudeCost("claude-fable-5-2", 1.20, 1.304);
         assertClaudeCost("claude-fable-5.2", 1.20, 1.304);
+        assertClaudeCost("claude-fable-5-2-fast", 2.40, 2.608);
+        assertClaudeCost("claude-fable-5.2-fast", 2.40, 2.608);
     }
 
     @Test public void codexCostsAgreeWithTurnFooter() {
@@ -313,8 +350,12 @@ public class UsageScanTest {
         assertCodexCost("gpt-6.1-terra", 0.151);
         assertCodexCost("gpt-6-luna", 0.0152);
         assertCodexCost("gpt-5.6-terra", 0.324);
+        assertCodexCost("gpt-5.6-sol", 0.81);
         assertCodexCost("gpt-5.6-luna", 0.0324);
         assertCodexCost("gpt-5.5", 0.81);
+        assertCodexCost("openai/gpt-5.5-2026-04-23", 0.81);
+        assertCodexCost("gpt-5.5-pro", 5.40);
+        assertCodexCost("gpt-5.2-pro", 4.20);
         assertCodexCost("gpt-5.4", 0.405);
         assertCodexCost("gpt-5.2", 0.3185);
     }
@@ -340,6 +381,77 @@ public class UsageScanTest {
         Tokens tokens = new Tokens(100_000, 10_000, 20_000, 10_000, 0);
         assertEquals(id, cachedCost, UsageCache.cost(model(id + "[1m]"), tokens, 12), 1e-9);
         assertEquals(id, cachedCost, UsageCostCalculator.calculateTurnCostUsd("claude", usage, id + "[1m]"), 1e-9);
+    }
+
+    @Test public void codexLongRatesIncludeCacheButExcludeOutputFromThreshold() {
+        String id = "gpt-6.3-astra";
+        for (int n : new int[]{252_000, 252_001}) {
+            JsonObject usage = new JsonObject();
+            usage.addProperty("input_tokens", n);
+            usage.addProperty("cached_input_tokens", 10_000);
+            usage.addProperty("cache_creation_input_tokens", 10_000);
+            usage.addProperty("output_tokens", 10_000);
+            double expected = n == 252_000 ? 2.52 : 4.840016;
+            assertEquals(expected, UsageCache.cost(id, new Tokens(n, 10_000, 10_000, 10_000, 0), 12), 1e-9);
+            assertEquals(expected, UsageCostCalculator.calculateTurnCostUsd("codex", usage, id), 1e-9);
+        }
+    }
+
+    @Test public void codexCacheReadAliasesDoNotChargeTwice() throws Exception {
+        file("cx/sessions/rollout-1.jsonl", """
+                {"type":"turn_context","payload":{"model":"gpt-6.3-astra"}}
+                {"type":"event_msg","timestamp":"%1$s","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":100000,"cache_read_input_tokens":20000,"cache_write_input_tokens":10000}}}}
+                {"type":"event_msg","timestamp":"%1$s","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":110000,"cache_read_input_tokens":20000,"cached_input_tokens":20000}}}}
+                """.formatted(DATE));
+        scan(Source.Codex);
+        assertEquals(210_000, total(Source.Codex));
+        assertEquals(.668 + .728, data.get(0).getAsJsonArray().get(8).getAsDouble(), 1e-9);
+    }
+
+    @Test public void codexUsesPerRequestTierAndResetsItAcrossTurns() throws Exception {
+        Path log = file("cx/sessions/rollout-1.jsonl", """
+                {"type":"turn_context","payload":{"model":"gpt-6.1-sol","service_tier":"fast"}}
+                """);
+        scan(Source.Codex);
+        Files.writeString(log, """
+                {"type":"event_msg","timestamp":"%1$s","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":150000}}}}
+                {"type":"event_msg","timestamp":"%1$s","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":300000},"last_token_usage":{"input_tokens":150000,"serviceTier":"default"}}}}
+                {"type":"turn_context","payload":{"model":"gpt-6.1-sol"}}
+                {"type":"event_msg","timestamp":"%1$s","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":450000}}}}
+                """.formatted(DATE), StandardOpenOption.APPEND);
+        scan(Source.Codex);
+        assertEquals(450_000, total(Source.Codex));
+        // Three short calls, only the first of which was served at Fast rates.
+        assertEquals(.60 + .30 + .30, data.get(0).getAsJsonArray().get(8).getAsDouble(), 1e-9);
+        JsonObject usage = new JsonObject();
+        usage.addProperty("input_tokens", 150_000);
+        usage.addProperty("service_tier", "fast");
+        assertEquals(.60, UsageCostCalculator.calculateTurnCostUsd("codex", usage, "gpt-6.1-sol"), 1e-9);
+    }
+
+    @Test public void claudeReadsSpeedAndOneHourWritesPerRequest() throws Exception {
+        file("profile/projects/p/main.jsonl", """
+                {"type":"assistant","timestamp":"%1$s","message":{"id":"1","model":"claude-fable-5-2","usage":{"input_tokens":10000,"speed":"fast","cache_creation_input_tokens":20000,"cache_creation":{"ephemeral_1h_input_tokens":10000}}}}
+                {"type":"assistant","timestamp":"%1$s","message":{"id":"2","model":"claude-fable-5-2","usage":{"input_tokens":10000}}}
+                """.formatted(DATE));
+        scan(Source.Claude);
+        assertEquals(40_000, total(Source.Claude));
+        assertEquals(.16 + .20 + .32 + .08, data.get(0).getAsJsonArray().get(8).getAsDouble(), 1e-9);
+    }
+
+    @Test public void claudeStandardFallbackKeepsModelLabel() throws Exception {
+        String id = "claude-fable-5-2-fast";
+        file("profile/projects/p/main.jsonl", """
+                {"type":"assistant","timestamp":"%s","message":{"id":"1","model":"%s","usage":{"input_tokens":10000,"speed":"standard"}}}
+                """.formatted(DATE, id));
+        scan(Source.Claude);
+        assertEquals(id, data.get(0).getAsJsonArray().get(2).getAsString());
+        assertEquals(.08, data.get(0).getAsJsonArray().get(8).getAsDouble(), 1e-9);
+    }
+
+    @Test public void haikuUsesPromptLengthIncludingCache() {
+        assertEquals(.015, UsageCache.cost("claude-haiku-5-5", new Tokens(100_000,10_000,0,0,0), 12), 1e-9);
+        assertEquals(.07500005, UsageCache.cost("claude-haiku-5.5", new Tokens(100_000,10_000,1,0,0), 12), 1e-9);
     }
 
     @Test public void normalizesVendorAndEffortModelNames() {

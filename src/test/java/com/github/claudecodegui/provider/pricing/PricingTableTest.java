@@ -1,6 +1,11 @@
 package com.github.claudecodegui.provider.pricing;
 
+import com.github.claudecodegui.provider.CustomPricingProvider;
+import org.junit.After;
+import org.junit.Before;
+import org.junit.Rule;
 import org.junit.Test;
+import org.junit.rules.TemporaryFolder;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNotNull;
@@ -12,6 +17,38 @@ import static org.junit.Assert.assertNull;
  * always returns a price.
  */
 public class PricingTableTest {
+    @Rule public TemporaryFolder temp = new TemporaryFolder();
+
+    @Before
+    public void isolatePricing() {
+        CustomPricingProvider.setInstanceForTests(CustomPricingProvider.createForTests(temp.getRoot().toPath().resolve("config.json")));
+    }
+
+    @After
+    public void resetPricing() {
+        CustomPricingProvider.setInstanceForTests(null);
+    }
+
+    @Test
+    public void fableDatesCannotBeMistakenForMinorVersions() {
+        ClaudePricing base = ClaudePricingTable.resolve("claude-fable-5");
+        assertEquals(base, ClaudePricingTable.resolve("claude-fable-5-20261101"));
+        assertEquals(base, ClaudePricingTable.resolve("claude-fable-5-2026-11-01[1m]"));
+        assertEquals(base, ClaudePricingTable.resolve("us.anthropic.claude-fable-5-20261101-v1:0"));
+        assertEquals(new ClaudePricing(16, 80, 20, 0.4), ClaudePricingTable.resolve("claude-fable-5.2-fast"));
+        assertEquals(new ClaudePricing(16, 80, 20, 0.4), ClaudePricingTable.resolve("claude-fable-5-2-fast[1m]"));
+    }
+
+    @Test
+    public void codexUsesWholeModelNamesAfterRemovingRoutesAndDates() {
+        assertCodex("openai/GPT-5.5", 5, 30, 0.5);
+        assertCodex("gpt-5.5-pro", 30, 180, 30);
+        assertCodex("gpt-5.2-pro", 21, 168, 21);
+        assertEquals(CodexPricingTable.resolve("gpt-6.2-sol"), CodexPricingTable.resolve("gpt-6.2-sol-20261201-high"));
+        assertNull(CodexPricingTable.resolve("gpt-5.5-unknown"));
+        assertNull(CodexPricingTable.resolve("gpt-6.99"));
+        assertNull(CodexPricingTable.resolve("claude-fable-5"));
+    }
 
     @Test
     public void claudeResolveReturnsNullForUnknownButDefaultOtherwise() {

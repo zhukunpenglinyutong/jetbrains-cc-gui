@@ -1159,6 +1159,8 @@ export class CodexAppServerService extends EventEmitter {
 
   #writeOperationRpc(operation) {
     const threadId = operation.threadId;
+    operation.serviceTier = usageTier(operation.frozenSettings,
+      threadId === this.rootThreadId ? this.effectiveSettings : null);
     if (operation.kind === 'send') {
       const params = {
         threadId,
@@ -1227,7 +1229,9 @@ export class CodexAppServerService extends EventEmitter {
     if (operation.settled) {
       return;
     }
-    if (result?.turn?.id) this.#bindOperationByTurn(operation.threadId, result.turn.id);
+    if (result?.turn?.id && this.#bindOperationByTurn(operation.threadId, result.turn.id) === operation) {
+      operation.serviceTier = usageTier(result.turn, result, operation);
+    }
     this.emit('codex_event', this.#envelope({
       kind: 'operationAcked',
       clientOperationId: operation.clientOperationId,
@@ -1633,6 +1637,7 @@ export class CodexAppServerService extends EventEmitter {
     }
     const operation = this.#bindOperationByTurn(threadId, turnId);
     if (operation) {
+      operation.serviceTier = usageTier(params.turn, params, operation);
       this.#emitOperationMarker(operation, `[THREAD_ID] ${threadId}`);
       this.#emitOperationMarker(operation, '[STREAM_START]');
     }
@@ -1663,10 +1668,18 @@ export class CodexAppServerService extends EventEmitter {
     if (this.completedTurns.size > 2048) this.completedTurns.delete(this.completedTurns.values().next().value);
     if (operation) {
       this.#emitOperationMarker(operation, '[STREAM_END]');
-      if (params?.turn?.usage) {
+      const usage = params.turn.usage ?? params.usage;
+      const served = usageTier(usage, params.turn, params);
+      if (usage || (served && operation.turnUsage)) {
+        const terminal = usage ? normalizeUsage(usage, operation.turnUsage) : operation.turnUsage;
+        // A turn total can only advance a known thread baseline.
+        const baseline = operation.usageBaseline ?? this.threadTokenTotals.get(threadId);
+        if (baseline) this.threadTokenTotals.set(threadId, addUsage(baseline, terminal));
         this.#emitOperationMarker(operation, `[MESSAGE] ${JSON.stringify({
           type: 'result',
-          usage: normalizeUsage(params.turn.usage),
+          usage: terminal,
+          service_tier: served,
+          requested_service_tier: operation.serviceTier,
           session_id: threadId,
         })}`);
       }
@@ -1817,33 +1830,9 @@ export class CodexAppServerService extends EventEmitter {
     if (operation && method === 'turn/plan/updated') {
       this.#emitPlanMarker(operation, params?.plan ?? []);
     }
-    if (method === 'thread/tokenUsage/updated') {
+    if (operation && method === 'thread/tokenUsage/updated') {
       const usage = params?.tokenUsage ?? params?.token_usage ?? params?.usage;
-      if (usage) {
-        const last = normalizeUsage(usage.last ?? usage);
-        const total = usage.total ? normalizeUsage(usage.total) : null;
-        if (operation) {
-          if (total) {
-            operation.usageBaseline ??= this.threadTokenTotals.get(threadId)
-              ?? subtractUsage(total, last);
-            operation.turnUsage = subtractUsage(total, operation.usageBaseline);
-          } else {
-            operation.turnUsage = last;
-          }
-          this.#emitOperationMarker(operation, `[MESSAGE] ${JSON.stringify({
-            type: 'event_msg', payload: { type: 'token_count', info: {
-              last_token_usage: last,
-              model_context_window: usage.modelContextWindow ?? usage.model_context_window,
-            } },
-          })}`);
-          this.#emitOperationMarker(operation, `[MESSAGE] ${JSON.stringify({
-            type: 'result',
-            usage: operation.turnUsage,
-            session_id: threadId,
-          })}`);
-        }
-        if (total && threadId) this.threadTokenTotals.set(threadId, total);
-      }
+      if (usage) this.#emitTokenUsage(operation, usage, params);
     }
     this.emit('codex_event', this.#envelope({
       kind: method,
@@ -1851,6 +1840,55 @@ export class CodexAppServerService extends EventEmitter {
       turnId,
       payload: params ?? {},
     }));
+  }
+
+  #emitTokenUsage(operation, usage, params) {
+    const { threadId } = operation;
+    const last = usage.last ? normalizeUsage(usage.last) : undefined;
+    const previous = this.threadTokenTotals.get(threadId);
+    const served = usageTier(usage.last, usage, params);
+    let tierCorrection = false;
+    if (usage.total) {
+      const total = normalizeUsage(usage.total);
+      // Only the bound turn can advance the baseline. Ignore delayed snapshots
+      // after a newer call, including a replay of the same cumulative figures.
+      if (operation.usageBaseline && previous && Object.keys(total).every(key => total[key] <= previous[key])) {
+        // A replay may be the first confirmation of the last request's actual tier.
+        if (!last || !served || served === operation.lastServedTier
+            || Object.keys(total).some(key => total[key] !== previous[key])) return;
+        tierCorrection = true;
+      }
+      if (!previous && !last) return;
+      operation.usageBaseline ??= previous ?? subtractUsage(total, addUsage(operation.turnUsage, last));
+      operation.turnUsage = subtractUsage(total, operation.usageBaseline);
+      this.threadTokenTotals.set(threadId, total);
+    } else if (last) {
+      // Without cumulative counters, equally sized requests are still separate calls.
+      operation.turnUsage = addUsage(operation.turnUsage, last);
+      if (previous) {
+        operation.usageBaseline ??= previous;
+        this.threadTokenTotals.set(threadId, addUsage(previous, last));
+      }
+    } else {
+      operation.turnUsage = normalizeUsage(usage);
+    }
+    operation.lastServedTier = served;
+    if (!tierCorrection && (last || !usage.total)) {
+      this.#emitOperationMarker(operation, `[MESSAGE] ${JSON.stringify({
+        type: 'event_msg', payload: { type: 'token_count', info: {
+          last_token_usage: last ?? operation.turnUsage,
+          model_context_window: usage.modelContextWindow ?? usage.model_context_window,
+        } },
+      })}`);
+    }
+    this.#emitOperationMarker(operation, `[MESSAGE] ${JSON.stringify({
+      type: 'result',
+      usage: operation.turnUsage,
+      last_token_usage: last,
+      service_tier: served,
+      requested_service_tier: operation.serviceTier,
+      session_id: threadId,
+    })}`);
   }
 
   #handleThreadCompacted(params) {
@@ -2023,6 +2061,10 @@ export class CodexAppServerService extends EventEmitter {
     const pending = this.pendingSettingsApplication;
     if (threadId && threadId !== (pending?.threadId ?? this.rootThreadId ?? this.desiredThreadId)) return;
     this.effectiveSettings = params?.threadSettings ?? params ?? {};
+    const active = this.operations.get(this.activeOperationId);
+    if (active?.nativeTurnId && active.threadId === threadId && (!params.turnId || params.turnId === active.nativeTurnId)) {
+      active.serviceTier = usageTier(this.effectiveSettings, active);
+    }
     if (this.pendingSettingsApplication) {
       if (this.settingsMatchesEffective(pending.settings)) {
         this.pendingSettingsApplication = null;
@@ -2851,6 +2893,7 @@ export class CodexAppServerService extends EventEmitter {
     this.pendingSettingsApplication = null;
     this.effectiveSettings = null;
     this.client = null;
+    this.threadTokenTotals.clear();
     this.threadResumes.clear();
     // The new child owns no loaded threads; ids survive for cold resume.
     for (const thread of this.threads.values()) {
@@ -2898,20 +2941,38 @@ function summarizeNotification(params) {
   }
 }
 
-function normalizeUsage(usage) {
+function usageTier(...sources) {
+  for (const source of sources) {
+    const tier = source?.serviceTier !== undefined ? source.serviceTier : source?.service_tier;
+    if (tier === null) return 'default';
+    if (tier === 'priority') return 'fast';
+    if (typeof tier === 'string' && tier) return tier;
+  }
+}
+
+function normalizeUsage(usage, previous) {
   if (!usage || typeof usage !== 'object') {
     return {};
   }
+  const input = usage.input_tokens ?? usage.inputTokens ?? previous?.input_tokens ?? 0;
+  // A completion may only correct the output. Keep the known cache split for the same prompt.
+  const prior = input === previous?.input_tokens ? previous : null;
+  const read = usage.cache_read_input_tokens ?? usage.cacheReadInputTokens
+    ?? usage.cached_input_tokens ?? usage.cachedInputTokens ?? prior?.cache_read_input_tokens ?? 0;
   return {
-    input_tokens: usage.input_tokens ?? usage.inputTokens ?? 0,
-    output_tokens: usage.output_tokens ?? usage.outputTokens ?? 0,
-    cached_input_tokens: usage.cached_input_tokens ?? usage.cachedInputTokens ?? 0,
-    cache_read_input_tokens: usage.cache_read_input_tokens
-      ?? usage.cacheReadInputTokens
-      ?? usage.cached_input_tokens
-      ?? usage.cachedInputTokens
-      ?? 0,
+    input_tokens: input,
+    output_tokens: usage.output_tokens ?? usage.outputTokens ?? previous?.output_tokens ?? 0,
+    cached_input_tokens: read,
+    cache_write_input_tokens: usage.cache_write_input_tokens ?? usage.cacheWriteInputTokens
+      ?? usage.cache_creation_input_tokens ?? usage.cacheCreationInputTokens ?? prior?.cache_write_input_tokens ?? 0,
+    cache_read_input_tokens: read,
   };
+}
+
+function addUsage(previous, last) {
+  return Object.fromEntries(Object.entries(last).map(([key, value]) => [key,
+    (previous?.[key] ?? 0) + value,
+  ]));
 }
 
 function subtractUsage(total, baseline) {

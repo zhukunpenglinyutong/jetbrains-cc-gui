@@ -722,6 +722,7 @@ public class SessionSendService {
         if (!claimDispatch(expectedTurnOwner)) {
             return CompletableFuture.completedFuture(null);
         }
+        handler.setCodexPricing(configuredModel, effectiveCodexServiceTier);
         return settleFromResult(expectedTurnOwner, codexSDKBridge.sendMessage(
                 channelId,
                 input != null ? input : "",

@@ -24,8 +24,7 @@ public record ModelPricing(
     }
 
     /**
-     * Build a Codex-style pricing (no cache-write dimension; Codex sessions do not track
-     * cache-write tokens).
+     * Build a Codex price with the default cache-write rate.
      */
     public static ModelPricing codex(double input, double output, double cacheRead) {
         return new ModelPricing(input, output, null, cacheRead);
