@@ -33,13 +33,18 @@ export function registerMessageCallbacks(
   cancelPreviousSnapshotTimer();
 
   const followUps = registerClaudeFollowUpCallbacks(options);
-  const resetHistoryPages = registerHistoryPageCallbacks(options);
+  const resetAppliedBaseline = () => {
+    snapshots.appliedBaseline = null;
+  };
+  const resetHistoryPages = registerHistoryPageCallbacks(options, resetAppliedBaseline);
   const pending = registerSnapshotCallbacks(snapshots);
 
   // Registration drains the bridge's startup backlog in delivery order.
   registerMessageStatus(options);
   registerMessageUuid(options);
-  registerTranscriptClear(options, { pending, resetHistoryPages, followUps, resetTransientUiState });
+  registerTranscriptClear(options, {
+    pending, resetHistoryPages, followUps, resetTransientUiState, resetAppliedBaseline,
+  });
   registerMessageDialogs(options);
   registerHistoryCompletion(options, history.requestNativeHistoryRefresh);
   registerUserMessage(options);

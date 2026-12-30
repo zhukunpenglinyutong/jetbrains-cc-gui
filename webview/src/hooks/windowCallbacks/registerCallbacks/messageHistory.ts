@@ -68,11 +68,12 @@ interface TranscriptReset {
   resetHistoryPages: () => void;
   followUps: { clear: () => void };
   resetTransientUiState: () => void;
+  resetAppliedBaseline: () => void;
 }
 
 export function registerTranscriptClear(
   { closeContextUsageDialog, setMessages }: UseWindowCallbacksOptions,
-  { pending, resetHistoryPages, followUps, resetTransientUiState }: TranscriptReset,
+  { pending, resetHistoryPages, followUps, resetTransientUiState, resetAppliedBaseline }: TranscriptReset,
 ) {
   window.clearMessages = (barrierSequenceArg, transitionToken) => {
     if (!isCurrentSessionTransitionCallback(transitionToken)) return;
@@ -117,6 +118,7 @@ export function registerTranscriptClear(
     window.__deniedToolIds?.clear();
     resetHistoryPages();
     window.__messageBaseIndex = 0;
+    resetAppliedBaseline();
     window.__lastAcceptedMessageCount = undefined;
     window.__pendingHistoryRefreshMessageCount = undefined;
     window.__historySurfaceRefreshEpoch = (window.__historySurfaceRefreshEpoch ?? 0) + 1;

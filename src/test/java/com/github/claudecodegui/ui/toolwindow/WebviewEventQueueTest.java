@@ -565,6 +565,40 @@ public class WebviewEventQueueTest {
     }
 
     @Test
+    public void rangeKeepsTheTailBaselineItDependsOn() {
+        List<Runnable> scheduled = new ArrayList<>();
+        List<String> scripts = new ArrayList<>();
+        WebviewEventQueue<Object> queue = newQueue(new AtomicReference<>(new Object()), new AtomicBoolean(), scheduled, scripts);
+        queue.enqueue("updateMessageTail", "A1T1", "1", "2");
+        queue.enqueue("updateMessageRange", "A2T2", "1", "1", "1", "3");
+        while (!scheduled.isEmpty()) {
+            scheduled.remove(0).run();
+        }
+        String delivered = String.join("\n", scripts);
+        assertTrue("the tail row the range depends on must stay queued", delivered.contains("'A1T1'"));
+        assertTrue(delivered.contains("'A2T2'"));
+        assertTrue(delivered.indexOf("'A1T1'") < delivered.indexOf("'A2T2'"));
+        queue.dispose();
+    }
+
+    @Test
+    public void sameStartRangesAreDeliveredInOrder() {
+        List<Runnable> scheduled = new ArrayList<>();
+        List<String> scripts = new ArrayList<>();
+        WebviewEventQueue<Object> queue = newQueue(new AtomicReference<>(new Object()), new AtomicBoolean(), scheduled, scripts);
+        queue.enqueue("updateMessageRange", "first-correction", "1", "1", "1", "2");
+        queue.enqueue("updateMessageRange", "second-correction", "1", "1", "1", "3");
+        while (!scheduled.isEmpty()) {
+            scheduled.remove(0).run();
+        }
+        String delivered = String.join("\n", scripts);
+        assertTrue(delivered.contains("'first-correction'"));
+        assertTrue(delivered.contains("'second-correction'"));
+        assertTrue(delivered.indexOf("'first-correction'") < delivered.indexOf("'second-correction'"));
+        queue.dispose();
+    }
+
+    @Test
     public void streamEndDoesNotEvictTheBaselineNeededByAQueuedTail() {
         List<Runnable> scheduled = new ArrayList<>();
         List<String> scripts = new ArrayList<>();
@@ -778,6 +812,10 @@ public class WebviewEventQueueTest {
                         WebviewEventQueue.EventClass.SNAPSHOT_TAIL,
                         WebviewEventQueue.EventClass.LIFECYCLE),
                 WebviewEventQueue.EVENT_CLASSES.get("updateMessageTail"));
+        assertEquals(EnumSet.of(WebviewEventQueue.EventClass.SNAPSHOT,
+                        WebviewEventQueue.EventClass.SNAPSHOT_PATCH,
+                        WebviewEventQueue.EventClass.LIFECYCLE),
+                WebviewEventQueue.EVENT_CLASSES.get("updateMessageRange"));
 
         // Boundaries split a batch so the snapshot queued before them is delivered
         // first; they are also the recovery points allowed past the soft bound.

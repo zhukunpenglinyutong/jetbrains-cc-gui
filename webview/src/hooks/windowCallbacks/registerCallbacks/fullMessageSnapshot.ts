@@ -236,6 +236,9 @@ export function applyFullSnapshot(
   const { replayMessages, capturedReplay, isReplaySnapshot } = replay;
 
   setMessages(prev => {
+    // A full snapshot always reflects Java's complete list, whatever local
+    // rows (optimistic sends, stripped duplicates) the merge happens to keep.
+    ctx.appliedBaseline = { start: 0, end: backendMessages.length };
     const active = isActiveDispatch(ctx, dispatch);
     const prependedCount = getPrependedHistoryMessageCount(prev.length);
     const incoming = prependedCount > 0

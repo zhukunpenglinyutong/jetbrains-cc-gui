@@ -21,7 +21,7 @@ type PageOptions = Pick<UseWindowCallbacksOptions,
 export function registerHistoryPageCallbacks({
   currentProviderRef, currentSessionIdRef, turnIdCounterRef, isStreamingRef, streamingMessageIndexRef,
   messagesContainerRef, setMessages, setRestoredSessionTitle, addToast,
-}: PageOptions): () => void {
+}: PageOptions, resetAppliedBaseline?: () => void): () => void {
   const pendingCodexHistoryPages = new Map<string, {
     sessionId: string;
     mode: 'replace' | 'prepend';
@@ -255,7 +255,10 @@ export function registerHistoryPageCallbacks({
         ? storedPrependedCount
         : 0;
       const streamingIndexBeforePage = streamingMessageIndexRef.current;
-      if (pending.mode === 'replace') window.__messageBaseIndex = 0;
+      if (pending.mode === 'replace') {
+        window.__messageBaseIndex = 0;
+        resetAppliedBaseline?.();
+      }
       setMessages((prev) => {
         const next = pending.mode === 'replace'
           ? appendOptimisticMessageIfMissing(prev, pageMessages)

@@ -20,6 +20,12 @@ export function createSnapshotContext(
     nativeStreamingIndexes,
     fullSnapshotVersion: 0,
     pendingReplayTranscript: null as string | null,
+    /**
+     * Backend index range [start, end) the page currently reflects, tracked
+     * separately from the displayed rows: Codex drops duplicate tool-only rows
+     * and optimistic sends append rows Java has not counted yet.
+     */
+    appliedBaseline: null as { start: number; end: number } | null,
     setMessages: options.setMessages,
     isStreamingRef: options.isStreamingRef,
     streamingTurnIdRef: options.streamingTurnIdRef,
