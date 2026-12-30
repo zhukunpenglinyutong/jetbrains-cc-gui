@@ -68,6 +68,7 @@ export default function ProviderDialog({
     handleOpusModelChange,
     handleHaikuModelChange,
     handleJsonChange,
+    applyJson,
     handleSave,
   } = useProviderForm({ isOpen, provider, onClose, onSave });
 
@@ -119,6 +120,11 @@ export default function ProviderDialog({
 
           {showModelMappingSection && (
             <ModelMappingSection
+              key={provider?.id}
+              apiUrl={apiUrl}
+              apiKey={apiKey}
+              json={jsonError ? '' : jsonConfig}
+              applyJson={applyJson}
               fableModel={fableModel}
               sonnetModel={sonnetModel}
               opusModel={opusModel}

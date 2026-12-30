@@ -278,32 +278,27 @@ export function useProviderForm({ isOpen, provider, onClose, onSave }: UseProvid
     setActivePreset(detectMatchingPreset({ ANTHROPIC_BASE_URL: newApiUrl }));
   };
 
-  const handleHaikuModelChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const value = e.target.value;
+  const handleHaikuModelChange = (value: string) => {
     setHaikuModel(value);
     updateEnvField('ANTHROPIC_DEFAULT_HAIKU_MODEL', value);
   };
 
-  const handleFableModelChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const value = e.target.value;
+  const handleFableModelChange = (value: string) => {
     setFableModel(value);
     updateEnvField('ANTHROPIC_DEFAULT_FABLE_MODEL', value);
   };
 
-  const handleSonnetModelChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const value = e.target.value;
+  const handleSonnetModelChange = (value: string) => {
     setSonnetModel(value);
     updateEnvField('ANTHROPIC_DEFAULT_SONNET_MODEL', value);
   };
 
-  const handleOpusModelChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const value = e.target.value;
+  const handleOpusModelChange = (value: string) => {
     setOpusModel(value);
     updateEnvField('ANTHROPIC_DEFAULT_OPUS_MODEL', value);
   };
 
-  const handleJsonChange = (e: React.ChangeEvent<HTMLTextAreaElement>) => {
-    const newJson = e.target.value;
+  const applyJson = (newJson: string) => {
     setJsonConfig(newJson);
     
     try {
@@ -433,7 +428,8 @@ export function useProviderForm({ isOpen, provider, onClose, onSave }: UseProvid
     handleSonnetModelChange,
     handleOpusModelChange,
     handleHaikuModelChange,
-    handleJsonChange,
+    applyJson,
+    handleJsonChange: (e: React.ChangeEvent<HTMLTextAreaElement>) => applyJson(e.target.value),
     handleSave,
   };
 }
