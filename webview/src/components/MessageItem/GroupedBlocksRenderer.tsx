@@ -7,7 +7,7 @@ import { RequestRecords, type RequestSlot, type RowRequests } from '../RequestJo
 import { ProviderNotConfiguredCard } from './ProviderNotConfiguredCard';
 import { ErrorDiagnosticCard } from './ErrorDiagnosticCard';
 import type { DiagnosticPattern } from '../../utils/errorMatcher';
-import { AgentGroupBlock, EditToolBlock } from '../toolBlocks';
+import { AgentGroupBlock, EditToolBlock, GenericToolBlock } from '../toolBlocks';
 import { InlineActivity } from './InlineActivity';
 import { ContentBlockRenderer } from './ContentBlockRenderer';
 import { groupSlotIndex, type GroupedBlock, type ToolBlock } from './groupBlocks';
@@ -96,6 +96,11 @@ const GroupedBlockView = memo(function GroupedBlockView({
   } else if (grouped.type === 'activity') {
     content = <InlineActivity groupKey={groupKey} group={grouped} messageIndex={messageIndex} findToolResult={findToolResult}
       t={t} autoOpen={autoOpen} live={live} />;
+  } else if (grouped.type === 'single' && grouped.taskAction !== undefined && grouped.block.type === 'tool_use') {
+    const { block, taskAction } = grouped;
+    content = <GenericToolBlock name={block.name} input={block.input} toolId={block.id} live={live}
+      title={taskAction ? t(`chat.backgroundTaskActions.${taskAction}`, { defaultValue: taskAction }) : t('chat.backgroundTasksTitle')}
+      result={findToolResult(block.id, messageIndex, block)} />;
   } else if (grouped.type === 'single') {
     const blockIndex = grouped.originalIndex;
     content = (

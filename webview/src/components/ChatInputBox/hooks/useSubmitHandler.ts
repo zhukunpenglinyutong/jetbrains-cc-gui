@@ -6,6 +6,7 @@ import type { Attachment, ChatInputBoxProps, ReasoningEffort, QueueMessageMetada
 import type { Dispatch, SetStateAction } from 'react';
 import { isCodexEffortIndependentCommand, parseCodexCommand } from '../../../hooks/codexCommandDispatcher';
 import { getCodexReasoningCapabilities, isCodexUltraCapabilityUnconfirmed } from '../../../utils/codexReasoningCapabilities';
+import { getCodexSupplierSwitchPending } from '../../../utils/codexSupplierSwitch';
 import { getSessionTransitionPending, getTranscriptIdentity, isTabRecoveryPending } from '../../../utils/sessionTransitionState';
 import { REVIEW_OPEN } from '../../../utils/markdownReviewMessage';
 import { REVIEW_MESSAGE_MAX_CHARS } from '../../../utils/markdownReviewLimits';
@@ -116,6 +117,10 @@ export function useSubmitHandler({
     const cleanContent = content.replace(/[\u200B-\u200D\uFEFF]/g, '').trim();
 
     const command = currentProvider === 'codex' ? parseCodexCommand(cleanContent) : null;
+    if (currentProvider === 'codex' && getCodexSupplierSwitchPending() && !isCodexEffortIndependentCommand(command)) {
+      addToast?.(t('chat.codexSupplierSwitchPending'), 'info');
+      return;
+    }
     // Native controls have their own backend capability/access gate. Waiting
     // for SDK discovery here can swallow /compact during a provider switch.
     const isCodexControl = ['compact', 'review', 'diff', 'approvals'].includes(command?.kind ?? '');

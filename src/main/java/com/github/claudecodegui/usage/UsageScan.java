@@ -71,7 +71,7 @@ final class UsageScan {
                 send("busy", true);
                 return;
             }
-            // v3: cached totals include prices, so rebuild them with the Claude 5.5 and 5.6 rates.
+            // The database version tracks schema changes. Pricing changes invalidate individual cursors.
             Path path = dir.resolve("usage-v3.db");
             try {
                 sync(path, only, requested);
@@ -165,7 +165,7 @@ final class UsageScan {
                     continue;
                 }
                 UsageCache.Cursor prior = previous.remove(f.id);
-                if (prior == null || !prior.identity().equals(f.identity) || prior.size() != f.size ||
+                if (prior == null || !prior.matches(f.identity) || prior.size() != f.size ||
                         !prior.modified().equals(f.modified) || !prior.complete()) {
                     work.add(new Work(f, prior));
                     p.total++;
@@ -331,7 +331,7 @@ final class UsageScan {
             if (f.path.toString().endsWith(".jsonl")) {
                 try (FileChannel channel = FileChannel.open(f.path, READ, NOFOLLOW_LINKS)) {
                     UsageCache.Cursor prior = work.prior;
-                    boolean resume = prior != null && prior.identity().equals(f.identity) && prior.offset() <= f.size &&
+                    boolean resume = prior != null && prior.matches(f.identity) && prior.offset() <= f.size &&
                             (f.size>prior.size() || prior.offset()<prior.size() && prior.modified().equals(f.modified)) &&
                             signature(channel, prior.offset()).equals(prior.signature());
                     if (!resume && prior != null) {
@@ -388,7 +388,8 @@ final class UsageScan {
                 if (!stat(f.path).equals(f)) {
                     throw new IOException();
                 }
-                cache.save(f.id, source, new UsageCache.Cursor(f.identity, f.size, f.modified, f.size,"", new UsageParser(), true));
+                cache.save(f.id, source, new UsageCache.Cursor(f.identity, f.size, f.modified, f.size, "",
+                        new UsageParser(), true, UsageCache.PRICING_VERSION));
             }
             success = true;
         } catch (CancellationException e) {
@@ -481,7 +482,8 @@ final class UsageScan {
         if (!after.identity.equals(f.identity) || after.size<f.size || after.size == f.size && !after.modified.equals(f.modified)) {
             throw new IOException();
         }
-        cache.save(f.id, s, new UsageCache.Cursor(f.identity, f.size, f.modified, offset, signature(channel, offset), parser, complete));
+        cache.save(f.id, s, new UsageCache.Cursor(f.identity, f.size, f.modified, offset, signature(channel, offset),
+                parser, complete, UsageCache.PRICING_VERSION));
     }
 
     // Sample the old prefix at both boundaries before accepting an append.

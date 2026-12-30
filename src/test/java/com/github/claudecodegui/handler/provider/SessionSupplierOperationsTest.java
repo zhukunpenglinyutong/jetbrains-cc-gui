@@ -1,6 +1,7 @@
 package com.github.claudecodegui.handler.provider;
 
 import com.github.claudecodegui.handler.core.HandlerContext;
+import com.github.claudecodegui.provider.codex.CodexSDKBridge;
 import com.github.claudecodegui.session.ClaudeSession;
 import com.github.claudecodegui.settings.CodemossSettingsService;
 import com.github.claudecodegui.settings.ProviderManager;
@@ -11,6 +12,10 @@ import org.junit.Test;
 import java.util.List;
 import java.util.ArrayList;
 import java.util.Map;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.Assert.assertEquals;
@@ -152,14 +157,139 @@ public class SessionSupplierOperationsTest {
         assertEquals(0, fixture.reply.get().getAsJsonObject("modelMappingEnv").size());
     }
 
+    @Test
+    public void codexChecksEvenTheGlobalDefaultAndPinsTheCurrentTurnUntilCompletion() throws Exception {
+        var bridge = new ValidationBridge();
+        Fixture fixture = new Fixture(bridge);
+        fixture.settings.active = fixture.settings.b;
+        var state = fixture.session.getState();
+        state.beginTurn();
+        fixture.operations.handle(fixture.request("b").toString(), true);
+        assertEquals("b", bridge.target);
+        assertEquals(state.getRuntimeSessionEpoch(), bridge.epoch);
+        assertEquals("a", state.getSupplierId("codex"));
+        assertEquals(0, fixture.persisted.get());
+        bridge.check.complete(JsonParser.parseString("{\"supported\":true}").getAsJsonObject());
+        JsonObject reply = fixture.deferred.get(5, TimeUnit.SECONDS);
+        assertFalse(reply.has("error"));
+        assertEquals("b", reply.get("supplierId").getAsString());
+        assertEquals("a", reply.get("activeSupplierId").getAsString());
+        assertEquals("b", state.getSupplierId("codex"));
+        assertEquals(1, fixture.persisted.get());
+        assertFalse(reply.toString().contains("secret-fixture"));
+    }
+
+    @Test
+    public void codexRejectsMissingInvalidOrNegativeEvidenceWithoutForwardingDiagnostics() throws Exception {
+        for (String code : List.of("CODEX_PROVIDER_SWITCH_UNSUPPORTED", "CODEX_PROVIDER_HEADERS_CONFLICT",
+                "secret-fixture", "malformed", "timeout")) {
+            var bridge = new ValidationBridge();
+            Fixture fixture = new Fixture(bridge);
+            fixture.operations.handle(fixture.request("b").toString(), true);
+            if ("timeout".equals(code)) {
+                bridge.check.completeExceptionally(new TimeoutException("secret-fixture"));
+            } else {
+                JsonObject result = new JsonObject();
+                if ("malformed".equals(code)) {
+                    result.addProperty("supported", "true");
+                } else {
+                    result.addProperty("supported", false);
+                    result.addProperty("errorCode", code);
+                }
+                bridge.check.complete(result);
+            }
+            JsonObject reply = fixture.deferred.get(5, TimeUnit.SECONDS);
+            assertTrue(reply.has("error"));
+            assertFalse(reply.toString().contains("secret-fixture"));
+            assertEquals(code.startsWith("CODEX_") ? code : "CODEX_PROVIDER_CHECK_FAILED", reply.get("errorCode").getAsString());
+            assertEquals("a", fixture.session.getState().getSupplierId("codex"));
+            assertEquals(0, fixture.persisted.get());
+        }
+    }
+
+    @Test
+    public void codexCannotApplyLateSuccessToAChangedBindingOrUnavailableSupplier() throws Exception {
+        for (String changed : List.of("epoch", "thread", "supplier", "provider", "settings", "session")) {
+            var bridge = new ValidationBridge();
+            Fixture fixture = new Fixture(bridge);
+            fixture.operations.handle(fixture.request("b").toString(), true);
+            var state = fixture.session.getState();
+            switch (changed) {
+                case "epoch" -> state.rotateRuntimeSessionEpoch();
+                case "thread" -> state.setRestoredSessionId("different");
+                case "supplier" -> state.setSupplierId("codex", "newer");
+                case "provider" -> state.setProvider("claude");
+                case "settings" -> fixture.settings.providers.remove(fixture.settings.b);
+                case "session" -> fixture.context.setSession(null);
+            }
+            bridge.check.complete(JsonParser.parseString("{\"supported\":true}").getAsJsonObject());
+            assertTrue(changed, fixture.deferred.get(5, TimeUnit.SECONDS).has("error"));
+            assertEquals(changed, "supplier".equals(changed) ? "newer" : "a", state.getSupplierId("codex"));
+            assertEquals(0, fixture.persisted.get());
+        }
+    }
+
+    @Test
+    public void onlyAnIdleNewCodexChatCanChangeSuppliersWithoutCheckingAThread() {
+        Fixture fixture = new Fixture();
+        var state = fixture.session.getState();
+        state.setProvider("codex");
+        state.setSupplierId("codex", "a");
+        fixture.operations.handle(fixture.request("b").toString(), true);
+        assertEquals("b", state.getSupplierId("codex"));
+        state.beginTurn();
+        fixture.operations.handle(fixture.request("a").toString(), true);
+        assertEquals("CODEX_PROVIDER_CHECK_FAILED", fixture.reply.get().get("errorCode").getAsString());
+        assertEquals("b", state.getSupplierId("codex"));
+        state.setSessionId("root");
+        fixture.operations.handle(fixture.request("a").toString(), true);
+        assertEquals("CODEX_PROVIDER_CHECK_FAILED", fixture.reply.get().get("errorCode").getAsString());
+        assertEquals("b", state.getSupplierId("codex"));
+        assertEquals(1, fixture.persisted.get());
+    }
+
+    private static final class ValidationBridge extends CodexSDKBridge {
+        private final CompletableFuture<JsonObject> check = new CompletableFuture<>();
+        private String target;
+        private String epoch;
+        private Object lock;
+
+        @Override
+        public CompletableFuture<JsonObject> validateSupplier(String channelId, String sessionEpoch, String threadId,
+                                                               String cwd, String supplierId) {
+            assertFalse(Thread.holdsLock(lock));
+            assertEquals("root", threadId);
+            assertEquals("/project", cwd);
+            this.target = supplierId;
+            this.epoch = sessionEpoch;
+            return check;
+        }
+    }
+
     private static final class Fixture {
         private final FakeSettings settings = new FakeSettings();
         private final ClaudeSession session = new ClaudeSession(null, null, null, Map.of());
         private final AtomicReference<JsonObject> reply = new AtomicReference<>();
         private final SessionSupplierOperations operations;
 
+        private final CompletableFuture<JsonObject> deferred = new CompletableFuture<>();
+        private final AtomicInteger persisted = new AtomicInteger();
+        private final HandlerContext context;
+
         private Fixture() {
-            HandlerContext context = new HandlerContext(null, null, null, settings, new HandlerContext.JsCallback() {
+            this(null);
+        }
+
+        private Fixture(ValidationBridge bridge) {
+            context = new HandlerContext(null, null, bridge, settings, new HandlerContext.JsCallback() {
+                @Override
+                public HandlerContext.JsSender captureJavaScriptExecutor() {
+                    return script -> {
+                        String payload = script.substring(script.indexOf("('") + 1, script.lastIndexOf("')") + 1);
+                        return deferred.complete(JsonParser.parseString(JsonParser.parseString(payload).getAsString()).getAsJsonObject());
+                    };
+                }
+
                 @Override
                 public void callJavaScript(String functionName, String... args) {
                     assertEquals("window.onSessionSuppliers", functionName);
@@ -172,13 +302,20 @@ public class SessionSupplierOperationsTest {
                 }
             });
             context.setSession(session);
+            context.setSessionPreferencesChanged(persisted::incrementAndGet);
             session.getState().setSupplierId("claude", "a");
+            if (bridge != null) {
+                session.getState().setProvider("codex");
+                session.getState().setSupplierId("codex", "a");
+                session.setSessionInfo("root", "/project");
+                bridge.lock = session.getState().getMessageStateLock();
+            }
             operations = new SessionSupplierOperations(context);
         }
 
         private JsonObject request(String supplier) {
             JsonObject request = new JsonObject();
-            request.addProperty("provider", "claude");
+            request.addProperty("provider", session.getProvider());
             request.addProperty("requestId", "fixture-request");
             request.addProperty("supplierId", supplier);
             request.addProperty("sessionId", session.getSessionId());

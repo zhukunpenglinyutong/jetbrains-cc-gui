@@ -298,6 +298,9 @@ test('two PI turns stream to their own daemon requests and queued Stop suppresse
       }
     }
     assert.equal(daemon.messages.some(message => message.id === 'cancel' && message.line?.includes('[CONTENT_DELTA]')), false);
+    // Let the daemon reap the persistent peer before removing its working directory.
+    daemon.write({ id: 'close', method: 'shutdown' });
+    await daemon.waitFor(message => message.id === 'close' && message.done);
   } finally {
     await daemon.cleanup();
   }

@@ -45,6 +45,26 @@ public class ClaudeTaskEventTest {
         assertNull(ClaudeChatWindow.taskEventPayload(original, data));
     }
 
+    /** A reopened agy conversation cannot receive task state from its former process. */
+    @Test
+    public void geminiSnapshotsRequireProviderSessionAndEpoch() {
+        ClaudeSession session = open("shared");
+        JsonObject data = event();
+        data.getAsJsonObject("taskEvent").addProperty("subtype", "gemini_background_tasks_changed");
+        data.addProperty("runtimeSessionEpoch", session.getRuntimeSessionEpoch());
+        assertNull(ClaudeChatWindow.taskEventPayload(session, data));
+        session.setProvider("gemini");
+        data.addProperty("runtimeSessionEpoch", session.getRuntimeSessionEpoch());
+        assertEquals(data.get("taskEvent").toString(), ClaudeChatWindow.taskEventPayload(session, data));
+        data.addProperty("sessionId", "another");
+        assertNull(ClaudeChatWindow.taskEventPayload(session, data));
+        data.addProperty("sessionId", "shared");
+        data.addProperty("runtimeSessionEpoch", "retired");
+        assertNull(ClaudeChatWindow.taskEventPayload(session, data));
+        data.remove("runtimeSessionEpoch");
+        assertNull(ClaudeChatWindow.taskEventPayload(session, data));
+    }
+
     @Test
     public void invalidEpochOrMissingTaskCannotBeForwarded() {
         ClaudeSession original = open("shared");

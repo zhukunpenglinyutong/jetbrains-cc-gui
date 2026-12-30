@@ -8,7 +8,7 @@ import com.github.claudecodegui.settings.CodemossSettingsService;
 import com.github.claudecodegui.provider.common.SDKResult;
 import com.github.claudecodegui.provider.claude.ClaudePlanUsageService;
 import com.github.claudecodegui.util.TokenUsageUtils;
-import com.github.claudecodegui.util.UsageCostCalculator;
+import com.github.claudecodegui.provider.pricing.ClaudePricingTable;
 import com.google.gson.Gson;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
@@ -19,7 +19,9 @@ import com.intellij.openapi.project.Project;
 import com.intellij.util.concurrency.AppExecutorUtil;
 
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 
@@ -41,6 +43,8 @@ public class ClaudeMessageHandler implements MessageCallback {
     private final ReplayDeduplicator replayDedup = new ReplayDeduplicator();
     private final Gson gson;
     private final CodemossSettingsService settingsService;
+    // The SDK can emit a snapshot for every tool block with the same request ID.
+    private final Map<String, JsonObject> requestUsage = new HashMap<>();
 
     // Content accumulator for the current assistant message
     private final StringBuilder assistantContent = new StringBuilder();
@@ -626,39 +630,16 @@ public class ClaudeMessageHandler implements MessageCallback {
                 return;
             }
 
-            // Extract uuid (used for rewind functionality)
-            String uuid = userMsg.has("uuid") ? userMsg.get("uuid").getAsString() : null;
-            if (uuid == null) {
-                LOG.debug("User message from SDK has no uuid, skipping update");
-                return;
-            }
-
             String userText = messageParser.extractMessageContent(userMsg);
             if (userText == null || userText.isEmpty()) {
                 LOG.debug("User message from SDK has no text content, skipping uuid patch");
                 return;
             }
 
-            // Find the latest unresolved matching user message and patch its uuid.
-            List<Message> messages = state.getMessagesReference();
-            for (int i = messages.size() - 1; i >= 0; i--) {
-                Message msg = messages.get(i);
-                if (msg.type != Message.Type.USER) {
-                    continue;
-                }
-                if (!userText.equals(msg.content)) {
-                    continue;
-                }
-                if (msg.raw == null) {
-                    msg.raw = new JsonObject();
-                }
-                if (msg.raw.has("uuid") && !msg.raw.get("uuid").isJsonNull()) {
-                    continue;
-                }
-                msg.raw.addProperty("uuid", uuid);
-                LOG.info("Updated user message with uuid: " + uuid);
-                callbackHandler.notifyUserMessageUuidPatched(msg.content != null ? msg.content : "", uuid);
-                break;
+            ClaudeSession.UserUuidPatch patch = ClaudeSession.patchUserPromptUuid(
+                    this.state.getMessagesReference(), userText, userMsg, this.clientMessageId);
+            if (patch != null) {
+                this.callbackHandler.notifyUserMessageUuidPatched(patch.content(), patch.uuid(), patch.clientMessageId());
             }
         } catch (Exception e) {
             LOG.warn("Failed to parse user message from SDK: " + e.getMessage());
@@ -878,9 +859,11 @@ public class ClaudeMessageHandler implements MessageCallback {
                 // Distinct from message.usage below, which tracks per-call context occupancy
                 // for the status bar and must keep its semantics.
                 resultOwner.raw.add("turnUsage", turnUsage.deepCopy());
-                Double turnCostUsd = UsageCostCalculator.calculateTurnCostUsd(state.getProvider(), turnUsage, pricingModel);
+                Double turnCostUsd = ClaudePricingTable.calculateTurnCostUsd(pricingModel, turnUsage, requestUsage.values());
                 if (turnCostUsd != null) {
                     resultOwner.raw.addProperty("turnCostUsd", turnCostUsd);
+                } else {
+                    resultOwner.raw.remove("turnCostUsd");
                 }
 
                 // Fallback: only update usage from result if no usage was received via [USAGE] tag or assistant message
@@ -1289,6 +1272,9 @@ public class ClaudeMessageHandler implements MessageCallback {
         if (content == null || content.isEmpty() || !content.startsWith("{")) { return; }
         try {
             JsonObject usageJson = gson.fromJson(content, JsonObject.class);
+            if (usageJson.remove("message_id") instanceof JsonPrimitive id && id.isString() && !id.getAsString().isBlank()) {
+                requestUsage.put(id.getAsString(), usageJson);
+            }
             int usedTokens = TokenUsageUtils.extractContextTokens(usageJson, state.getProvider());
             int maxTokens = currentContextLimit();
             ClaudeNotifier.setTokenUsage(project, usedTokens, maxTokens);

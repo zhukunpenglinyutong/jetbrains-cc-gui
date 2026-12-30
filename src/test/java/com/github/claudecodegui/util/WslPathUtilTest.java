@@ -10,16 +10,25 @@ import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.util.Comparator;
 
+import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
 /**
- * Regression coverage for {@link WslPathUtil#isPathWithinDirectory(String, String)}.
+ * Regression coverage for native path identity and project boundaries.
  * The project-boundary check gates auto-approval of edits, so on native POSIX systems it
  * MUST resolve symlinks via getCanonicalPath — a lexical-only check would let a symlink
  * inside the project escape the boundary and silently auto-approve writes outside it.
  */
 public class WslPathUtilTest {
+
+    @Test
+    public void vfsPathsOnlyConvertNativeDirectorySeparators() {
+        String name = "dir\\name.ts";
+        assertEquals(File.separatorChar == '\\' ? "dir/name.ts" : name, WslPathUtil.toVfsPath(name));
+        Path absolute = Path.of(name).toAbsolutePath();
+        assertEquals(absolute, Path.of(WslPathUtil.toVfsPath(absolute.toString())));
+    }
 
     @Test
     public void symlinkEscapingProjectIsRejectedOnNativePosix() throws IOException {

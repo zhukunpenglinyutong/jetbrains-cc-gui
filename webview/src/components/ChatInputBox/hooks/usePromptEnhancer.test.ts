@@ -9,7 +9,7 @@ describe('applyEnhancedPromptPayload', () => {
 
     applyEnhancedPromptPayload(
       { success: true, enhancedPrompt: 'partial text', done: false },
-      { setEnhancedPrompt, setIsEnhancing }
+      { setEnhancedPrompt, setFeedback: vi.fn(), setIsEnhancing }
     );
 
     expect(setEnhancedPrompt).toHaveBeenCalledWith('partial text');
@@ -22,7 +22,7 @@ describe('applyEnhancedPromptPayload', () => {
 
     applyEnhancedPromptPayload(
       { success: true, enhancedPrompt: 'final text', done: true },
-      { setEnhancedPrompt, setIsEnhancing }
+      { setEnhancedPrompt, setFeedback: vi.fn(), setIsEnhancing }
     );
 
     expect(setEnhancedPrompt).toHaveBeenCalledWith('final text');
@@ -35,7 +35,7 @@ describe('applyEnhancedPromptPayload', () => {
 
     applyEnhancedPromptPayload(
       { success: true, enhancedPrompt: 'legacy final' },
-      { setEnhancedPrompt, setIsEnhancing }
+      { setEnhancedPrompt, setFeedback: vi.fn(), setIsEnhancing }
     );
 
     expect(setEnhancedPrompt).toHaveBeenCalledWith('legacy final');
@@ -46,12 +46,14 @@ describe('applyEnhancedPromptPayload', () => {
     const setEnhancedPrompt = vi.fn();
     const setIsEnhancing = vi.fn();
 
+    const setFeedback = vi.fn();
     applyEnhancedPromptPayload(
       { success: false, error: 'SDK missing', done: true },
-      { setEnhancedPrompt, setIsEnhancing }
+      { setEnhancedPrompt, setFeedback, setIsEnhancing }
     );
 
-    expect(setEnhancedPrompt).toHaveBeenCalledWith('SDK missing');
+    expect(setEnhancedPrompt).toHaveBeenCalledWith('');
+    expect(setFeedback).toHaveBeenCalledWith({ kind: 'error', message: 'SDK missing' });
     expect(setIsEnhancing).toHaveBeenCalledWith(false);
   });
 
@@ -69,7 +71,7 @@ describe('applyEnhancedPromptPayload', () => {
         model: 'claude-sonnet-4-6',
         resolutionSource: 'auto',
       },
-      { setEnhancedPrompt, setIsEnhancing, setUsageInfo }
+      { setEnhancedPrompt, setFeedback: vi.fn(), setIsEnhancing, setUsageInfo }
     );
 
     expect(setEnhancedPrompt).not.toHaveBeenCalled();
@@ -92,7 +94,7 @@ describe('applyEnhancedPromptPayload', () => {
         model: 'gpt-5.5',
         resolutionSource: 'weird',
       },
-      { setEnhancedPrompt: vi.fn(), setIsEnhancing: vi.fn(), setUsageInfo }
+      { setEnhancedPrompt: vi.fn(), setFeedback: vi.fn(), setIsEnhancing: vi.fn(), setUsageInfo }
     );
     expect(setUsageInfo).toHaveBeenCalledWith({
       provider: 'codex',
@@ -103,6 +105,12 @@ describe('applyEnhancedPromptPayload', () => {
 });
 
 describe('usePromptEnhancer', () => {
+  const sentRequest = () => {
+    const message = vi.mocked(window.sendToJava!).mock.lastCall![0];
+    expect(message).toMatch(/^enhance_prompt:/);
+    return JSON.parse(message.slice('enhance_prompt:'.length));
+  };
+
   beforeEach(() => {
     window.sendToJava = vi.fn();
   });
@@ -125,9 +133,12 @@ describe('usePromptEnhancer', () => {
       result.current.handleEnhancePrompt();
     });
 
-    expect(window.sendToJava).toHaveBeenCalledWith(
-      'enhance_prompt:{"prompt":"Please refactor this module","chatProvider":"opencode","chatModel":"opencode/deepseek-v4-flash-free"}'
-    );
+    expect(sentRequest()).toEqual({
+      requestId: expect.any(String),
+      prompt: 'Please refactor this module',
+      chatProvider: 'opencode',
+      chatModel: 'opencode/deepseek-v4-flash-free',
+    });
     expect(result.current.usageInfo).toBeNull();
   });
 
@@ -146,9 +157,7 @@ describe('usePromptEnhancer', () => {
       result.current.handleEnhancePrompt();
     });
 
-    expect(window.sendToJava).toHaveBeenCalledWith(
-      'enhance_prompt:{"prompt":"hello"}'
-    );
+    expect(sentRequest()).toEqual({ requestId: expect.any(String), prompt: 'hello' });
   });
 
   it('streams partial text then finalizes on done', () => {
@@ -167,6 +176,7 @@ describe('usePromptEnhancer', () => {
 
     act(() => {
       window.updateEnhancedPrompt?.(JSON.stringify({
+        requestId: sentRequest().requestId,
         success: true,
         enhancedPrompt: 'Hel',
         done: false,
@@ -177,6 +187,7 @@ describe('usePromptEnhancer', () => {
 
     act(() => {
       window.updateEnhancedPrompt?.(JSON.stringify({
+        requestId: sentRequest().requestId,
         success: true,
         enhancedPrompt: 'Hello world',
         done: true,
@@ -184,6 +195,41 @@ describe('usePromptEnhancer', () => {
     });
     expect(result.current.enhancedPrompt).toBe('Hello world');
     expect(result.current.isEnhancing).toBe(false);
+  });
+
+  it.each([true, false])('ignores a superseded final callback (success=%s)', (success) => {
+    const editableRef = { current: document.createElement('div') };
+    const getTextContent = vi.fn().mockReturnValueOnce('Prompt A').mockReturnValueOnce('Prompt B');
+    const { result } = renderHook(() => usePromptEnhancer({
+      editableRef,
+      getTextContent,
+      setHasContent: vi.fn(),
+    }));
+
+    act(() => result.current.handleEnhancePrompt());
+    const first = sentRequest().requestId;
+    act(() => result.current.handleCloseEnhancerDialog());
+    act(() => result.current.handleEnhancePrompt());
+    const second = sentRequest().requestId;
+    expect(first).not.toBe(second);
+
+    act(() => window.updateEnhancedPrompt?.(JSON.stringify({
+      requestId: second, done: false, success: true, enhancedPrompt: 'B preview',
+    })));
+    act(() => window.updateEnhancedPrompt?.(JSON.stringify({
+      requestId: first, done: true, success,
+      enhancedPrompt: success ? 'A final' : '',
+      error: success ? undefined : 'Cancelled',
+    })));
+    expect(result.current.enhancedPrompt).toBe('B preview');
+    expect(result.current.feedback).toBeNull();
+    expect(result.current.isEnhancing).toBe(true);
+
+    act(() => window.updateEnhancedPrompt?.(JSON.stringify({
+      requestId: second, done: true, success: true, enhancedPrompt: 'B final',
+    })));
+    act(() => result.current.handleUseEnhancedPrompt());
+    expect(editableRef.current.innerText).toBe('B final');
   });
 
   it('captures usage meta while still enhancing', () => {
@@ -201,6 +247,7 @@ describe('usePromptEnhancer', () => {
 
     act(() => {
       window.updateEnhancedPrompt?.(JSON.stringify({
+        requestId: sentRequest().requestId,
         success: true,
         enhancedPrompt: '',
         done: false,

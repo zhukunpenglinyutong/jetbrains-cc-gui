@@ -59,7 +59,7 @@ interface Window {
   /**
    * Patch a single message UUID without re-sending the full message list.
    */
-  patchMessageUuid?: (content: string, uuid: string) => void;
+  patchMessageUuid?: (content: string, uuid: string, clientMessageId?: string) => void;
 
   /**
    * Update status message

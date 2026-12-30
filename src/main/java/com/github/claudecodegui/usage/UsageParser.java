@@ -28,17 +28,25 @@ final class UsageParser {
                     Math.max(0, read-t.read), Math.max(0, write-t.write), Math.max(0, reasoning-t.reasoning));
         }
     }
-    record Entry(String key, long time, String model, String project, Tokens tokens, boolean chat, boolean reasoningKnown) {}
+    // Billing metadata stays separate from Tokens, which also participates in the deduplication key.
+    record Entry(String key, long time, String model, String project, Tokens tokens, boolean chat, boolean reasoningKnown,
+                 Boolean fast, long hourWrites) {
+        Entry(String key, long time, String model, String project, Tokens tokens, boolean chat, boolean reasoningKnown) {
+            this(key, time, model, project, tokens, chat, reasoningKnown, null, 0);
+        }
+    }
 
     // Only these fields survive the JSON reader. In particular skipValue consumes
     // code, prompts, images and tool results without building strings for them.
     private static final Set<String> OBJECTS = Set.of("payload", "message", "info", "usage", "tokens",
             "last_token_usage", "total_token_usage", "output_tokens_details", "data", "source", "config",
-            "header", "cache", "time", "path", "collaboration_mode", "settings", "base_instructions", "provenance");
+            "header", "cache", "time", "path", "collaboration_mode", "settings", "base_instructions", "provenance",
+            "cache_creation");
     private static final Set<String> FIELDS = Set.of("type", "model", "modelID", "model_name", "id", "uuid",
             "turn_id", "timestamp", "time", "created", "created_at", "cwd", "role", "isMeta", "isSeeded",
             "seedLength", "seq", "inherited", "step_index", "input_tokens", "output_tokens", "cached_input_tokens",
             "cache_read_input_tokens", "cache_creation_input_tokens", "cache_write_input_tokens",
+            "ephemeral_1h_input_tokens", "service_tier", "serviceTier", "speed",
             "reasoning_output_tokens", "thinking_tokens", "reasoning_tokens", "inputTokens", "outputTokens",
             "reasoningTokens", "cacheReadTokens", "cacheWriteTokens", "input", "cached", "output", "tool",
             "thoughts", "read", "write", "reasoning", "total", "requestId", "sessionId");
@@ -114,6 +122,9 @@ final class UsageParser {
                     }
                     r.skipValue();
                 }
+            } else if (token == JsonToken.NULL && (key.equals("service_tier") || key.equals("serviceTier"))) {
+                r.nextNull();
+                out.put(prefix + key, "default");
             } else if (FIELDS.contains(key) && (token == JsonToken.STRING || token == JsonToken.NUMBER || token == JsonToken.BOOLEAN)) {
                 String value = token == JsonToken.BOOLEAN ? Boolean.toString(r.nextBoolean()) : r.nextString();
                 if (value.length() <= 2048) {
@@ -128,6 +139,7 @@ final class UsageParser {
 
     // This state is checkpointed at a complete line boundary, never the raw row.
     String currentModel = "";
+    boolean turnFast;
     String currentProject = "";
     String session = "";
     List<Tokens> heads = new ArrayList<>();
@@ -142,6 +154,17 @@ final class UsageParser {
         }
         return "";
     }
+
+    private static boolean codexFast(Map<String,String> m, boolean fallback, String... prefixes) {
+        for (String prefix : prefixes) {
+            String tier = first(m, prefix + "service_tier", prefix + "serviceTier", prefix + "speed");
+            if (!tier.isEmpty()) {
+                return "fast".equalsIgnoreCase(tier) || "priority".equalsIgnoreCase(tier);
+            }
+        }
+        return fallback;
+    }
+
     private static long num(Map<String,String> m, String key) {
         try {
             String raw = m.get(key);
@@ -164,7 +187,10 @@ final class UsageParser {
     private static Tokens usage(Map<String, String> m, String p, boolean codex) {
         long input = num(m, p + "input_tokens");
         long output = num(m, p + "output_tokens");
-        long read = num(m, p + (codex ? "cached_input_tokens" : "cache_read_input_tokens"));
+        long read = num(m, p + "cache_read_input_tokens");
+        if (codex && !m.containsKey(p + "cache_read_input_tokens")) {
+            read = num(m, p + "cached_input_tokens");
+        }
         long write = Math.max(num(m, p + "cache_creation_input_tokens"), num(m, p + "cache_write_input_tokens"));
         long think = Math.min(output, codex ? num(m, p + "reasoning_output_tokens") :
                 Math.max(num(m, p + "output_tokens_details.thinking_tokens"), num(m, p + "output_tokens_details.reasoning_tokens")));
@@ -216,11 +242,16 @@ final class UsageParser {
         long at = time(first(m,"timestamp","time","data.time","data.timestamp","time.created","created_at"));
         String id = first(m,"message.id","uuid","id","requestId");
         boolean chat = false;
+        Boolean fast = null;
+        long hourWrites = 0;
         Tokens t = Tokens.ZERO;
         switch (source) {
             case Codex -> {
                 if ("session_meta".equals(type)) {
                     session = hash(first(m,"payload.id"));
+                }
+                if ("session_meta".equals(type) || "turn_context".equals(type)) {
+                    turnFast = codexFast(m, false, "payload.", "payload.collaboration_mode.settings.", "");
                 }
                 if (!"event_msg".equals(type)) {
                     return null;
@@ -233,6 +264,8 @@ final class UsageParser {
                         return null;
                     }
                     t = delta(total, usage(m,"payload.info.last_token_usage.", true));
+                    fast = codexFast(m, turnFast, "payload.info.last_token_usage.", "payload.info.", "payload.", "",
+                            "payload.info.total_token_usage.");
                     id = at + ":" + total + ":" + t;
                 } else {
                     id = first(m,"payload.turn_id","turn_id","id");
@@ -244,8 +277,15 @@ final class UsageParser {
             case Claude -> {
                 chat = !subagent && type.equals("user") && m.containsKey("text") && !"true".equals(m.get("isMeta"));
                 if (type.equals("assistant") || "assistant".equals(m.get("message.role"))) {
-                    t = usage(m, m.containsKey("message.usage.input_tokens") || m.containsKey("message.usage.output_tokens") ?
-                            "message.usage." : "usage.", false);
+                    String p = m.containsKey("message.usage.input_tokens") || m.containsKey("message.usage.output_tokens") ?
+                            "message.usage." : "usage.";
+                    t = usage(m, p, false);
+                    fast = switch (first(m, p + "speed", "message.speed", "speed")) {
+                        case "fast" -> true;
+                        case "standard" -> false;
+                        default -> null;
+                    };
+                    hourWrites = Math.min(t.write(), num(m, p + "cache_creation.ephemeral_1h_input_tokens"));
                 }
             }
             case DSH -> {
@@ -311,6 +351,6 @@ final class UsageParser {
             case Gemini -> m.containsKey("tokens.thoughts");
             case OpenCode -> m.containsKey("tokens.reasoning");
         };
-        return new Entry(hash(source + ":" + chat + ":" + id), at, currentModel, currentProject, t, chat, known);
+        return new Entry(hash(source + ":" + chat + ":" + id), at, currentModel, currentProject, t, chat, known, fast, hourWrites);
     }
 }

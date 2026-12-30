@@ -413,7 +413,11 @@ public class ClaudeSDKToolWindow implements ToolWindowFactory, DumbAware {
             public void contentAdded(@NotNull ContentManagerEvent event) {
                 updateTabCloseableState(contentManager);
                 TabStateService tabStateService = TabStateService.getInstance(project);
-                tabStateService.saveTabCount(contentManager.getContentCount());
+                ClaudeChatWindow window = contentToWindowMap.get(event.getContent());
+                // Restored and reattached windows bind before addContent. New windows
+                // bind afterwards, once we have made room for their first snapshot.
+                tabStateService.onTabAdded(contentManager.getIndexOfContent(event.getContent()),
+                        window == null ? null : window.getDraftId());
             }
 
             @Override
@@ -435,7 +439,13 @@ public class ClaudeSDKToolWindow implements ToolWindowFactory, DumbAware {
                 updateTabCloseableState(contentManager);
 
                 Content removedContent = event.getContent();
+                ClaudeChatWindow window = contentToWindowMap.get(removedContent);
+                if (window == null || window.isDisposed() || project.isDisposed()) {
+                    // Project shutdown releases the window before the IDE removes its content.
+                    return;
+                }
                 if (isContentDetaching(removedContent)) {
+                    TabStateService.getInstance(project).onTabDetached(event.getIndex());
                     LOG.info("[TabManager] Tab detaching to floating window, skipping dispose: "
                         + removedContent.getDisplayName());
                     return;
@@ -448,17 +458,11 @@ public class ClaudeSDKToolWindow implements ToolWindowFactory, DumbAware {
                 tabStateService.saveSelectedTabIndex(
                         selectedContent == null ? 0 : contentManager.getIndexOfContent(selectedContent));
 
-                ClaudeChatWindow window = contentToWindowMap.get(removedContent);
-                if (window != null) {
-                    LOG.info("[TabManager] Disposing ClaudeChatWindow for removed tab: "
+                LOG.info("[TabManager] Disposing ClaudeChatWindow for removed tab: "
                         + removedContent.getDisplayName());
-                    // An explicit tab close abandons its unsent review drafts (R3);
-                    // IDE/project shutdown goes through disposeProjectChatWindows
-                    // instead, so still-open tabs keep their recoverable drafts.
-                    com.github.claudecodegui.markdown.MarkdownReviewService.getInstance(project)
-                            .dropPending(window.getReviewTargetId());
-                    window.dispose();
-                }
+                com.github.claudecodegui.markdown.MarkdownReviewService.getInstance(project)
+                        .dropPending(window.getReviewTargetId());
+                window.closeTab();
             }
 
             @Override
@@ -515,8 +519,10 @@ public class ClaudeSDKToolWindow implements ToolWindowFactory, DumbAware {
         int tabCount = contentManager.getContentCount();
         boolean closeable = tabCount > 1;
 
+        Content first = closeable ? contentManager.getContent(0) : null;
         for (Content tab : contentManager.getContents()) {
-            tab.setCloseable(closeable);
+            // Keep the startup placeholder until it can be replaced with the first chat.
+            tab.setCloseable(closeable && (tab != first || contentToWindowMap.containsKey(tab)));
         }
 
         LOG.debug("[TabManager] Updated tab closeable state: count=" + tabCount + ", closeable=" + closeable);
@@ -593,13 +599,13 @@ public class ClaudeSDKToolWindow implements ToolWindowFactory, DumbAware {
             Content loadingContent
     ) {
         TabStateService tabStateService = TabStateService.getInstance(project);
-        int savedTabCount = tabStateService.getTabCount();
-        int selectedIndex = tabStateService.getSelectedTabIndex();
+        int savedTabCount = tabStateService.getDockedTabCount();
+        int selectedIndex = Math.min(tabStateService.getSelectedTabIndex(), savedTabCount - 1);
         LOG.info("[TabManager] Restoring " + savedTabCount + " tabs from storage");
 
-        ClaudeChatWindow firstChatWindow = new ClaudeChatWindow(project, false, false);
         String firstTabName = resolveRestoredTabName(tabStateService, 0);
         TabStateService.TabSessionState firstSavedState = tabStateService.getTabSessionState(0);
+        ClaudeChatWindow firstChatWindow = new ClaudeChatWindow(project, false, false, firstSavedState);
 
         loadingContent.setComponent(firstChatWindow.getContent());
         loadingContent.setDisplayName(firstTabName);
@@ -607,10 +613,11 @@ public class ClaudeSDKToolWindow implements ToolWindowFactory, DumbAware {
         loadingContent.setDisposer(firstChatWindow::dispose);
         restoreTabSessionState(firstSavedState, 0, firstChatWindow, selectedIndex == 0);
 
-        for (int i = 1; i < savedTabCount; i++) {
-            ClaudeChatWindow chatWindow = new ClaudeChatWindow(project, true, false);
+        // IDE actions may have already opened chats after the loading placeholder.
+        for (int i = contentManager.getContentCount(); i < savedTabCount; i++) {
             String tabName = resolveRestoredTabName(tabStateService, i);
             TabStateService.TabSessionState savedState = tabStateService.getTabSessionState(i);
+            ClaudeChatWindow chatWindow = new ClaudeChatWindow(project, true, false, savedState);
 
             Content content = contentFactory.createContent(chatWindow.getContent(), tabName, false);
             chatWindow.setParentContent(content);
@@ -635,9 +642,9 @@ public class ClaudeSDKToolWindow implements ToolWindowFactory, DumbAware {
 
         for (int i = 0; i < savedTabCount; i++) {
             boolean isFirstTab = (i == 0);
-            ClaudeChatWindow chatWindow = new ClaudeChatWindow(project, !isFirstTab, false);
             String tabName = resolveRestoredTabName(tabStateService, i);
             TabStateService.TabSessionState savedState = tabStateService.getTabSessionState(i);
+            ClaudeChatWindow chatWindow = new ClaudeChatWindow(project, !isFirstTab, false, savedState);
 
             Content content = contentFactory.createContent(chatWindow.getContent(), tabName, false);
             chatWindow.setParentContent(content);
@@ -698,6 +705,8 @@ public class ClaudeSDKToolWindow implements ToolWindowFactory, DumbAware {
             boolean loadImmediately
     ) {
         if (savedState == null) {
+            // setParentContent can run before addContent, when there is no index to save yet.
+            chatWindow.persistTabSessionState();
             return;
         }
         chatWindow.restorePersistedTabSessionState(savedState, loadImmediately);

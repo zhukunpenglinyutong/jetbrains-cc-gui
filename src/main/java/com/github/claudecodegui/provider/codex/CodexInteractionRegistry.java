@@ -21,9 +21,10 @@ import java.util.concurrent.atomic.AtomicLong;
 public final class CodexInteractionRegistry {
 
     private final Map<String, Entry> pending = new ConcurrentHashMap<>();
-    private final Map<String, String> pageTokens = new ConcurrentHashMap<>();
+    private final Map<String, PageToken> pageTokens = new ConcurrentHashMap<>();
     private final Map<String, Tombstone> resolvedTombstones = new ConcurrentHashMap<>();
     private final AtomicLong deliverySequence = new AtomicLong();
+    private final AtomicLong tokenVersion = new AtomicLong();
 
     /** Register a native reverse request. */
     public Entry register(
@@ -46,7 +47,9 @@ public final class CodexInteractionRegistry {
                 params == null ? new JsonObject() : params.deepCopy(), deadlineAt,
                 this.deliverySequence.incrementAndGet());
         this.pending.put(entry.interactionKey(), entry);
-        this.pageTokens.put(entry.interactionKey(), UUID.randomUUID().toString());
+        this.pageTokens.put(
+                entry.interactionKey(),
+                new PageToken(UUID.randomUUID().toString(), this.tokenVersion.incrementAndGet()));
         this.resolvedTombstones.remove(entry.interactionKey());
         return entry;
     }
@@ -89,7 +92,8 @@ public final class CodexInteractionRegistry {
             return false;
         }
         Entry removed = this.pending.remove(interactionKey);
-        String token = this.pageTokens.remove(interactionKey);
+        PageToken removedToken = this.pageTokens.remove(interactionKey);
+        String token = removedToken == null ? null : removedToken.token();
         if (removed != null) {
             this.resolvedTombstones.put(interactionKey, new Tombstone(
                     token, removed.deliverySequence(), System.currentTimeMillis()));
@@ -127,19 +131,34 @@ public final class CodexInteractionRegistry {
         this.resolvedTombstones.clear();
     }
 
-    /** Issue a fresh page token for a pending interaction. */
-    public String issuePageToken(String interactionKey) {
+    /** Issue a fresh page token and monotonic version for a pending interaction. */
+    public PageToken issuePageTokenWithVersion(String interactionKey) {
         if (interactionKey == null || !this.pending.containsKey(interactionKey)) {
             return null;
         }
-        String token = UUID.randomUUID().toString();
-        this.pageTokens.put(interactionKey, token);
-        return token;
+        return this.pageTokens.compute(interactionKey, (key, existing) -> {
+            if (!this.pending.containsKey(key)) {
+                return null;
+            }
+            return new PageToken(UUID.randomUUID().toString(), this.tokenVersion.incrementAndGet());
+        });
+    }
+
+    /** Issue a fresh page token for a pending interaction. */
+    public String issuePageToken(String interactionKey) {
+        PageToken issued = issuePageTokenWithVersion(interactionKey);
+        return issued == null ? null : issued.token();
+    }
+
+    /** Return the current page token and version for a pending interaction. */
+    public PageToken currentPageToken(String interactionKey) {
+        return interactionKey == null ? null : this.pageTokens.get(interactionKey);
     }
 
     /** Return the current page token for a pending interaction. */
     public String pageToken(String interactionKey) {
-        return interactionKey == null ? null : this.pageTokens.get(interactionKey);
+        PageToken current = currentPageToken(interactionKey);
+        return current == null ? null : current.token();
     }
 
     /** Check whether a page token still addresses the current dialog instance. */
@@ -214,6 +233,10 @@ public final class CodexInteractionRegistry {
             long deadlineAt,
             long deliverySequence
     ) {
+    }
+
+    /** Immutable page token paired with a monotonic version for ordering out-of-order replays. */
+    public record PageToken(String token, long version) {
     }
 
     private record Tombstone(String dialogToken, long deliverySequence, long resolvedAt) {

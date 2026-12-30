@@ -36,7 +36,6 @@ async function boot(page: Page, provider: 'claude' | 'codex', deferCatalog = fal
               .map(reasoningEffort => ({ reasoningEffort })) })),
         } })), 0);
       }
-      if (message.startsWith('send_message:')) setTimeout(() => bridge.updateLoadingStatus?.(false), 0);
     };
   }, { provider, version: APP_VERSION, deferCatalog });
   await page.goto('/');
@@ -100,7 +99,6 @@ test('Claude Ultracode preserves effort and native background work stays visible
     window.setSessionId?.('ultra-claude-session');
     window.onTaskEvent?.(JSON.stringify({ type: 'system', subtype: 'background_tasks_changed', session_id: 'ultra-claude-session',
       tasks: Array.from({ length: 80 }, (_, index) => ({ task_id: `workflow-${index}`, task_type: 'local_workflow', description: `Review module ${index}` })) }));
-    window.updateLoadingStatus?.(false);
   });
   const panel = page.locator('.claude-background-tasks');
   const pill = panel.locator('.claude-bg-pill');
@@ -248,6 +246,41 @@ test('retrying a timed out catalog in the open picker loads the available models
   await expect(retry).toHaveCount(0);
   expect(await latestSend(page)).toBeNull();
 });
+
+for (const command of ['review', 'compact']) {
+  test(`Codex /${command} keeps the draft until the catalog confirms restored Ultra`, async ({ page }) => {
+    await page.addInitScript(() => {
+      window.__INITIAL_TAB_REASONING_EFFORT__ = 'ultra';
+      localStorage.setItem('model-selection-state', JSON.stringify({
+        provider: 'codex', codexModel: 'gpt-6-astra', reasoningEffort: 'ultra',
+      }));
+    });
+    await boot(page, 'codex', true);
+    await expect(page.getByTestId('model-config-trigger')).toContainText('Ultra');
+    const input = page.locator('.input-editable');
+    const controls = () => page.evaluate(command => ((window as any).__ultraMessages as string[])
+      .filter(line => line.startsWith(`codex_${command}:`)), command);
+    // A debounced slash completion can consume Enter while the draft is retained.
+    const send = page.getByRole('button', { name: /^Send message/ });
+    await input.fill('/' + command);
+    await send.click();
+    await expect(page.locator('.toast-container')).toContainText('Checking Ultra availability');
+    await expect(input).toContainText('/' + command);
+    expect(await controls()).toHaveLength(0);
+    await page.evaluate(() => {
+      const messages = (window as any).__ultraMessages as string[];
+      const prefix = 'codex_native_list_models:';
+      const request = JSON.parse(messages.filter(line => line.startsWith(prefix)).at(-1)!.slice(prefix.length));
+      window.dispatchEvent(new CustomEvent('codex-native-data', { detail: {
+        requestType: 'codex_native_list_models', requestId: request.requestId, nextCursor: null,
+        data: [{ model: 'gpt-6-astra', supportedReasoningEfforts: [{ reasoningEffort: 'ultra' }] }],
+      } }));
+    });
+    await send.click();
+    await expect.poll(controls).toHaveLength(1);
+    expect(await latestSend(page)).toBeNull();
+  });
+}
 
 test('reopening the picker after a catalog timeout restores Ultra and preserves the attached draft', async ({ page }) => {
   test.setTimeout(45_000);
@@ -459,14 +492,44 @@ test('opening the model picker must not retry a refused prompt', async ({ page }
     .filter(line => line.startsWith('send_message:')).length)).toBe(1);
 });
 
+for (const [level, zoom] of [[2, '0.9'], [6, '1.4']] as const) {
+  test(`Claude model and config switches stay compact at font level ${level}`, async ({ page }) => {
+    await page.addInitScript(level => localStorage.setItem('fontSizeLevel', String(level)), level);
+    await boot(page, 'claude');
+    await expect(page.locator('#app')).toHaveCSS('zoom', zoom);
+    const model = {
+      trigger: page.getByTestId('model-config-trigger'),
+      reference: page.getByTestId('model-config-option-effort'),
+    };
+    const config = {
+      trigger: page.locator('.button-area').getByTitle('Configure', { exact: true }),
+      reference: page.getByTestId('config-option-official-docs'),
+    };
+
+    for (const { trigger, reference } of [model, config, model]) {
+      await trigger.click();
+      const menu = page.locator('.selector-dropdown').filter({ has: reference });
+      const switches = menu.locator('.selector-option').filter({ has: page.getByRole('switch') });
+      await expect(reference).toBeVisible();
+      await expect(switches.locator('> [data-preview]')).toHaveCount(2);
+      const heights = await switches.or(reference).evaluateAll(rows => rows.map(row => row.clientHeight));
+      expect(heights).toHaveLength(3);
+      expect(Math.max(...heights) - Math.min(...heights)).toBeLessThanOrEqual(2);
+      await trigger.click();
+    }
+  });
+}
+
 test('Ultracode preview leaves the picker setting intact and Space toggles the actual switch', async ({ page }) => {
   await boot(page, 'claude');
   const trigger = page.getByTestId('model-config-trigger');
   await trigger.click();
   const control = page.getByTestId('model-config-option-ultracode');
   await expect(control).toHaveAttribute('aria-checked', 'false');
-  await page.locator('[data-preview=ultra]').click();
+  // The padding above the label should open the preview just like the text.
+  await page.locator('.selector-option').filter({ has: control }).click({ position: { x: 24, y: 4 } });
   const dialog = page.locator('dialog[data-sample=ultra]');
+  await expect(dialog).toBeVisible();
   await dialog.locator('.sp-tabs button').first().click();
   await page.keyboard.press('Escape');
   await expect(dialog).toHaveCount(0);

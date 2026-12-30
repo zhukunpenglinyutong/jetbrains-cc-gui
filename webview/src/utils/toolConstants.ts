@@ -141,6 +141,20 @@ export function isTransientInternalToolName(toolName: string | undefined): boole
   return TRANSIENT_INTERNAL_TOOL_NAMES.has(lower) || TRANSIENT_INTERNAL_TOOL_NAMES.has(normalizeToolName(lower));
 }
 
+// Match native agy names and ACP titles before normalization strips MCP namespaces.
+const AGY_TASK_CONTROL = /^manage[ _-]task$/i;
+
+export function agyTaskAction(provider: string | undefined, name?: string, input?: Record<string, unknown>): string | undefined {
+  if (provider !== 'gemini' || !name || !AGY_TASK_CONTROL.test(name) || input?.server) return undefined;
+  const action = input?.Action ?? input?.action;
+  return typeof action === 'string' ? action.toLowerCase() : '';
+}
+
+export function agyTaskId(input?: Record<string, unknown>): string | undefined {
+  const value = input?.TaskId ?? input?.taskId ?? input?.task_id;
+  return typeof value === 'string' ? value.trim() || undefined : undefined;
+}
+
 /**
  * Whether a content block is a tool_use that renders nothing in the message
  * list (plan snapshots, TaskCreate, polling, local Promise computations,

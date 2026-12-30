@@ -296,6 +296,21 @@ describe('PermissionDialog', () => {
     expect(within(networkRule).getByText('example.com')).toBeTruthy();
   });
 
+  it('distinguishes opposite rules for one host from denying once before submission', () => {
+    const onDecision = vi.fn();
+    const suggestions = ['allow', 'deny'].map(action => ({
+      applyNetworkPolicyAmendment: { network_policy_amendment: { host: 'example.com', action } },
+    }));
+    render(<PermissionDialog isOpen request={buildRequest({
+      provider: 'codex', codexMethod: 'item/commandExecution/requestApproval', suggestions,
+    })} onApprove={vi.fn()} onSkip={vi.fn()} onApproveAlways={vi.fn()} onDecision={onDecision} />);
+
+    expect(screen.getByRole('button', { name: /permission.deny / })).toBeTruthy();
+    expect(screen.getByRole('button', { name: /Allow with this network rule example.com/ })).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: /Deny with this network rule example.com/ }));
+    expect(onDecision).toHaveBeenCalledWith('perm-1', { decision: suggestions[1] });
+  });
+
   it('auto-denies with the original channelId after timeoutSeconds elapses', () => {
     vi.useFakeTimers();
     const onApprove = vi.fn();
@@ -499,5 +514,56 @@ describe('PermissionDialog', () => {
     document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
     expect(onApprove).toHaveBeenCalledWith('perm-1');
     chatInput.remove();
+  });
+
+  it('displays localized Codex approval titles and matches requested_permissions without additionalPermissions', () => {
+    const { rerender } = render(
+      <PermissionDialog
+        isOpen
+        request={buildRequest({
+          provider: 'codex',
+          toolName: 'item/commandExecution/requestApproval',
+          codexMethod: 'item/commandExecution/requestApproval',
+          inputs: { command: 'npm test' },
+        })}
+        onApprove={vi.fn()}
+        onSkip={vi.fn()}
+        onApproveAlways={vi.fn()}
+      />,
+    );
+    expect(screen.getByText('permission.tools.codexCommandExecution')).toBeTruthy();
+
+    rerender(
+      <PermissionDialog
+        isOpen
+        request={buildRequest({
+          provider: 'codex',
+          toolName: 'item/permissions/requestApproval',
+          codexMethod: 'item/permissions/requestApproval',
+          inputs: { additionalPermissions: { network: { enabled: true } } },
+        })}
+        onApprove={vi.fn()}
+        onSkip={vi.fn()}
+        onApproveAlways={vi.fn()}
+      />,
+    );
+    expect(screen.getByText('permission.tools.codexPermissions')).toBeTruthy();
+    expect(screen.queryByTestId('codex-permission-scope')).toBeNull();
+
+    rerender(
+      <PermissionDialog
+        isOpen
+        request={buildRequest({
+          provider: 'codex',
+          toolName: 'item/permissions/requestApproval',
+          codexMethod: 'item/permissions/requestApproval',
+          inputs: { requested_permissions: { fileSystem: { write: ['/tmp'] } } },
+        })}
+        onApprove={vi.fn()}
+        onSkip={vi.fn()}
+        onApproveAlways={vi.fn()}
+      />,
+    );
+    expect(screen.getByTestId('codex-permission-scope').textContent).toContain('fileSystem');
   });
 });

@@ -533,7 +533,15 @@
     "backgroundTasksActive_one": "Выполняется: {{count}}",
     "backgroundTasksActive_other": "Выполняется: {{count}}",
     "backgroundTasksStopAfterAnswer": "Можно остановить после ответа",
+    "backgroundTaskActions": {
+      "kill": "Остановить задачу",
+      "send_input": "Отправить ввод",
+      "status": "Состояние задачи",
+      "list": "Список задач"
+    },
     "backgroundTaskDetails": {
+      "waiting": "Ожидание",
+      "background": "Время в фоне",
       "type": "Тип",
       "taskId": "ID задачи",
       "runId": "ID запуска",
@@ -541,6 +549,7 @@
       "elapsed": "Выполняется"
     },
     "backgroundTaskTypes": {
+      "schedule": "Задача по расписанию",
       "local_bash": "Команда",
       "local_agent": "Субагент",
       "remote_agent": "Удалённый агент",
@@ -1781,6 +1790,7 @@
       "queued": "В очереди: {{count}}"
     },
     "timedOut": "Время истекло",
+    "receiptGroup": "{{count}} записей разрешений",
     "allowSession": "Разрешить для этого сеанса",
     "dialogTitle": "Запрос разрешения",
     "allow": "Разрешить однократно",
@@ -1794,6 +1804,9 @@
       "Read": "Читаю файл",
       "ReadBatch": "Читаю файлы",
       "Bash": "Выполняю команду",
+      "codexCommandExecution": "Выполнить команду",
+      "codexFileChange": "Изменить файлы",
+      "codexPermissions": "Дополнительные разрешения",
       "TodoWrite": "Записываю задачу",
       "TodoRead": "Читаю задачи",
       "WebSearch": "Ищу в интернете",
@@ -1804,9 +1817,14 @@
     },
     "userCancelled": "Permission request cancelled",
     "previewUnavailable": "Native file preview is unavailable. You can deny or cancel this request.",
-    "requestedPermissions": "Requested native permissions",
-    "allowWithRule": "Allow with this command rule",
-    "allowWithNetworkRule": "Allow with this network rule",
+    "requestedPermissions": "Запрошенные системные разрешения",
+    "allowWithRule": "Разрешить с этим правилом команд",
+    "allowWithNetworkRule": "Разрешить с этим сетевым правилом",
+    "denyWithNetworkRule": "Запретить с этим сетевым правилом",
+    "scopeNetwork": "Сеть",
+    "scopeRead": "Файловая система (чтение)",
+    "scopeWrite": "Файловая система (запись)",
+    "scopeNone": "Нет дополнительных прав",
     "codexDeliveryRetry": "Codex не получил ваш выбор ({{error}}). Выберите ещё раз.",
     "codexDeliveryFailed": "Codex не получил ваш выбор ({{error}}). Если диалог не продолжается, нажмите «Стоп» и отправьте сообщение снова.",
     "codexDeliveryUnconfirmed": "Codex ещё не подтвердил получение вашего выбора ({{error}}). Он ещё может вступить в силу, поэтому не отвечайте повторно; если диалог не продолжается, нажмите «Стоп» и отправьте сообщение снова."
@@ -2848,6 +2866,8 @@
     "tooltipFull": "Переписать промпт, чтобы дать больше контекста и получить лучший ответ",
     "shortcut": "⌘/",
     "enhancing": "Улучшаю промпт...",
+    "failed": "Не удалось улучшить промпт",
+    "partialResult": "Улучшенный промпт получен не полностью.",
     "originalPrompt": "Исходный промпт",
     "enhancedPrompt": "Улучшенный промпт",
     "useEnhanced": "Использовать улучшенный",

@@ -105,6 +105,7 @@ public class WebviewWatchdog {
     }
 
     private final JPanel mainPanel;
+    private int windowId;
     private final BooleanSupplier browserAvailableCheck;
     private final Runnable onReloadWebview;
     private final Runnable onRecreateWebview;
@@ -232,6 +233,11 @@ public class WebviewWatchdog {
     /** Sets the non-destructive notice shown if the final startup recovery also times out. */
     public void setStartupFailureHandler(Runnable handler) {
         this.startupFailureHandler = java.util.Objects.requireNonNull(handler);
+    }
+
+    /** Match delayed frame reports to the same window's initialization and activation logs. */
+    public void setWindowId(int windowId) {
+        this.windowId = windowId;
     }
 
     /** Enable bounded frame recovery only on hosts that own a local Windows browser. */
@@ -428,6 +434,11 @@ public class WebviewWatchdog {
         }
     }
 
+    /** A timer heartbeat alone cannot confirm a frame since the last activation. */
+    public boolean hasVisibleFrameSinceActivation() {
+        return "visible".equals(lastVisibility) && lastRafAtMs > rafTrustedSinceMs;
+    }
+
     void rendererTerminated(BooleanSupplier stillCurrent) {
         // Unready pages already have a short, bounded startup recovery policy.
         if (disposedCheck.isDisposed() || !readyCheck.isFrontendReady()) { return; }
@@ -442,7 +453,8 @@ public class WebviewWatchdog {
                 + ", streaming=" + streamActiveCheck.isStreamActive()
                 + ", visibility=" + (visibility == null ? "unknown" : "visible".equals(visibility) ? "visible" : "hidden")
                 + ", heartbeatAgeMs=" + (now - lastReceivedHeartbeatAtMs)
-                + ", rafAgeMs=" + (now - Math.max(lastRafAtMs, rafTrustedSinceMs));
+                + ", rafAgeMs=" + (now - Math.max(lastRafAtMs, rafTrustedSinceMs))
+                + ", windowId=" + windowId;
     }
 
     void checkHealth() {

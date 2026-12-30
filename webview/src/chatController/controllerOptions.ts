@@ -214,7 +214,7 @@ type SenderState = Pick<UseMessageSenderOptions,
   'chatInputRef' | 'startCodexCompaction' | 'codexTurnActive' | 'codexCompactionPending'>;
 
 export function createSenderOptions(
-  { t, model, messageState, ui, dialogs, scroll, streaming, sessions }: ControllerBindings,
+  { t, model, messageState, ui, dialogs, scroll, streaming, sessions, session }: ControllerBindings,
   { chatInputRef, startCodexCompaction, codexTurnActive, codexCompactionPending }: SenderState,
 ): UseMessageSenderOptions {
   const {
@@ -230,7 +230,7 @@ export function createSenderOptions(
   const { forceCreateNewSession } = sessions;
   const { openContextUsageDialog, closeContextUsageDialog } = dialogs;
   return {
-    t, addToast,
+    t, addToast, currentSessionId: session.currentSessionId, currentSessionIdRef: session.currentSessionIdRef,
     currentProvider, selectedModel, permissionMode, reasoningEffort, claudeUltracode, geminiSandbox,
     selectedAgent, codexFastMode, tabRecoveryApplied, codexCollaborationMode, codexApprovalPreset,
     codexSandboxSelection, codexNativeAutoReviewAvailable, dshPreset, ompApprovalMode,

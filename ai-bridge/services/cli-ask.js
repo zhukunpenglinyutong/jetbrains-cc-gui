@@ -28,11 +28,13 @@ import {
   commonCliBinDirs,
 } from '../utils/cli-path.js';
 import { runCliStreaming } from '../utils/cli-spawn.js';
-import { safePromptArg } from '../utils/marker-protocol.js';
+import { emitJsonStringMarker, safePromptArg } from '../utils/marker-protocol.js';
 import { getRealHomeDir } from '../utils/path-utils.js';
 import { runAcpTurn } from './grok/grok-acp-client.js';
 import { shouldUseStdinPrompt } from './minimax/message-service.js';
 import { buildGrokEnv, resolveEffectiveGrokAuth } from './grok/grok-utils.js';
+import { createPiEventProcessor } from './pi/message-service.js';
+import { ompPrintToolPolicy } from './omp/print-tool-policy.js';
 
 export const CLI_ASK_PROVIDERS = ['grok', 'kimi', 'opencode', 'pi', 'omp', 'minimax', 'zcode'];
 
@@ -70,8 +72,9 @@ function isDefaultModelToken(model) {
 function resolveModelFlag(model) {
   if (isDefaultModelToken(model)) return null;
   const value = String(model).trim();
-  // A leading dash would be parsed as a new flag instead of the --model value.
-  if (value.startsWith('-')) {
+  // A leading dash would be parsed as a new flag instead of the --model value,
+  // and embedded newlines would split Windows cmd.exe command lines.
+  if (value.startsWith('-') || /[\r\n]/.test(value)) {
     console.error(`[CliAsk] dropping suspicious model id: ${value}`);
     return null;
   }
@@ -194,17 +197,17 @@ function buildCliEnv() {
   return env;
 }
 
-async function collectFromStreamingCli({
+async function runStreamingAsk({
   bin,
   args,
   cwd,
   label,
   onLine,
-  onDelta,
   shouldTerminate,
   stdinData,
+  resolveError,
+  includeStderrInExitError,
 }) {
-  let text = '';
   let streamError = '';
   const result = await runCliStreaming({
     bin,
@@ -214,11 +217,40 @@ async function collectFromStreamingCli({
     env: buildCliEnv(),
     label,
     emitEndStream: false,
+    frameStderr: true,
+    includeStderrInExitError,
     shouldTerminate,
     onError: (message) => {
       streamError = message;
     },
-    onLine: (line) => {
+    onLine,
+  });
+
+  const fallback = result.hadError ? streamError || result.errorMessage || `${label} CLI failed` : '';
+  const resolvedError = resolveError?.(fallback, result.stderrTail);
+  if (resolvedError) throw resolvedError;
+  if (fallback) throw new Error(fallback);
+  // Never treat unexpected signal termination as a successful one-shot reply
+  // (intentional early shutdown via shouldTerminate, e.g. MiniMax exec.result,
+  // is allowed).
+  if (result.signal && !result.intentionallyTerminated) {
+    throw new Error(`${label} CLI terminated by signal ${result.signal}`);
+  }
+}
+
+function requireAnswer(text, label) {
+  const finalText = text.trim();
+  if (!finalText) {
+    throw new Error(`${label} CLI response is empty`);
+  }
+  return finalText;
+}
+
+async function collectFromStreamingCli({ onLine, onDelta, ...options }) {
+  let text = '';
+  await runStreamingAsk({
+    ...options,
+    onLine(line) {
       const delta = onLine(line);
       if (typeof delta === 'string' && delta) {
         text += delta;
@@ -226,15 +258,7 @@ async function collectFromStreamingCli({
       }
     },
   });
-
-  if (result.hadError) {
-    throw new Error(streamError || result.errorMessage || `${label} CLI failed`);
-  }
-  const finalText = text.trim();
-  if (!finalText) {
-    throw new Error(`${label} CLI response is empty`);
-  }
-  return finalText;
+  return requireAnswer(text, options.label);
 }
 
 async function askGrok(prompt, { model, cwd, onDelta } = {}) {
@@ -285,7 +309,7 @@ async function askGrok(prompt, { model, cwd, onDelta } = {}) {
     },
     onStderr: (chunk) => {
       const s = String(chunk || '').trim();
-      if (s) console.error('[CliAsk][Grok]', s.slice(0, 500));
+      if (s) emitJsonStringMarker('[CLI_STDERR] Grok', s.slice(0, 500));
     },
   });
 
@@ -403,69 +427,68 @@ async function askOpenCode(prompt, { model, cwd, onDelta } = {}) {
   }
 }
 
-async function askPi(prompt, { model, cwd, onDelta } = {}) {
-  const bin = resolvePiCliPath();
+async function askPiJsonCli({ bin, label, prompt, model, cwd, onDelta }) {
   const args = ['--print', '--mode', 'json'];
   const modelFlag = resolveModelFlag(model);
   if (modelFlag) args.push('--model', modelFlag);
   args.push(safePromptArg(prompt));
 
-  return collectFromStreamingCli({
+  // A retry replaces one assistant attempt. Earlier turns (e.g. a heading
+  // written before a tool call) are still part of the requested draft.
+  let text = '';
+  let completedLength = 0;
+  const processor = createPiEventProcessor({
+    contentDelta(delta) {
+      text += delta;
+      if (typeof onDelta === 'function') onDelta(delta);
+    },
+    attemptComplete() {
+      completedLength = text.length;
+    },
+    attemptDiscard() {
+      text = text.slice(0, completedLength);
+    },
+  }, label === 'OMP' ? ompPrintToolPolicy : undefined);
+
+  await runStreamingAsk({
     bin,
     args,
     cwd: buildWorkCwd(cwd),
-    label: 'PI',
-    onDelta,
-    onLine: (line) => {
-      if (!line || !line.trim()) return '';
-      let event;
-      try {
-        event = JSON.parse(line);
-      } catch {
-        return '';
+    label,
+    onLine: processor.processLine,
+    includeStderrInExitError: false,
+    resolveError: (cliError, stderrTail) => {
+      if (processor.isAborted()) {
+        const error = new Error(`${label} request cancelled`);
+        error.name = 'AbortError';
+        return error;
       }
-      if (!event || typeof event !== 'object') return '';
-      if (event.type !== 'message_update') return '';
-      const update = event.assistantMessageEvent;
-      if (!update || typeof update !== 'object') return '';
-      if (update.type === 'text_delta' && typeof update.delta === 'string' && update.delta) {
-        return update.delta;
-      }
-      return '';
+      const resolved = processor.resolveError(cliError, stderrTail);
+      return resolved ? new Error(resolved.replace(/^PI /, `${label} `)) : null;
     },
+  });
+  return requireAnswer(text, label);
+}
+
+async function askPi(prompt, { model, cwd, onDelta } = {}) {
+  return askPiJsonCli({
+    bin: resolvePiCliPath(),
+    label: 'PI',
+    prompt,
+    model,
+    cwd,
+    onDelta,
   });
 }
 
 async function askOmp(prompt, { model, cwd, onDelta } = {}) {
-  const bin = resolveOmpCliPath();
-  const args = ['--print', '--mode', 'json'];
-  const modelFlag = resolveModelFlag(model);
-  if (modelFlag) args.push('--model', modelFlag);
-  args.push(safePromptArg(prompt));
-
-  return collectFromStreamingCli({
-    bin,
-    args,
-    cwd: buildWorkCwd(cwd),
+  return askPiJsonCli({
+    bin: resolveOmpCliPath(),
     label: 'OMP',
+    prompt,
+    model,
+    cwd,
     onDelta,
-    onLine: (line) => {
-      if (!line || !line.trim()) return '';
-      let event;
-      try {
-        event = JSON.parse(line);
-      } catch {
-        return '';
-      }
-      if (!event || typeof event !== 'object') return '';
-      if (event.type !== 'message_update') return '';
-      const update = event.assistantMessageEvent;
-      if (!update || typeof update !== 'object') return '';
-      if (update.type === 'text_delta' && typeof update.delta === 'string' && update.delta) {
-        return update.delta;
-      }
-      return '';
-    },
   });
 }
 

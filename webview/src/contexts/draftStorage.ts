@@ -366,12 +366,13 @@ function persistDraft(key: string, snapshot: DraftSnapshot, recovery: boolean): 
 }
 
 /**
- * The windows Java has open in one installation scope. Keys are `scope + project + window`, and a
- * window id is never reused, so a scoped draft of any other window can never be read again.
+ * The IDE can restore a tab before or after other projects open. Only an explicit close
+ * retires a restartable tab. Legacy keys still belong to a single window lifetime.
  */
 export interface OpenDraftWindows {
   scope: string;
   open: string[];
+  closed?: string[];
   /** Older hosts do not include the time at which they started listing open windows. */
   capturedAt?: number;
 }
@@ -384,7 +385,8 @@ export function parseOpenDraftWindows(json: string): OpenDraftWindows | null {
     const open = value.open.filter((key): key is string => typeof key === 'string');
     const { capturedAt } = value;
     if (capturedAt !== undefined && (!Number.isSafeInteger(capturedAt) || capturedAt <= 0)) return null;
-    return { scope: value.scope, open, capturedAt };
+    const closed = Array.isArray(value.closed) ? value.closed.filter(key => typeof key === 'string') : [];
+    return { scope: value.scope, open, capturedAt, closed };
   } catch {
     return null;
   }
@@ -398,10 +400,13 @@ function draftWindowState(windows?: OpenDraftWindows) {
   const now = Date.now();
   // A remote host's clock may be ahead. In that case only prune by age and validity.
   const scope = windows && (windows.capturedAt ?? now) <= now ? draftUrl(windows.scope) : null;
+  const restartable = windows && draftUrl(windows.scope + 'tab:');
+  const closed = new Set(windows?.closed?.map(draftUrl));
   // With older hosts only a write after this call can be identified as new.
   const before = windows?.capturedAt ?? now + 1;
   const isClosedWindow = (url: string, savedAt: number) => scope !== null && savedAt < before
-    && url.startsWith(scope) && url !== ownUrl && !peers.has(url);
+    && url.startsWith(scope) && url !== ownUrl && !peers.has(url)
+    && (closed.has(url) || !restartable || !url.startsWith(restartable));
   return { isClosedWindow, peers };
 }
 

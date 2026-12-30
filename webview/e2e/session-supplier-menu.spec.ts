@@ -3,7 +3,7 @@ import { APP_VERSION } from '../src/version/version';
 
 type SupplierMenuWindow = Window & {
   __supplierMessages: string[];
-  __supplierBinding: { id: string; token: string; fail: boolean };
+  __supplierBinding: { id: string; token: string; fail: boolean; wait?: boolean };
 };
 
 async function installBridge(page: Page, provider: string) {
@@ -39,8 +39,10 @@ async function installBridge(page: Page, provider: string) {
           return;
         }
         if (message.startsWith('set_session_supplier:')) {
+          if (binding.wait) return;
           if (binding.fail || request.bindingToken !== binding.token) {
-            respond('onSessionSuppliers', { ...request, provider, error: 'Supplier unavailable' });
+            respond('onSessionSuppliers', { ...request, provider, error: 'Supplier unavailable',
+              errorCode: provider === 'codex' ? 'CODEX_PROVIDER_HEADERS_CONFLICT' : undefined });
             return;
           }
           binding.id = request.supplierId!;
@@ -122,12 +124,46 @@ test('retrying a failed Claude lookup sends the queued prompt exactly once', asy
   expect((await sends()).map(line => JSON.parse(line.slice('send_message:'.length)).text)).toEqual(['keep my draft']);
 });
 
+test('Codex preserves drafts and controls while checking an explicit supplier switch', async ({ page }) => {
+  await installBridge(page, 'codex');
+  const dropdown = await openSupplierMenu(page);
+  await page.evaluate(() => { (window as SupplierMenuWindow).__supplierBinding.wait = true; });
+  await dropdown.getByRole('option', { name: 'Supplier B' }).click();
+  await expect(dropdown).toHaveAttribute('aria-busy', 'true');
+  await page.mouse.click(8, 8);
+  await page.locator('.header button:has(.codicon-settings-gear)').click();
+  await expect(page.locator('.input-editable')).toHaveCount(0);
+  await page.locator('button:has(.codicon-arrow-left)').click();
+  const input = page.locator('.input-editable');
+  const submissions = () => page.evaluate(() => (window as SupplierMenuWindow).__supplierMessages
+    .filter(line => /^(send_message|codex_review|codex_compact):/.test(line)));
+  for (const draft of ['/compact', '/review', 'Confirm supplier before sending']) {
+    await input.fill(draft);
+    await page.getByRole('button', { name: /^Send message/ }).click();
+    await expect(page.locator('.toast-container')).toContainText('Codex is checking the selected supplier');
+    await expect(input).toContainText(draft);
+    expect(await submissions()).toHaveLength(0);
+  }
+  await page.evaluate(() => {
+    const line = (window as SupplierMenuWindow).__supplierMessages.find(value => value.startsWith('set_session_supplier:'))!;
+    const request = JSON.parse(line.slice('set_session_supplier:'.length));
+    window.onSessionSuppliers?.(JSON.stringify({ ...request, error: 'Check failed', errorCode: 'CODEX_PROVIDER_CHECK_FAILED' }));
+  });
+  await expect(page.locator('.toast-container')).toContainText('Codex could not verify the selected supplier');
+  await expect(input).toContainText('Confirm supplier before sending');
+  expect(await submissions()).toHaveLength(0);
+  await input.press('Enter');
+  await expect.poll(submissions).toHaveLength(1);
+  expect((await submissions())[0]).toMatch(/^send_message:/);
+});
+
 test('failed switches retry from the same menu and a new unsaved chat uses its own binding', async ({ page }) => {
   await installBridge(page, 'codex');
   const dropdown = await openSupplierMenu(page);
   await page.evaluate(() => { (window as SupplierMenuWindow).__supplierBinding.fail = true; });
   await dropdown.getByRole('option', { name: 'Supplier B' }).click();
   await expect(dropdown.getByRole('status')).toContainText('Supplier unavailable');
+  await expect(page.locator('.toast-container')).toContainText('Codex kept the current supplier');
   await expect(dropdown.getByRole('option', { name: 'Supplier A' })).toHaveAttribute('aria-selected', 'true');
   // Starting another chat involves leaving its current input menu.
   await page.mouse.click(8, 8);

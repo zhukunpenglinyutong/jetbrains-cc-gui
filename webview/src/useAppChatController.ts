@@ -287,6 +287,7 @@ export const useAppChatController = ({
     startupHistoryLoadState,
     // Refs
     chatInputRef, messagesContainerRef, messagesEndRef, inputAreaRef, isAutoScrollingRef, isUserAtBottomRef,
+    supplierBusy: turnBlocksSend || streamingActive,
     cliUpdateBusy: turnBlocksSend || streamingActive || sessionTransitionPending
       || queueActions.messageQueue.some(row => !row.status || row.status === 'queued' || row.status === 'steering'),
     // Message actions

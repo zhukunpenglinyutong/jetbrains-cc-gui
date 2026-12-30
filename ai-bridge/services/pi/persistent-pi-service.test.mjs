@@ -970,6 +970,12 @@ test('modern Pi can retry after agent_end until agent_settled', async () => {
   assert.equal((await withTimeout(done)).outcome, 'completed');
 });
 
+test('RPC settlement with an incomplete assistant reports the same error as print mode', async () => {
+  const result = await sendMessagePersistent({ ...BASE, message: 'INCOMPLETE_ASSISTANT' });
+  assert.equal(result.outcome, 'error');
+  assert.match(result.error, /before the assistant completed/);
+});
+
 test('successful compaction clears the earlier model error', async () => {
   const recovered = await withTimeout(sendMessagePersistent({
     ...BASE,

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
@@ -60,6 +60,135 @@ async function startDaemon(t, preload, install) {
   await readUntil(message => message.event === 'ready');
   return { child, write, readUntil, messages, samples, closed, home, stderr: () => stderr };
 }
+
+async function startCodexDaemon(t) {
+  const daemon = await startDaemon(t, '');
+  const gate = join(daemon.home, 'release-reads');
+  const trace = join(daemon.home, 'peer-methods');
+  const peer = join(daemon.home, 'gated-peer.mjs');
+  const fixture = new URL('./services/codex/testing/codex-stdio-peer.js', import.meta.url);
+  writeFileSync(peer, `
+    import { appendFileSync, existsSync } from 'node:fs';
+    import { startPeer } from ${JSON.stringify(fixture.href)};
+    const name = process.argv[2];
+    const ctx = startPeer();
+    const dispatch = ctx.dispatch;
+    ctx.dispatch = async function(method, params, id) {
+      appendFileSync(${JSON.stringify(trace)}, name + ' ' + method + '\\n');
+      if (method === 'model/list' || (name === 'blocker' && method === 'thread/resume')) {
+        while (!existsSync(${JSON.stringify(gate)})) {
+          await new Promise(resolve => setTimeout(resolve, 10).unref());
+        }
+      }
+      return dispatch.call(this, method, params, id);
+    };
+  `);
+  const params = (channelId, sessionEpoch = 'epoch') => ({
+    channelId, sessionEpoch, cwd: daemon.home, threadId: 'th-test-root-0001',
+    model: 'test-model', message: 'test', codexCommandPrefix: [process.execPath, peer, channelId],
+  });
+  const done = id => {
+    const matches = message => message.id === id && message.done;
+    return daemon.messages.find(matches) ?? daemon.readUntil(matches);
+  };
+  const ready = channel => daemon.readUntil(message => message.kind === 'runtimeStateChanged'
+    && message.channelId === channel && message.payload.state === 'ready');
+  const blockQueue = async () => {
+    daemon.write({ id: 'blocking', method: 'codex.preconnect', params: params('blocker') });
+    await ready('blocker');
+  };
+  const finish = async (...otherRequests) => {
+    writeFileSync(gate, '');
+    for (const id of ['blocking', ...otherRequests]) {
+      const result = await done(id);
+      assert.equal(result.success, true, JSON.stringify(result));
+    }
+    daemon.write({ id: 'shutdown', method: 'shutdown' });
+    await done('shutdown');
+    await daemon.closed;
+    return readFileSync(trace, 'utf8').split('\n');
+  };
+  return { ...daemon, params, done, ready, blockQueue, finish };
+}
+
+for (const method of ['codex.send', 'codex.compact']) {
+  test(`Stop wakes a waiting review and a second Stop cancels queued ${method}`, async t => {
+    const d = await startCodexDaemon(t);
+    const params = d.params('owner');
+    const stop = { method: 'codex.abortTurn', params: { channelId: 'owner', sessionEpoch: 'epoch' } };
+    d.write({ id: 'catalog', method: 'codex.listModels', params });
+    await d.ready('owner');
+    // A separate stdin turn lets review enter its catalog wait before Stop.
+    d.write({ id: 'review', method: 'codex.review', params }, { id: 'probe', method: 'status' });
+    await d.readUntil(message => message.id === 'probe');
+    d.write({ id: 'stop1', ...stop });
+    assert.equal((await d.done('stop1')).result.stopped, true);
+    assert.equal((await d.done('review')).aborted, true);
+    await d.blockQueue();
+    d.write(
+      { id: 'successor', method, params },
+      { id: 'other-epoch', ...stop, params: { ...stop.params, sessionEpoch: 'stale' } },
+      { id: 'other-channel', ...stop, params: { ...stop.params, channelId: 'other' } },
+      { id: 'stop2', ...stop },
+      { id: 'duplicate', ...stop },
+    );
+    for (const id of ['other-epoch', 'other-channel', 'duplicate']) {
+      assert.equal((await d.done(id)).result.stopped, false);
+    }
+    assert.equal((await d.done('stop2')).result.stopped, true);
+    assert.equal((await d.done('successor')).aborted, true);
+    assert.equal(d.messages.some(message => message.id === 'catalog' && message.done), false);
+    const trace = await d.finish('catalog');
+    assert.deepEqual(trace.filter(line => / (turn|thread\/compact|review)\/start$/.test(line)), []);
+    for (const id of ['review', 'successor']) {
+      assert.equal(d.messages.filter(message => message.id === id && message.done).length, 1);
+    }
+  });
+}
+
+for (const method of ['codex.resetRuntime', 'codex.releaseThread']) {
+  test(`${method} retires queued Codex commands only in the released epoch`, async t => {
+    const d = await startCodexDaemon(t);
+    await d.blockQueue();
+    const params = d.params('owner');
+    d.write(
+      { id: 'pending', method: 'codex.preconnect', params },
+      { id: 'compact', method: 'codex.compact', params },
+      { id: 'new', method: 'codex.send', params: d.params('owner', 'new') },
+      { id: 'other', method: 'codex.send', params: d.params('other') },
+      { id: 'idle', method: 'codex.releaseThread', params: { ...params, onlyIfIdle: true } },
+    );
+    assert.equal((await d.done('idle')).code, 'SESSION_RUNNING');
+    assert.equal(d.messages.some(message => message.id === 'compact' && message.done), false);
+    d.write({ id: 'release', method, params: { ...params, dispose: method === 'codex.resetRuntime' } });
+    assert.equal((await d.done('release')).success, true);
+    for (const id of ['pending', 'compact']) assert.equal((await d.done(id)).aborted, true);
+    const trace = await d.finish('new', 'other');
+    assert.deepEqual(trace.filter(line => line.endsWith(' initialize')), [
+      'blocker initialize', 'owner initialize', 'other initialize',
+    ]);
+    assert.equal(trace.some(line => line.endsWith(' thread/compact/start')), false);
+  });
+}
+
+test('shutdown cancels an active Codex wait and cannot restart queued or late commands', async t => {
+  const d = await startCodexDaemon(t);
+  const params = d.params('owner');
+  d.write({ id: 'catalog', method: 'codex.listModels', params });
+  await d.ready('owner');
+  d.write({ id: 'review', method: 'codex.review', params }, { id: 'probe', method: 'status' });
+  await d.readUntil(message => message.id === 'probe');
+  d.write(
+    { id: 'compact', method: 'codex.compact', params },
+    { id: 'exit', method: 'shutdown' },
+    { id: 'late', method: 'codex.send', params },
+  );
+  for (const id of ['review', 'compact']) assert.equal((await d.done(id)).aborted, true);
+  assert.equal((await d.done('late')).error, 'daemon_shutting_down');
+  assert.equal((await d.done('exit')).success, true);
+  assert.deepEqual(await d.closed, [0, null]);
+  assert.equal(d.messages.filter(message => message.payload?.state === 'ready').length, 1);
+});
 
 // Drive the real idle reaper without sleeping for three minutes. The parent
 // advances time only after observing the previous response on stdout.

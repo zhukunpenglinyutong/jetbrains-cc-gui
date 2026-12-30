@@ -10,6 +10,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotEquals;
 import static org.junit.Assert.assertTrue;
 
 /**
@@ -23,27 +24,57 @@ public class DraftCacheKeysTest {
         AtomicInteger loads = new AtomicInteger();
         DraftCacheKeys keys = new DraftCacheKeys(() -> "scope-" + loads.incrementAndGet());
 
-        String first = keys.register("hash", "window-a", request -> false);
-        String second = keys.register("hash", "window-b", request -> false);
+        var first = keys.register("hash", null, request -> false);
+        var second = keys.register("hash", null, request -> false);
 
-        assertEquals("scope-1:hash:window-a", first);
-        assertEquals("scope-1:hash:window-b", second);
+        assertEquals("scope-1:tab:hash:" + first.id(), first.key());
+        assertEquals("scope-1:tab:hash:" + second.id(), second.key());
+        assertNotEquals(first.id(), second.id());
         assertEquals(1, loads.get());
+    }
+
+    @Test
+    public void projectShutdownRetainsDraftIdentityAndDoesNotAskOtherPagesToDeleteIt() {
+        var keys = new DraftCacheKeys(() -> "host");
+        List<String> delivered = new ArrayList<>();
+        keys.register("other", null, delivered::add);
+        var original = keys.register("project", null, request -> false);
+        keys.unregister(original, false);
+        assertTrue(delivered.isEmpty());
+        var reopened = keys.register("project", original.id(), request -> false);
+        assertEquals(original.key(), reopened.key());
+        keys.unregister(original, true);
+        assertTrue(delivered.isEmpty());
+        assertTrue(keys.openWindowsJson().contains(reopened.key()));
+        var restarted = new DraftCacheKeys(() -> "host");
+        assertEquals(original.key(), restarted.register("project", original.id(), request -> false).key());
+    }
+
+    @Test
+    public void malformedOrDuplicateBindingsDoNotShareALiveDraft() {
+        var keys = new DraftCacheKeys(() -> "host");
+        var tab = keys.register("a", "invalid", request -> false);
+        assertNotEquals("invalid", tab.id());
+        assertNotEquals(tab.key(), keys.register("a", tab.id(), request -> false).key());
+        assertNotEquals(tab.key(), keys.register("b", tab.id(), request -> false).key());
+        assertNotEquals(tab.key(), new DraftCacheKeys(() -> "other").register("a", tab.id(), request -> false).key());
     }
 
     /** Verifies that the list names the scope and only the windows still open. */
     @Test
     public void openWindowsListOmitsClosedWindows() {
         DraftCacheKeys keys = new DraftCacheKeys(() -> "scope");
-        String open = keys.register("hash", "open", request -> false);
-        String closed = keys.register("hash", "closed", request -> false);
+        var open = keys.register("hash", null, request -> false);
+        var closed = keys.register("hash", null, request -> false);
 
-        keys.unregister(closed);
+        keys.unregister(closed, true);
 
         JsonObject request = JsonParser.parseString(keys.openWindowsJson()).getAsJsonObject();
         assertEquals("scope:", request.get("scope").getAsString());
         assertEquals(1, request.getAsJsonArray("open").size());
-        assertEquals(open, request.getAsJsonArray("open").get(0).getAsString());
+        assertEquals(open.key(), request.getAsJsonArray("open").get(0).getAsString());
+        assertEquals(closed.key(), request.getAsJsonArray("closed").get(0).getAsString());
+        assertNotEquals(closed.key(), keys.register("hash", closed.id(), ignored -> false).key());
     }
 
     @Test
@@ -63,20 +94,22 @@ public class DraftCacheKeysTest {
         DraftCacheKeys keys = new DraftCacheKeys(() -> "scope");
         List<String> delivered = new ArrayList<>();
         AtomicInteger unreadyAttempts = new AtomicInteger();
-        keys.register("hash", "unready", request -> {
+        keys.register("hash", null, request -> {
             unreadyAttempts.incrementAndGet();
             return false;
         });
-        keys.register("hash", "ready-1", request -> delivered.add(request));
-        keys.register("hash", "ready-2", request -> delivered.add(request));
-        String closed = keys.register("hash", "closed", request -> delivered.add(request));
+        keys.register("hash", null, delivered::add);
+        keys.register("hash", null, delivered::add);
+        var closed = keys.register("hash", null, delivered::add);
 
-        keys.unregister(closed);
-        keys.unregister(closed);
-        keys.unregister(null);
+        keys.unregister(closed, true);
+        keys.unregister(closed, true);
+        keys.unregister(null, true);
 
         assertEquals(1, delivered.size());
-        assertFalse(delivered.get(0).contains("closed"));
+        JsonObject request = JsonParser.parseString(delivered.get(0)).getAsJsonObject();
+        assertEquals(closed.key(), request.getAsJsonArray("closed").get(0).getAsString());
+        assertFalse(request.get("open").toString().contains(closed.key()));
         assertTrue(unreadyAttempts.get() <= 1);
     }
 }

@@ -4,9 +4,8 @@
 
 import { spawn, spawnSync } from 'child_process';
 import { existsSync } from 'fs';
-import { createInterface } from 'readline';
 import { StringDecoder } from 'string_decoder';
-import { emitSendError, endStream } from './marker-protocol.js';
+import { emitJsonStringMarker, emitSendError, endStream } from './marker-protocol.js';
 import { resolveCliSpawn, decodeCliOutput, stripOuterQuotes } from './cli-path.js';
 
 /**
@@ -155,6 +154,27 @@ export function killChildTree(child, label) {
   }
 }
 
+// JSON Lines permits literal U+2028 and U+2029 in strings. Some versions of
+// readline split on those characters. Frame on LF and accept CRLF as well.
+function readJsonLines(stream, onLine) {
+  let pending = '';
+  stream.setEncoding('utf8');
+  stream.on('data', (chunk) => {
+    let start = 0;
+    let end;
+    while ((end = chunk.indexOf('\n', start)) !== -1) {
+      const line = pending + chunk.slice(start, end);
+      pending = '';
+      onLine(line.endsWith('\r') ? line.slice(0, -1) : line);
+      start = end + 1;
+    }
+    pending += chunk.slice(start);
+  });
+  stream.on('end', () => {
+    if (pending) onLine(pending);
+  });
+}
+
 /**
  * Spawn a CLI, stream stdout lines, map stderr for diagnostics.
  *
@@ -169,21 +189,23 @@ export function killChildTree(child, label) {
  *   returns true for a parsed stdout line, the child tree is killed and the
  *   stream is finished as a success (for CLIs that keep running after emitting
  *   a final result line, e.g. `mcode exec` exec.result).
- * @param {() => void} [options.onCloseBeforeEnd] - called before endStream once
+ * @param {(payload: { code: number|null, signal: NodeJS.Signals|null, hadError: boolean, stderrTail: string, intentionallyTerminated: boolean }) => void} [options.onCloseBeforeEnd] - called before endStream once
  * @param {(message: string) => void} [options.onError] - when set, called instead of
  *   writing `[SEND_ERROR]` (used by session-less ask paths: prompt enhance / commit)
  * @param {boolean} [options.emitEndStream=true] - when false, skip chat stream end markers
  * @param {(child: import('child_process').ChildProcess) => void} [options.onSpawn] - called
  *   once right after a successful spawn, with the child handle. Callers that need to act
  *   on the live process (watchdogs) get their only access to it here.
+ * @param {boolean} [options.frameStderr=false] - encode each logged stderr chunk
+ *   as a diagnostic record on the same stdout stream as protocol markers.
+ * @param {boolean} [options.includeStderrInExitError=true] - append stderr to nonzero-exit errors
  * @param {(text: string) => void} [options.onStderr] - called with each stderr chunk
- *   after it is mirrored to this process's stderr. The rolling tail used for
- *   nonzero-exit errors is unchanged.
+ *   after it is logged. The callback receives decoded text.
  * @param {string} [options.stdinData] - when set, piped to the child's stdin
  *   (and stdio[0] becomes 'pipe'). For payloads that cannot ride argv: Windows
  *   cmd.exe command lines truncate at the first newline and cap near 32k chars,
  *   so multi-line/oversized prompts must go through a stdin pipe instead.
- * @returns {Promise<{ code: number|null, signal: NodeJS.Signals|null, hadError: boolean, errorMessage?: string }>}
+ * @returns {Promise<{ code: number|null, signal: NodeJS.Signals|null, hadError: boolean, stderrTail?: string, intentionallyTerminated?: boolean, errorMessage?: string }>}
  */
 export function runCliStreaming({
   bin,
@@ -197,6 +219,8 @@ export function runCliStreaming({
   onError,
   emitEndStream = true,
   onSpawn,
+  frameStderr = false,
+  includeStderrInExitError = true,
   onStderr,
   stdinData,
 }) {
@@ -223,7 +247,7 @@ export function runCliStreaming({
       if (streamEnded) return;
       streamEnded = true;
       try {
-        onCloseBeforeEnd?.();
+        onCloseBeforeEnd?.(payload);
       } catch (error) {
         console.error(`[WARN][${label}] onCloseBeforeEnd failed:`, error?.message || error);
       }
@@ -248,7 +272,7 @@ export function runCliStreaming({
     } catch (error) {
       hadError = true;
       reportError(`Failed to spawn ${label} CLI (${bin}): ${error?.message || error}`);
-      finish({ code: null, signal: null, hadError });
+      finish({ code: null, signal: null, hadError, stderrTail: '', intentionallyTerminated: false });
       return;
     }
 
@@ -269,12 +293,15 @@ export function runCliStreaming({
       }
     }
 
-    const onParentSignal = () => killChildTree(child, label);
+    let parentSignalled = false;
+    const onParentSignal = () => {
+      parentSignalled = true;
+      killChildTree(child, label);
+    };
     process.once('SIGTERM', onParentSignal);
     process.once('SIGINT', onParentSignal);
     process.once('SIGHUP', onParentSignal);
 
-    const stdoutRl = createInterface({ input: child.stdout });
     // Rolling tail only — never accumulate the child's full stderr. Kept as
     // RAW bytes: the win32 GBK fallback needs a complete buffer (a multi-byte
     // character split across chunk boundaries is not GBK, and re-decoding
@@ -287,7 +314,7 @@ export function runCliStreaming({
     // sequences so a character split across chunks survives.
     const stderrDecoder = new StringDecoder('utf8');
 
-    stdoutRl.on('line', (line) => {
+    readJsonLines(child.stdout, (line) => {
       try {
         onLine(line);
       } catch (error) {
@@ -313,7 +340,15 @@ export function runCliStreaming({
       const merged = Buffer.concat([stderrTailBytes, chunk]);
       stderrTailBytes = overCap ? merged.subarray(-STDERR_TAIL_MAX_BYTES) : merged;
       stderrTailTruncated = stderrTailTruncated || overCap;
-      process.stderr.write(text);
+      // Queue framed diagnostics on the same stream as protocol markers.
+      // In a merged Java pipe, large writes across two streams can interleave.
+      if (text) {
+        if (frameStderr) {
+          emitJsonStringMarker(`[CLI_STDERR] ${label}`, text);
+        } else {
+          process.stderr.write(text);
+        }
+      }
       if (typeof onStderr === 'function') {
         try {
           onStderr(text);
@@ -339,24 +374,26 @@ export function runCliStreaming({
       process.off('SIGINT', onParentSignal);
       process.off('SIGHUP', onParentSignal);
 
+      // Decode the complete tail once: UTF-8 first, GBK retry on win32 only
+      // (cmd.exe emits localized messages in the OEM codepage — GBK on
+      // Chinese Windows — which a forced UTF-8 read turns into U+FFFD).
+      const rawTail = stderrTailTruncated ? trimPartialUtf8Head(stderrTailBytes) : stderrTailBytes;
+      const stderrTail = rawTail.length > 0 ? decodeCliOutput(rawTail).trim().slice(-800) : '';
+
       if (!hadError
         && !intentionallyTerminated
         && code !== 0
         && signal !== 'SIGTERM'
-        && signal !== 'SIGINT') {
-        // Decode the complete tail once: UTF-8 first, GBK retry on win32 only
-        // (cmd.exe emits localized messages in the OEM codepage — GBK on
-        // Chinese Windows — which a forced UTF-8 read turns into U+FFFD).
-        const rawTail = stderrTailTruncated ? trimPartialUtf8Head(stderrTailBytes) : stderrTailBytes;
-        const tail = decodeCliOutput(rawTail).trim().slice(-800);
+        && signal !== 'SIGINT'
+        && !(parentSignalled && signal === 'SIGHUP')) {
         reportError(
           `${label} CLI exited with code ${code}${signal ? ` (signal ${signal})` : ''}`
-          + (tail ? `\n${tail}` : '')
+          + (includeStderrInExitError && stderrTail ? `\n${stderrTail}` : '')
         );
         hadError = true;
       }
 
-      finish({ code, signal, hadError });
+      finish({ code, signal, hadError, stderrTail, intentionallyTerminated });
     });
   });
 }

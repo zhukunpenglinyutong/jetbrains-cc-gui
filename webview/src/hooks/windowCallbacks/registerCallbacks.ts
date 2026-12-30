@@ -17,7 +17,7 @@ import type {
   SubagentStatusesResponse,
 } from '../../types';
 import { parseTaskNotification } from '../../utils/taskEventParser';
-import { receiveClaudeBackgroundTasks } from '../../utils/claudeBackgroundTasks';
+import { receiveBackgroundTasks } from '../../utils/backgroundTasks';
 import { deepEqual } from '../../utils/deepEqual';
 import { CODEX_SUBAGENT_STATUS_SETTLED_EVENT, isLatestCodexStatusRequest, isCurrentCodexSubagentTask } from '../../utils/codexStatusRequestTracker';
 import {
@@ -331,28 +331,13 @@ export function registerWindowCallbacks(
     }
   };
 
-  // task_* SDK system events signal the lifecycle of a background Agent
-  // (Agent/Task tool invoked with run_in_background:true). Only
-  // task_notification carries a terminal status; task_started / task_progress
-  // merely announce progress and must not flip the running state. Without
-  // this, the StatusPanel cannot tell a launched async agent from a finished
-  // one, and the completion summary never surfaces.
-  //
-  // Cross-session safety is enforced by three layers, so this handler does
-  // not re-check sessionId (which is not part of the taskEvent payload):
-  //   1. Java ClaudeChatWindow.titleEventListener drops events whose sessionId
-  //      does not match the active session.
-  //   2. beginSessionTransition (useSessionManagement) clears taskEvents on
-  //      session switch, so stale entries from the prior session cannot linger.
-  //   3. tool_use_ids are globally unique, so even a delayed event can only
-  //      update the agent it was emitted for, never mislabel another.
+  // Claude agent notifications can arrive through either the stream or the daemon.
+  // Background task lists replace the provider's snapshot independently of these notifications.
   window.onTaskEvent = (eventJson: string) => {
     try {
       const raw = JSON.parse(eventJson);
-      // A selected provider controls visibility, not the lifetime of Claude's
-      // work. In particular, keep the final empty snapshot while another
-      // provider is selected so old tasks cannot reappear on switching back.
-      if (receiveClaudeBackgroundTasks(raw, options.currentSessionIdRef.current)) return;
+      // Accept the final empty list even while another provider is selected.
+      if (receiveBackgroundTasks(raw, options.currentSessionIdRef.current)) return;
       if (!options.setTaskEvents) return;
       const taskEvent = parseTaskNotification(raw);
       if (!taskEvent) return;

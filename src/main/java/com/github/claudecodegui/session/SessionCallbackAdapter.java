@@ -129,7 +129,13 @@ public class SessionCallbackAdapter implements ClaudeSession.SessionCallback {
 
     public void deactivate() {
         synchronized (lifecycleLock) {
+            if (!active) {
+                return;
+            }
             active = false;
+            if (permissionHandler != null) {
+                permissionHandler.cancelCodexFileReviews();
+            }
         }
         contentDeltaThrottler.dispose();
         thinkingDeltaThrottler.dispose();
@@ -523,10 +529,19 @@ public class SessionCallbackAdapter implements ClaudeSession.SessionCallback {
 
     @Override
     public void onUserMessageUuidPatched(String content, String uuid) {
-        if (isInactive()) {
+        this.onUserMessageUuidPatched(content, uuid, null);
+    }
+
+    @Override
+    public void onUserMessageUuidPatched(String content, String uuid, String clientMessageId) {
+        if (this.isInactive()) {
             return;
         }
-        jsTarget.callJavaScript("patchMessageUuid", JsUtils.escapeJs(content), JsUtils.escapeJs(uuid));
+        if (clientMessageId != null && !clientMessageId.isBlank()) {
+            this.jsTarget.callJavaScript("patchMessageUuid", JsUtils.escapeJs(content), JsUtils.escapeJs(uuid), JsUtils.escapeJs(clientMessageId));
+        } else {
+            this.jsTarget.callJavaScript("patchMessageUuid", JsUtils.escapeJs(content), JsUtils.escapeJs(uuid));
+        }
     }
 
     @Override
@@ -545,10 +560,22 @@ public class SessionCallbackAdapter implements ClaudeSession.SessionCallback {
         jsTarget.callJavaScript("onInterTurnMessage", JsUtils.escapeJs(messageJson));
     }
 
+    private static boolean mayBeCodexFileReviewEvent(String eventJson) {
+        return eventJson.contains("requestApproval")
+                || eventJson.contains("interactionResolved")
+                || eventJson.contains("\"resolved\"");
+    }
+
     @Override
     public void onCodexRuntimeEvent(String eventJson) {
-        if (isInactive() || eventJson == null || eventJson.trim().isEmpty()) {
-            return;
+        synchronized (lifecycleLock) {
+            if (!active || eventJson == null || eventJson.isBlank()) {
+                return;
+            }
+            if (permissionHandler != null && mayBeCodexFileReviewEvent(eventJson)
+                    && permissionHandler.handleCodexFileReview(eventJson)) {
+                return;
+            }
         }
         jsTarget.callJavaScript("onCodexRuntimeEvent", JsUtils.escapeJs(eventJson));
     }

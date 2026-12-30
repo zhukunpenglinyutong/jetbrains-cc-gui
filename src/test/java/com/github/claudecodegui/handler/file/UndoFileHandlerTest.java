@@ -15,6 +15,7 @@ import com.intellij.openapi.fileEditor.FileDocumentManager;
 import com.intellij.openapi.project.Project;
 import com.intellij.openapi.util.Computable;
 import com.intellij.openapi.vfs.VirtualFile;
+import org.junit.Assume;
 import org.junit.Rule;
 import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
@@ -137,6 +138,32 @@ public class UndoFileHandlerTest {
         JsonArray frozen = (JsonArray) resolve.invoke(handler, creation, first.toString());
         assertEquals(first.resolve("new.ts").toString(), frozen.get(0).getAsJsonObject().get("creationPath").getAsString());
         assertEquals("new.ts", creation.get(0).getAsJsonObject().get("creationPath").getAsString());
+    }
+
+    @Test
+    public void creationReceiptForLiteralBackslashCannotUndoAnIdenticalNestedFile() throws Exception {
+        Assume.assumeTrue(java.io.File.separatorChar == '/');
+        Path root = this.temporary.newFolder().toPath();
+        Path created = Files.writeString(root.resolve("dir\\name.ts"), "same");
+        Path nested = Files.writeString(Files.createDirectory(root.resolve("dir")).resolve("name.ts"), "same");
+        JsonArray operations = JsonParser.parseString("""
+                [{"fileChangeKind":"add","creationPath":"dir\\\\name.ts","oldString":"","newString":"same"}]
+                """).getAsJsonArray();
+        Project project = (Project) Proxy.newProxyInstance(Project.class.getClassLoader(), new Class<?>[]{Project.class},
+                (proxy, method, args) -> "getBasePath".equals(method.getName()) ? root.toString() : null);
+        UndoFileHandler handler = new UndoFileHandler(new HandlerContext(project, null, null, null, null));
+        Method resolve = UndoFileHandler.class.getDeclaredMethod("resolveOperationPaths", JsonArray.class, String.class);
+        resolve.setAccessible(true);
+        JsonArray frozen = (JsonArray) resolve.invoke(handler, operations, root.toString());
+        assertThrows(IllegalArgumentException.class, () ->
+                FileChangeUndoPlan.rebuildForReview(nested.toString(), Files.readString(nested), frozen, "A", false));
+        assertNull(FileChangeUndoPlan.rebuildForReview(created.toString(), Files.readString(created), frozen, "A", false).content());
+
+        // The disk paths are distinct, but IntelliJ normalizes both to the same VFS path.
+        assertThrows(IllegalArgumentException.class, () ->
+                handler.restoreNativeEdits(created.toString(), "A", frozen, null, false));
+        assertEquals("same", Files.readString(created));
+        assertEquals("same", Files.readString(nested));
     }
 
     private void assertQueuedUndoDirectory(String type) throws Exception {

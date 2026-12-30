@@ -4,6 +4,7 @@ import com.github.claudecodegui.bridge.BridgeDirectoryResolver;
 import com.github.claudecodegui.bridge.EnvironmentConfigurator;
 import com.github.claudecodegui.bridge.NodeDetector;
 import com.github.claudecodegui.handler.ClaudeCliPathHandler;
+import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
@@ -427,7 +428,7 @@ public class DaemonBridge {
         }
 
         synchronized (context) {
-            this.releaseClaudeFollowUps(context);
+            this.releaseRuntimeActivity(context);
         }
 
         // Cancel all pending requests
@@ -1036,33 +1037,22 @@ public class DaemonBridge {
             }
 
             case "task_event": {
-                // Async subagent lifecycle event (task_notification for a
-                // background Agent invoked with run_in_background:true). Emitted
-                // by the ai-bridge perpetual reader's inter-turn branch; dispatch
-                // to listeners exactly like session_updated so ClaudeChatWindow
-                // can forward it to the frontend.
-                //
-                // Dual delivery path (intentional defense-in-depth): task_* may
-                // ALSO reach the frontend in-turn via the [MESSAGE] stream
-                // (ClaudeMessageHandler.handleSystemMessage -> notifyTaskEvent),
-                // depending on whether the SDK drains task_notification before or
-                // after the turn's result. Both paths converge on
-                // SessionCallbackAdapter.onTaskEvent -> window.onTaskEvent, where
-                // registerCallbacks.ts dedups by tool_use_id + observable fields,
-                // so a duplicate delivery is a no-op rather than a double update.
-                // Do NOT delete either path without first confirming at runtime
-                // which is active (enable LOG.debug below + ai-bridge's
-                // [PERPETUAL_READER] Inter-turn log to verify).
-                String taskSessionId = obj.has("sessionId") && obj.get("sessionId").isJsonPrimitive()
-                        ? obj.get("sessionId").getAsString() : "?";
-                LOG.debug("[DaemonBridge] task_event received: sessionId=" + taskSessionId);
-                for (DaemonEventListener listener : eventListeners) {
-                    try {
-                        listener.onDaemonEvent(event, obj);
-                    } catch (Exception ex) {
-                        LOG.warn("[DaemonBridge] Listener threw while handling " + event, ex);
+                // Cache Gemini lists for page replay. Claude also sends
+                // individual agent notifications through the in-turn message stream.
+                JsonElement task = obj.get("taskEvent");
+                String taskSessionId = primitiveString(obj, "sessionId");
+                String epoch = primitiveString(obj, "runtimeSessionEpoch");
+                if (taskSessionId != null && epoch != null
+                        && task instanceof JsonObject snapshot && snapshot.get("tasks") instanceof JsonArray tasks
+                        && "gemini_background_tasks_changed".equals(primitiveString(snapshot, "subtype"))) {
+                    GeminiTaskKey key = new GeminiTaskKey(taskSessionId, epoch);
+                    if (tasks.isEmpty()) {
+                        context.geminiTasks.remove(key);
+                    } else {
+                        context.geminiTasks.put(key, obj);
                     }
                 }
+                this.dispatchDaemonEvent(event, obj);
                 break;
             }
 
@@ -1192,9 +1182,41 @@ public class DaemonBridge {
         }
     }
 
+    /** Replay the current list, including a completion missed while the page was disconnected. */
+    public void replayGeminiBackgroundTasks(String sessionId, String runtimeSessionEpoch) {
+        while (true) {
+            DaemonGenerationContext context = this.daemonContext;
+            // An idle shutdown leaves no generation to lock. Order the empty
+            // replay before publication of a replacement generation.
+            synchronized (context == null ? this.startLock : context) {
+                if (this.daemonContext != context) {
+                    continue;
+                }
+                JsonObject event = context == null || !context.isActive() ? null
+                        : context.geminiTasks.get(new GeminiTaskKey(sessionId, runtimeSessionEpoch));
+                this.dispatchDaemonEvent("task_event", event != null
+                        ? event : emptyGeminiTasks(sessionId, runtimeSessionEpoch));
+                return;
+            }
+        }
+    }
+
+    /** Clear a disconnected page's list only for the requested session and runtime. */
+    public static JsonObject emptyGeminiTasks(String sessionId, String epoch) {
+        JsonObject snapshot = new JsonObject();
+        snapshot.addProperty("subtype", "gemini_background_tasks_changed");
+        snapshot.addProperty("session_id", sessionId);
+        snapshot.add("tasks", new JsonArray());
+        JsonObject event = new JsonObject();
+        event.addProperty("sessionId", sessionId);
+        event.addProperty("runtimeSessionEpoch", epoch);
+        event.add("taskEvent", snapshot);
+        return event;
+    }
+
     // Called under the generation monitor after it stops accepting output. An
     // abrupt shutdown cannot send the native result/disposal event to unlock input.
-    private void releaseClaudeFollowUps(DaemonGenerationContext context) {
+    private void releaseRuntimeActivity(DaemonGenerationContext context) {
         for (var followUp : context.claudeFollowUps.entrySet()) {
             JsonObject payload = new JsonObject();
             payload.addProperty("type", "daemon");
@@ -1205,6 +1227,10 @@ public class DaemonBridge {
             this.dispatchDaemonEvent(CLAUDE_FOLLOW_UP_ACTIVITY, payload);
         }
         context.claudeFollowUps.clear();
+        for (GeminiTaskKey key : context.geminiTasks.keySet()) {
+            this.dispatchDaemonEvent("task_event", emptyGeminiTasks(key.sessionId(), key.epoch()));
+        }
+        context.geminiTasks.clear();
     }
 
     private void handleIdleShutdownRequest(DaemonGenerationContext context, long token) {
@@ -1226,7 +1252,7 @@ public class DaemonBridge {
                 }
             }
             if (approved) {
-                this.releaseClaudeFollowUps(context);
+                this.releaseRuntimeActivity(context);
             }
         }
 
@@ -1281,7 +1307,7 @@ public class DaemonBridge {
                 claimedStopEpoch = stopEpoch;
                 context.claimDeath();
             }
-            this.releaseClaudeFollowUps(context);
+            this.releaseRuntimeActivity(context);
             failedHandlers = context.drainRequests();
         }
 
@@ -1655,6 +1681,9 @@ public class DaemonBridge {
         STOPPED
     }
 
+    /** Multiple agy conversations can report tasks during the same runtime epoch. */
+    private record GeminiTaskKey(String sessionId, String epoch) { }
+
     /** Owns all mutable state that must never cross a daemon generation boundary. */
     static final class DaemonGenerationContext {
         private final Process process;
@@ -1667,6 +1696,7 @@ public class DaemonBridge {
         private final ConcurrentHashMap<String, PendingRequest> pendingRequests =
                 new ConcurrentHashMap<>();
         // Guarded by the generation monitor for ordered live delivery and replay.
+        private final Map<GeminiTaskKey, JsonObject> geminiTasks = new HashMap<>();
         private final Map<String, String> claudeFollowUps = new HashMap<>();
         private final Deque<String> recentStderrLines = new ArrayDeque<>();
         private final HeartbeatTimestamps heartbeatTimestamps;

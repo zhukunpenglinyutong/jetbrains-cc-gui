@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useState } from 'react';
 
 export interface ToastAction {
   label: string;
@@ -10,7 +10,12 @@ export interface ToastMessage {
   message: string;
   type?: 'info' | 'success' | 'warning' | 'error';
   action?: ToastAction;
+  gate?: ToastGate;
 }
+
+/** A one-shot notice may hold a cross-tab lock until its first visible frame. */
+export type ToastGate = (show: () => Promise<boolean>, signal: AbortSignal) => Promise<boolean>;
+export type AddToast = (message: string, type?: ToastMessage['type'], action?: ToastAction, gate?: ToastGate) => void;
 
 interface ToastProps {
   message: ToastMessage;
@@ -65,6 +70,56 @@ const Toast: React.FC<ToastProps> = ({ message, onDismiss, duration = 1000 }) =>
   );
 };
 
+/** A queued toast can be cleared before it ever mounts. Only mounted, visible pages compete. */
+function GatedToast({ gate, ...props }: ToastProps & { gate: ToastGate }) {
+  const { message: { id }, onDismiss } = props;
+  const [confirm, setConfirm] = useState<((visible: boolean) => void) | null>(null);
+
+  useLayoutEffect(() => {
+    let attempt: AbortController | undefined;
+    const syncVisibility = () => {
+      if (document.hidden) {
+        // Frames can stop in a background page. Give another page the lock immediately.
+        attempt?.abort();
+        attempt = undefined;
+        setConfirm(null);
+        return;
+      }
+      if (attempt) return;
+      attempt = new AbortController();
+      const { signal } = attempt;
+      const show = () => new Promise<boolean>(resolve => {
+        if (signal.aborted || document.hidden) return resolve(false);
+        signal.addEventListener('abort', () => resolve(false), { once: true });
+        setConfirm(() => resolve);
+      });
+      const finish = (shown: boolean) => {
+        if (signal.aborted) return;
+        document.removeEventListener('visibilitychange', syncVisibility);
+        if (!shown) onDismiss(id);
+      };
+      void gate(show, signal).then(finish, () => finish(false));
+    };
+    document.addEventListener('visibilitychange', syncVisibility);
+    syncVisibility();
+    return () => {
+      document.removeEventListener('visibilitychange', syncVisibility);
+      attempt?.abort();
+    };
+  }, [gate, id, onDismiss]);
+
+  useLayoutEffect(() => {
+    if (!confirm) return;
+    // The first frame starts the entrance animation at zero opacity. Allow a paint before recording.
+    let frame = requestAnimationFrame(() => {
+      frame = requestAnimationFrame(() => confirm(!document.hidden));
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [confirm]);
+
+  return confirm ? <Toast {...props} /> : null;
+}
+
 interface ToastContainerProps {
   messages: ToastMessage[];
   onDismiss: (id: string) => void;
@@ -92,14 +147,12 @@ const getDuration = (type?: ToastMessage['type']) => {
 export const ToastContainer: React.FC<ToastContainerProps> = ({ messages, onDismiss }) => {
   return (
     <div className="toast-container">
-      {messages.map((msg) => (
-        <Toast
-          key={msg.id}
-          message={msg}
-          onDismiss={onDismiss}
-          duration={getDuration(msg.type)}
-        />
-      ))}
+      {messages.map(message => {
+        const props = { message, onDismiss, duration: getDuration(message.type) };
+        return message.gate
+          ? <GatedToast key={message.id} gate={message.gate} {...props} />
+          : <Toast key={message.id} {...props} />;
+      })}
     </div>
   );
 };

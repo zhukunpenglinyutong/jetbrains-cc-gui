@@ -1,5 +1,6 @@
 package com.github.claudecodegui.provider.common;
 
+import com.github.claudecodegui.bridge.ProcessErrorMarker;
 import com.github.claudecodegui.session.ClaudeSession;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
@@ -107,16 +108,10 @@ public abstract class MarkerCliBridge extends BaseSDKBridge {
                 assistantContent.append(content);
             }
             callback.onMessage("content", content);
+        } else if (line.startsWith("[SEND_CANCELLED]")) {
+            result.cancelled = true;
         } else if (line.startsWith("[SEND_ERROR]")) {
-            String jsonStr = line.substring("[SEND_ERROR]".length()).trim();
-            String errorMessage = jsonStr;
-            try {
-                JsonObject obj = gson.fromJson(jsonStr, JsonObject.class);
-                if (obj != null && obj.has("error") && !obj.get("error").isJsonNull()) {
-                    errorMessage = obj.get("error").getAsString();
-                }
-            } catch (Exception ignored) {
-            }
+            String errorMessage = ProcessErrorMarker.decodePayload(line.substring("[SEND_ERROR]".length())).message();
             hadSendError.set(true);
             result.success = false;
             result.error = errorMessage;

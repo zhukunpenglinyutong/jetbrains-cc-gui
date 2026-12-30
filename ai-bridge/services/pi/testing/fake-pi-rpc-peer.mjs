@@ -168,6 +168,11 @@ function handlePrompt(command) {
   send({ type: 'message_end', message: { role: 'user', content: initialText } });
   startAssistant();
 
+  if (text === 'INCOMPLETE_ASSISTANT') {
+    settle(false);
+    return;
+  }
+
   if (text.includes('EXTENSION_UI')) {
     send({
       type: 'extension_ui_request',
@@ -216,11 +221,11 @@ function handleSteer(command) {
   }
   if (text.includes('HANDLED_STEER')) {
     respond(command.id, 'steer', { disposition: 'handled' });
-    setTimeout(() => send({ type: 'agent_settled', aborted: false }), 10);
+    setTimeout(() => finishAssistant('done'), 10);
     return;
   }
   if (text === 'DELAY_STOP' || text === 'DELAY_END') {
-    if (text === 'DELAY_END') settle();
+    if (text === 'DELAY_END') finishAssistant('done');
     setTimeout(() => {
       lateInputs.push(text);
       respond(command.id, 'steer', { disposition: 'queued' });
@@ -277,7 +282,7 @@ function handleSteer(command) {
     return;
   }
   if (text.includes('NO_FOLD')) {
-    setTimeout(() => settle(false), 20);
+    setTimeout(() => finishAssistant('done'), 20);
     return;
   }
 
@@ -324,7 +329,7 @@ function handleCommand(command) {
         sessionFile: process.env.FAKE_PI_SESSION_FILE || '',
       });
       if (race) {
-        settle(false);
+        finishAssistant('done');
         active = true;
       }
       break;

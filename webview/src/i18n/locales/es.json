@@ -529,7 +529,15 @@
     "backgroundTasksActive_one": "{{count}} en ejecución",
     "backgroundTasksActive_other": "{{count}} en ejecución",
     "backgroundTasksStopAfterAnswer": "Se puede detener al terminar la respuesta",
+    "backgroundTaskActions": {
+      "kill": "Detener tarea",
+      "send_input": "Enviar entrada",
+      "status": "Estado de la tarea",
+      "list": "Lista de tareas"
+    },
     "backgroundTaskDetails": {
+      "waiting": "En espera",
+      "background": "Tiempo en segundo plano",
       "type": "Tipo",
       "taskId": "ID de tarea",
       "runId": "ID de ejecución",
@@ -537,6 +545,7 @@
       "elapsed": "En ejecución"
     },
     "backgroundTaskTypes": {
+      "schedule": "Tarea programada",
       "local_bash": "Comando",
       "local_agent": "Subagente",
       "remote_agent": "Agente remoto",
@@ -1765,6 +1774,7 @@
       "queued": "En cola: {{count}}"
     },
     "timedOut": "Tiempo agotado",
+    "receiptGroup": "{{count}} registros de permisos",
     "allowSession": "Permitir en esta sesión",
     "dialogTitle": "Solicitud de permiso",
     "allow": "Permitir una vez",
@@ -1778,6 +1788,9 @@
       "Read": "Leer archivo",
       "ReadBatch": "Leer archivos en lote",
       "Bash": "Ejecutar comando",
+      "codexCommandExecution": "Ejecutar comando",
+      "codexFileChange": "Editar archivos",
+      "codexPermissions": "Permisos adicionales",
       "TodoWrite": "Escribir tarea",
       "TodoRead": "Leer tarea",
       "WebSearch": "Búsqueda web",
@@ -1788,9 +1801,14 @@
     },
     "userCancelled": "Permission request cancelled",
     "previewUnavailable": "Native file preview is unavailable. You can deny or cancel this request.",
-    "requestedPermissions": "Requested native permissions",
-    "allowWithRule": "Allow with this command rule",
-    "allowWithNetworkRule": "Allow with this network rule",
+    "requestedPermissions": "Permisos nativos solicitados",
+    "allowWithRule": "Permitir con esta regla de comandos",
+    "allowWithNetworkRule": "Permitir con esta regla de red",
+    "denyWithNetworkRule": "Denegar con esta regla de red",
+    "scopeNetwork": "Red",
+    "scopeRead": "Sistema de archivos (lectura)",
+    "scopeWrite": "Sistema de archivos (escritura)",
+    "scopeNone": "Sin acceso adicional",
     "codexDeliveryRetry": "Codex no recibió tu elección ({{error}}). Vuelve a elegir.",
     "codexDeliveryFailed": "Codex no recibió tu elección ({{error}}). Si la conversación no continúa, pulsa Detener y vuelve a enviar el mensaje.",
     "codexDeliveryUnconfirmed": "Codex aún no ha confirmado tu elección ({{error}}). Puede que todavía se aplique, así que no respondas de nuevo; si la conversación no continúa, pulsa Detener y vuelve a enviar el mensaje."
@@ -2833,6 +2851,8 @@
     "tooltipFull": "Rewrite prompt to provide more context and improve agent responses",
     "shortcut": "⌘/",
     "enhancing": "Enhancing prompt...",
+    "failed": "No se pudo mejorar el prompt",
+    "partialResult": "El prompt mejorado está incompleto.",
     "originalPrompt": "Original Prompt",
     "enhancedPrompt": "Enhanced Prompt",
     "useEnhanced": "Use Enhanced",

@@ -65,16 +65,26 @@ public class GeminiCliBridge extends MarkerCliBridge {
         this(new GeminiHistoryReader());
     }
 
+    /** Routes background task snapshots from each replacement daemon to its chat window. */
+    public GeminiCliBridge(DaemonBridge.DaemonEventListener listener) {
+        this(new GeminiHistoryReader(), listener);
+    }
+
     /** Test constructor so history loading can be pointed at an isolated fixture. */
     GeminiCliBridge(GeminiHistoryReader historyReader) {
+        this(historyReader, null);
+    }
+
+    private GeminiCliBridge(GeminiHistoryReader historyReader, DaemonBridge.DaemonEventListener listener) {
         super(GeminiCliBridge.class);
         this.historyReader = historyReader;
         this.daemonCoordinator = new GeminiDaemonCoordinator(
                 LOG,
-                nodeDetector,
+                this.nodeDetector,
                 this::getDirectoryResolver,
-                envConfigurator,
-                env -> configureProviderEnv(env, "{}")
+                this.envConfigurator,
+                env -> this.configureProviderEnv(env, "{}"),
+                listener
         );
         this.daemonRequestExecutor = new GeminiDaemonRequestExecutor(LOG, this);
     }
@@ -112,6 +122,11 @@ public class GeminiCliBridge extends MarkerCliBridge {
 
     public DaemonBridge getCurrentDaemonBridgeForInspection() {
         return this.daemonCoordinator.getCurrentDaemonBridge();
+    }
+
+    /** Restore task state without starting a process for a history-only session. */
+    public void replayBackgroundTasks(String sessionId, String epoch) {
+        this.daemonCoordinator.replayBackgroundTasks(sessionId, epoch);
     }
 
     public void shutdownDaemon() {

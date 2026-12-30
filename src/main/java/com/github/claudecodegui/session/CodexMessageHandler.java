@@ -1,12 +1,12 @@
 package com.github.claudecodegui.session;
 
 import com.github.claudecodegui.handler.CodexMessageConverter;
+import com.github.claudecodegui.provider.codex.CodexCliNoticeHistory;
 import com.github.claudecodegui.provider.common.MessageCallback;
 import com.github.claudecodegui.provider.common.SDKResult;
 import com.github.claudecodegui.session.ClaudeSession.Message;
 import com.github.claudecodegui.util.TokenUsageUtils;
 import com.github.claudecodegui.util.TurnUsageAccumulator;
-import com.github.claudecodegui.util.UsageCostCalculator;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
@@ -88,6 +88,7 @@ public class CodexMessageHandler implements MessageCallback {
     private com.google.gson.JsonObject currentTurnContextUsage;
     private boolean awaitingFirstAssistant = true;
     private JsonObject pendingTurnUsage;
+    private CodexTurnUsage codexTurnUsage;
 
     /** Running whole-turn total of per-step [USAGE] markers, and the message showing it. */
     private final TurnUsageAccumulator stepTurnUsage = new TurnUsageAccumulator();
@@ -122,11 +123,17 @@ public class CodexMessageHandler implements MessageCallback {
     private CodexMessageHandler(SessionState state, CallbackHandler callbackHandler,
                                 boolean reportStateErrors, String clientMessageId, Object turnOwner) {
         this.state = state;
+        codexTurnUsage = new CodexTurnUsage(state.getModel(), state.getCodexServiceTier());
         this.turnGuard = new TurnGuard(state, turnOwner);
         this.executionTurn = state.executionTurnForOwner(turnOwner);
         this.callbackHandler = callbackHandler;
         this.reportStateErrors = reportStateErrors;
         this.clientMessageId = clientMessageId;
+    }
+
+    /** Freeze the settings actually dispatched, including a per-send override of the session tier. */
+    void setCodexPricing(String model, String tier) {
+        codexTurnUsage = new CodexTurnUsage(model, tier);
     }
 
     /**
@@ -340,6 +347,14 @@ public class CodexMessageHandler implements MessageCallback {
                     this.state.setCwd(cwd);
                 }
             }
+        }
+        // Preserve delivery to runtime subscribers even when the toast was shown in an earlier IDE run.
+        if ("nativeWarning".equals(stringProperty(event, "kind"))
+                && event.get("payload") instanceof JsonObject payload
+                && "cliVersionOutdated".equals(stringProperty(payload, "method"))
+                && CodexCliNoticeHistory.wasShown(stringProperty(payload, "version"), stringProperty(payload, "minimumVersion"))) {
+            payload.addProperty("noticeShown", true);
+            content = event.toString();
         }
         this.callbackHandler.notifyCodexRuntimeEvent(content);
     }
@@ -730,12 +745,7 @@ public class CodexMessageHandler implements MessageCallback {
                 return;
             }
 
-            com.google.gson.JsonObject usage = msgJson.getAsJsonObject("usage");
-            // The result message carries the turn.completed usage, which covers exactly
-            // one turn but counts cached tokens inside input_tokens (OpenAI convention).
-            // Normalize to the Claude usage schema (input excludes cache) and stamp it
-            // as turnUsage for the per-turn token display in the webview.
-            com.google.gson.JsonObject turnUsage = buildTurnUsage(usage);
+            JsonObject turnUsage = codexTurnUsage.update(msgJson);
             // turn.completed usage is per-turn accounting only. Some Codex SDK
             // versions expose session-cumulative values here, and the result never
             // carries the authoritative context window. Only token_count may update
@@ -750,26 +760,6 @@ public class CodexMessageHandler implements MessageCallback {
         } catch (Exception e) {
             LOG.debug("Failed to parse Codex result message: " + e.getMessage());
         }
-    }
-
-    /**
-     * Build a whole-turn usage object in the Claude usage schema from a Codex usage
-     * object whose input_tokens include cached tokens.
-     *
-     * @param usage usage in ai-bridge Claude-compatible format (input includes cache)
-     * @return turn usage with input_tokens excluding cache, cache fields separate
-     * @since 1.0.0
-     */
-    private static com.google.gson.JsonObject buildTurnUsage(com.google.gson.JsonObject usage) {
-        int input = readInt(usage, "input_tokens");
-        int output = readInt(usage, "output_tokens");
-        int cacheRead = readInt(usage, "cache_read_input_tokens", "cached_input_tokens");
-        com.google.gson.JsonObject turnUsage = new com.google.gson.JsonObject();
-        turnUsage.addProperty("input_tokens", Math.max(0, input - cacheRead));
-        turnUsage.addProperty("cache_creation_input_tokens", 0);
-        turnUsage.addProperty("cache_read_input_tokens", cacheRead);
-        turnUsage.addProperty("output_tokens", output);
-        return turnUsage;
     }
 
     private static int readInt(com.google.gson.JsonObject json, String... keys) {
@@ -796,8 +786,8 @@ public class CodexMessageHandler implements MessageCallback {
      * <p>The gemini payload is the canonical claude-shape usage (input_tokens /
      * output_tokens / cache_creation_input_tokens / cache_read_input_tokens,
      * plus an additive thinking_tokens). Its counters are stored as reported: the provider's
-     * input figure is reported cache-exclusive, so the codex buildTurnUsage
-     * normalization (input includes cache → subtract cacheRead) must NOT be
+     * input figure is reported cache-exclusive, so the Codex
+     * normalization (subtracting cache reads and writes) must NOT be
      * applied here. thinking_tokens passes through for the per-turn display
      * but is never part of the context-ring math.
      *
@@ -1064,9 +1054,11 @@ public class CodexMessageHandler implements MessageCallback {
                 }
                 if (turnUsage != null) {
                     msg.raw.add("turnUsage", turnUsage);
-                    Double turnCostUsd = UsageCostCalculator.calculateTurnCostUsd("codex", turnUsage, state.getModel());
+                    Double turnCostUsd = codexTurnUsage.costUsd();
                     if (turnCostUsd != null) {
                         msg.raw.addProperty("turnCostUsd", turnCostUsd);
+                    } else {
+                        msg.raw.remove("turnCostUsd");
                     }
                 }
                 return true;
@@ -1538,6 +1530,7 @@ public class CodexMessageHandler implements MessageCallback {
         // A newly bound Codex operation can report usage before turn/started.
         if (!awaitingFirstAssistant || isStreaming || streamEndedThisTurn) {
             currentTurnContextUsage = null;
+            codexTurnUsage = new CodexTurnUsage(state.getModel(), state.getCodexServiceTier());
             resetStreamingAccumulator();
         }
         isStreaming = true;

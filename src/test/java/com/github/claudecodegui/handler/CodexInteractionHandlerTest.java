@@ -5,6 +5,7 @@ import com.github.claudecodegui.provider.codex.CodexSDKBridge;
 import com.github.claudecodegui.provider.common.MessageCallback;
 import com.github.claudecodegui.provider.common.SDKResult;
 import com.github.claudecodegui.session.ClaudeSession;
+import com.github.claudecodegui.session.SessionExecutionState;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import org.junit.Test;
@@ -23,13 +24,42 @@ import static org.junit.Assert.assertTrue;
 /** Checks that controls share the frontend's rule of waiting behind live sends. */
 public class CodexInteractionHandlerTest {
     @Test
+    public void echoesTheSubmittedTokenEvenWhenAnInteractionThrows() throws Exception {
+        RecordingJs callbacks = new RecordingJs();
+        CodexSDKBridge bridge = new CodexSDKBridge() {
+            @Override
+            public JsonObject respondCodexInteraction(String channelId, String cwd, String key,
+                    String token, JsonObject result) {
+                if ("failed".equals(token)) {
+                    throw new IllegalStateException("offline");
+                }
+                return new JsonObject();
+            }
+        };
+        CodexInteractionHandler handler = new CodexInteractionHandler(
+                new HandlerContext(null, null, bridge, null, callbacks));
+        for (String token : new String[]{"ok", "failed"}) {
+            JsonObject message = new JsonObject();
+            message.addProperty("interactionKey", "pending");
+            message.addProperty("dialogToken", token);
+            handler.handle("codex_interaction_response", message.toString());
+            JsonObject result = callbacks.results.poll(5, TimeUnit.SECONDS);
+            assertNotNull(result);
+            assertEquals("pending", result.get("interactionKey").getAsString());
+            assertEquals(token, result.get("dialogToken").getAsString());
+            assertEquals("failed".equals(token), result.has("error"));
+        }
+    }
+
+    @Test
     public void recoveryOnlyReplaysThePendingPlanIdentityToItsOwnThread() throws Exception {
         CompletableFuture<JsonObject> terminal = new CompletableFuture<>();
         AtomicInteger starts = new AtomicInteger();
         CodexSDKBridge bridge = new CodexSDKBridge() {
             @Override
             public CompletableFuture<JsonObject> executeCodexPlan(String channelId, String cwd, String threadId,
-                    String planItemId, String planText, String mode) {
+                    String planItemId, String planText, String mode,
+                    java.util.function.BooleanSupplier valid) {
                 starts.incrementAndGet();
                 return terminal;
             }
@@ -253,18 +283,60 @@ public class CodexInteractionHandlerTest {
             ClaudeSession session = new ClaudeSession(null, null, bridge, null);
             session.setProvider("codex");
             session.setSessionInfo("root", "/workspace");
+            session.setModel("selected-model");
+            session.getState().setSupplierId("codex", "selected-supplier");
             HandlerContext context = new HandlerContext(null, null, bridge, null, callbacks);
             context.setSession(session);
 
             new CodexInteractionHandler(context).handle(type, "{\"requestId\":\"control\"}");
 
             assertTrue(bridge.started.await(5, TimeUnit.SECONDS));
+            assertEquals("selected-model", bridge.route.model());
+            assertEquals("selected-supplier", bridge.route.supplierId());
             assertTrue(session.isBusy());
             assertTrue(session.isLoading());
             bridge.finish();
             assertNotNull(callbacks.results.poll(5, TimeUnit.SECONDS));
             assertFalse(session.isBusy());
             assertFalse(session.isLoading());
+        }
+    }
+
+    @Test
+    public void stoppedControlsAreCancelledButRouteChangesStillReportErrors() throws Exception {
+        for (String type : new String[]{"codex_compact", "codex_review"}) {
+            for (String change : new String[]{"stop", "model", "supplier", "thread"}) {
+                RecordingBridge bridge = new RecordingBridge(true);
+                RecordingJs callbacks = new RecordingJs();
+                ClaudeSession session = new ClaudeSession(null, null, bridge, null);
+                session.setProvider("codex");
+                session.setSessionInfo("root", "/workspace");
+                session.getState().setChannelId(null);
+                HandlerContext context = new HandlerContext(null, null, bridge, null, callbacks);
+                context.setSession(session);
+                new CodexInteractionHandler(context).handle(type, "{\"requestId\":\"control\"}");
+                assertTrue(bridge.started.await(5, TimeUnit.SECONDS));
+                switch (change) {
+                    case "stop" -> session.interrupt().get(5, TimeUnit.SECONDS);
+                    case "thread" -> session.setSessionInfo("different", "/workspace");
+                    case "model" -> session.setModel("another-model");
+                    case "supplier" -> session.getState().setSupplierId("codex", "other-supplier");
+                }
+                assertFalse(change, bridge.valid.getAsBoolean());
+                bridge.terminal.complete(CodexInteractionPayload.errorResult("Cancelled before dispatch"));
+                var response = callbacks.results.poll(5, TimeUnit.SECONDS);
+                assertNotNull(response);
+                if ("stop".equals(change) || "thread".equals(change)) {
+                    assertEquals("interrupted", response.get("outcome").getAsString());
+                } else {
+                    assertFalse(response.has("outcome"));
+                    assertTrue(response.has("error"));
+                }
+                if ("stop".equals(change)) {
+                    assertEquals(SessionExecutionState.Outcome.CANCELLED, session.getState().getExecutionSnapshot().outcome());
+                }
+                assertFalse(session.isBusy());
+            }
         }
     }
 
@@ -313,8 +385,8 @@ public class CodexInteractionHandlerTest {
                     String threadId,
                     String planItemId,
                     String planText,
-                    String permissionMode
-            ) {
+                    String permissionMode,
+                    java.util.function.BooleanSupplier valid) {
                 planModes.add(permissionMode == null ? "" : permissionMode);
                 JsonObject result = new JsonObject();
                 result.addProperty("success", true);
@@ -374,6 +446,8 @@ public class CodexInteractionHandlerTest {
         private final CompletableFuture<JsonObject> terminal = new CompletableFuture<>();
         private final boolean deferred;
         private volatile MessageCallback callback;
+        private volatile ControlRoute route;
+        private volatile java.util.function.BooleanSupplier valid;
 
         private RecordingBridge() {
             this(false);
@@ -386,7 +460,10 @@ public class CodexInteractionHandlerTest {
         /** Completes a fixture operation without starting a daemon. */
         @Override
         public CompletableFuture<JsonObject> compactCodex(String channelId, String cwd, String threadId,
-                                                          MessageCallback callback) {
+                                                          MessageCallback callback, ControlRoute route,
+                    java.util.function.BooleanSupplier valid) {
+            this.route = route;
+            this.valid = valid;
             this.operations.incrementAndGet();
             this.callback = callback;
             this.started.countDown();
@@ -399,8 +476,9 @@ public class CodexInteractionHandlerTest {
         /** Uses the same terminal for either long control. */
         @Override
         public CompletableFuture<JsonObject> reviewCodex(String channelId, String cwd, String threadId,
-                                                         MessageCallback callback) {
-            return this.compactCodex(channelId, cwd, threadId, callback);
+                                                         MessageCallback callback, ControlRoute route,
+                    java.util.function.BooleanSupplier valid) {
+            return this.compactCodex(channelId, cwd, threadId, callback, route, valid);
         }
 
         private void finish() {

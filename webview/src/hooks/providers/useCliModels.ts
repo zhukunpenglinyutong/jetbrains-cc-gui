@@ -153,7 +153,7 @@ export function useCliModels(currentProvider: string, scope: 'global' | 'session
   const [errorByProvider, setErrorByProvider] = useState<Record<string, string>>(() => ({ ...errorsCache }));
   const pendingLoadRef = useRef<{ provider: string; timer: ReturnType<typeof setTimeout> } | null>(null);
   const nativeRequestRef = useRef<{ id: string; rows: unknown[]; cursors: Set<unknown> } | null>(null);
-  const codexBindingRef = useRef<{ token: string; supplierId?: string } | null>(null);
+  const codexBindingRef = useRef<{ token: string; supplierId?: string; deferred: boolean } | null>(null);
 
   const clearPendingLoad = useCallback(() => {
     if (pendingLoadRef.current) {
@@ -163,6 +163,9 @@ export function useCliModels(currentProvider: string, scope: 'global' | 'session
   }, []);
 
   const beginLoad = useCallback((providerId: string, quiet = false) => {
+    // Opening the picker during the previous supplier's live turn cannot
+    // establish capabilities for the next supplier.
+    if (providerId === 'codex' && codexBindingRef.current?.deferred) return;
     if (pendingLoadRef.current?.provider === 'codex' && providerId !== 'codex') {
       nativeRequestRef.current = null;
       failCodexReasoningCapabilities();
@@ -225,6 +228,7 @@ export function useCliModels(currentProvider: string, scope: 'global' | 'session
       }
       if (!payload?.provider) return;
       const provider = payload.provider;
+      if (provider === 'codex' && codexBindingRef.current?.deferred) return;
       if (provider === 'claude' && scope === 'session') return;
       if (provider === 'claude' && payload.success !== false
         && payload.modelMapping && typeof payload.modelMapping === 'object' && !Array.isArray(payload.modelMapping)) {
@@ -370,25 +374,32 @@ export function useCliModels(currentProvider: string, scope: 'global' | 'session
   useEffect(() => {
     if (scope !== 'session' || currentProvider !== 'codex') return;
     const onSnapshot = (event: Event) => {
-      const detail = (event as CustomEvent<{ provider?: string; supplierId?: string; bindingToken?: string; busy?: boolean }>).detail;
-      if (detail?.provider !== 'codex' || !detail.bindingToken || detail.busy) return;
+      const detail = (event as CustomEvent<{
+        provider?: string; supplierId?: string; activeSupplierId?: string; bindingToken?: string; busy?: boolean;
+      }>).detail;
+      if (detail?.provider !== 'codex' || !detail.bindingToken) return;
       const previous = codexBindingRef.current;
-      if (previous?.token === detail.bindingToken && previous.supplierId === detail.supplierId) return;
-      codexBindingRef.current = { token: detail.bindingToken, supplierId: detail.supplierId };
+      const sameBinding = previous?.token === detail.bindingToken && previous.supplierId === detail.supplierId;
+      const deferred = !!detail.busy && (previous?.deferred === true || (!!previous && !sameBinding)
+        || (detail.activeSupplierId !== undefined && detail.activeSupplierId !== detail.supplierId));
+      if ((detail.busy && !deferred) || (sameBinding && previous.deferred === deferred)) return;
+      codexBindingRef.current = { token: detail.bindingToken, supplierId: detail.supplierId, deferred };
       nativeRequestRef.current = null;
+      if (pendingLoadRef.current?.provider === 'codex') clearPendingLoad();
       // Another supplier's catalog cannot vouch for this one's efforts (e.g. Ultra).
-      if (previous && previous.supplierId !== detail.supplierId) updateCodexReasoningCapabilities([], true);
+      if (deferred || previous?.supplierId !== detail.supplierId) updateCodexReasoningCapabilities([], true);
       delete modelsCache.codex;
       delete defaultModelCache.codex;
       delete catalogHasEntriesCache.codex;
       setModelsByProvider(prev => { const next = { ...prev }; delete next.codex; return next; });
       setDefaultModelByProvider(prev => { const next = { ...prev }; delete next.codex; return next; });
       setCatalogHasEntriesByProvider(prev => { const next = { ...prev }; delete next.codex; return next; });
-      beginLoad('codex');
+      if (deferred) setLoadingProvider(current => current === 'codex' ? null : current);
+      else beginLoad('codex');
     };
     window.addEventListener('session-supplier-snapshot', onSnapshot);
     return () => window.removeEventListener('session-supplier-snapshot', onSnapshot);
-  }, [currentProvider, scope, beginLoad]);
+  }, [currentProvider, scope, beginLoad, clearPendingLoad]);
 
   // Switching Claude providers changes settings.json, including cc-switch's
   // modelPicker. Invalidate even an empty catalog so routes cannot linger.

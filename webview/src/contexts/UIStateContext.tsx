@@ -1,6 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import ChangelogDialog from '../components/ChangelogDialog';
-import type { ToastAction, ToastMessage } from '../components/Toast';
+import type { AddToast, ToastMessage } from '../components/Toast';
 import type { SettingsTab } from '../components/settings/SettingsSidebar';
 import type { ProviderManageTab } from '../components/settings/ProviderTabSection';
 import type { ContextInfo, ViewMode } from '../hooks';
@@ -39,7 +39,7 @@ export interface UIStateContextValue {
 
   // Toasts
   toasts: ToastMessage[];
-  addToast: (message: string, type?: ToastMessage['type'], action?: ToastAction) => void;
+  addToast: AddToast;
   dismissToast: (id: string) => void;
   clearToasts: () => void;
 
@@ -91,15 +91,22 @@ export function UIStateProvider({ children }: { children: ReactNode }) {
   }, [recoveredAttachments]);
   // Until the user (or a programmatic edit) changes the draft, storage holds the authoritative copy.
   const draftDirtyRef = useRef(false);
+  const pendingSave = useRef(false);
+  const persist = useCallback(() => {
+    if (!pendingSave.current) return;
+    pendingSave.current = false;
+    void writeDraft(draftRef.current);
+  }, []);
   const setDraftInput = useCallback<React.Dispatch<React.SetStateAction<string>>>((value) => {
     const next = typeof value === 'function' ? value(draftRef.current) : value;
     draftRef.current = next;
     draftDirtyRef.current = true;
     updateDraftInput(next);
     // Synchronous, so a reload that cuts the async Cache Storage write short keeps the text.
-    mirrorDraft(next);
-    if (!next || document.visibilityState === 'hidden') void writeDraft(next);
-  }, []);
+    pendingSave.current = true;
+    if (!next || document.visibilityState === 'hidden') persist();
+    else mirrorDraft(next);
+  }, [persist]);
   const [searchOpen, setSearchOpen] = useState<boolean>(false);
 
   useEffect(() => {
@@ -153,7 +160,9 @@ export function UIStateProvider({ children }: { children: ReactNode }) {
         setDraftReady(true);
         return;
       }
-      if (!token) return stop();
+      // Cold starts have no handoff ticket or sessionStorage copy. A late cache hit
+      // may still fill an untouched editor, subject to the same live input/IME guard.
+      if (!token && (!text || draftDirtyRef.current || draftRef.current)) return stop();
       const saved = attachments?.filter(isValidAttachment) ?? [];
       const apply = (manual: boolean) => {
         if (!current()) return;
@@ -193,10 +202,10 @@ export function UIStateProvider({ children }: { children: ReactNode }) {
     if (draftReady) resolveChatMounted();
   }, [draftReady]);
   useEffect(() => {
-    if (!draftReady || !draftDirtyRef.current) return;
-    const timer = window.setTimeout(() => void writeDraft(draftInput), DRAFT_SAVE_DEBOUNCE_MS);
+    if (!draftReady || !pendingSave.current) return;
+    const timer = window.setTimeout(persist, DRAFT_SAVE_DEBOUNCE_MS);
     return () => window.clearTimeout(timer);
-  }, [draftInput, draftReady]);
+  }, [draftInput, draftReady, persist]);
   useEffect(() => {
     if (!draftReady) return;
     window.__ccguiPrepareRecoveryDraft = (token, reload = false) => prepareRecoveryDraft(token, reload, () => {
@@ -205,21 +214,26 @@ export function UIStateProvider({ children }: { children: ReactNode }) {
       return attachments ? { text: draftRef.current, attachments } : null;
     });
     const unsubscribe = subscribeSessionTransition(invalidateRecoveryDraft);
-    const persist = () => {
-      if (draftDirtyRef.current) void writeDraft(draftRef.current);
+    const onVisibility = () => {
+      if (document.visibilityState !== 'hidden') return;
+      // Timers can stop before either the input or storage debounce has fired.
+      captureRecoveryAttachments();
+      persist();
     };
     window.addEventListener('pagehide', persist);
+    document.addEventListener('visibilitychange', onVisibility);
     return () => {
       unsubscribe();
       delete window.__ccguiPrepareRecoveryDraft;
       window.removeEventListener('pagehide', persist);
+      document.removeEventListener('visibilitychange', onVisibility);
     };
-  }, [draftReady]);
+  }, [draftReady, persist]);
 
-  const addToast = useCallback((message: string, type: ToastMessage['type'] = 'info', action?: ToastAction) => {
+  const addToast = useCallback<AddToast>((message, type = 'info', action, gate) => {
     if (message === DEFAULT_STATUS || !message) return;
     const id = `toast-${Date.now()}-${Math.random()}`;
-    setToasts((prev) => [...prev, { id, message, type, action }]);
+    setToasts((prev) => [...prev, { id, message, type, action, gate }]);
   }, []);
 
   const dismissToast = useCallback((id: string) => {

@@ -18,7 +18,7 @@ public class WindowEventHandler extends BaseMessageHandler {
         "heartbeat", "tab_loading_changed", "tab_status_changed",
         "create_new_session", "frontend_ready", "history_dom_committed",
         "history_render_complete", "surface_damage_applied",
-        "refresh_slash_commands"
+        "refresh_slash_commands", "request_transcript_replay"
     };
 
     /**
@@ -35,6 +35,11 @@ public class WindowEventHandler extends BaseMessageHandler {
         void onHistoryRenderComplete(long commitEpoch);
         void onSurfaceDamageApplied(String token, String phase, boolean applied);
         void onRefreshSlashCommands();
+        /**
+         * Replay a full transcript snapshot when an incremental tail cannot be aligned.
+         */
+        default void onRequestTranscriptReplay() {
+        }
     }
 
     private final Callback callback;
@@ -73,6 +78,9 @@ public class WindowEventHandler extends BaseMessageHandler {
                 return true;
             case "refresh_slash_commands":
                 callback.onRefreshSlashCommands();
+                return true;
+            case "request_transcript_replay":
+                this.callback.onRequestTranscriptReplay();
                 return true;
             default:
                 return false;

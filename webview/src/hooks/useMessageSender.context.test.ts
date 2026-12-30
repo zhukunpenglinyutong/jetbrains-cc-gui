@@ -6,6 +6,7 @@ import { isLocalContextCommand, useMessageSender } from './useMessageSender';
 import { createOptions, getBridgePayload } from './useMessageSender.fixture';
 import { setSessionClaudeModelMappingPending, writeClaudeModelMapping } from '../utils/claudeModelMapping';
 import { updateCodexReasoningCapabilities } from '../utils/codexReasoningCapabilities';
+import { beginCodexSupplierSwitch, finishCodexSupplierSwitch } from '../utils/codexSupplierSwitch';
 import { useMessageQueue } from './useMessageQueue';
 import { REVIEW_MESSAGE_MAX_CHARS } from '../utils/markdownReviewLimits';
 import {
@@ -514,9 +515,44 @@ describe('useMessageSender - /context command', () => {
       expect(opts.startCodexCompaction).toHaveBeenCalledOnce();
       expect(opts.addToast).not.toHaveBeenCalled();
     } else {
-      expect(window.sendToJava).toHaveBeenCalledWith('codex_review:{}');
+      expect(getBridgePayload('codex_review')).toMatchObject({ requestId: expect.any(String), threadId: null });
+      expect(opts.addToast).not.toHaveBeenCalled();
     }
     expect((window.sendToJava as any).mock.calls.filter((call: [string]) => call[0].startsWith('send_message:'))).toHaveLength(0);
+  });
+
+  it('checks supplier selection at dispatch without blocking Stop, local settings or Claude', () => {
+    const opts = createOptions({ currentProvider: 'codex' });
+    const { result, rerender } = renderHook((currentProvider: string) => useMessageSender({ ...opts, currentProvider }),
+      { initialProps: 'codex' });
+    try {
+      beginCodexSupplierSwitch('pending');
+      for (const input of ['draft', '/compact', '/review']) expect(result.current.handleSubmit(input)).toBe('refused');
+      expect(opts.startCodexCompaction).not.toHaveBeenCalled();
+      expect(window.sendToJava).not.toHaveBeenCalled();
+      expect(result.current.handleSubmit('/approvals')).toBe('handled');
+      expect(result.current.interruptSession()).toBe(true);
+      expect(window.sendToJava).toHaveBeenCalledWith('interrupt_session:');
+      rerender('claude');
+      act(() => expect(result.current.handleSubmit('Claude prompt')).toBe('started'));
+    } finally {
+      finishCodexSupplierSwitch('pending');
+    }
+  });
+
+  it.each(['/compact', '/review'])('rechecks Ultra before a direct %s, including before the picker reconciles', command => {
+    const opts = createOptions({ currentProvider: 'codex', selectedModel: 'native-model', reasoningEffort: 'ultra' });
+    const { result } = renderHook(() => useMessageSender(opts));
+    const submit = result.current.handleSubmit;
+    act(() => {
+      expect(submit(command)).toBe('blocked');
+      updateCodexReasoningCapabilities([{ id: 'native-model', supportedReasoningEfforts: ['high'] }]);
+      expect(submit(command)).toBe('blocked');
+    });
+    expect(opts.startCodexCompaction).not.toHaveBeenCalled();
+    expect(window.sendToJava).not.toHaveBeenCalled();
+    expect(opts.addToast).toHaveBeenCalledWith('chat.codexUltraCapabilitiesLoading', 'info');
+    expect(opts.addToast).toHaveBeenCalledWith('chat.codexUltraCapabilitiesUnavailable', 'info');
   });
 
   it.each(['/review', '/diff'])('reports an unavailable bridge without claiming %s started', (command) => {

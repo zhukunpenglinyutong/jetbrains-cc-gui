@@ -157,7 +157,6 @@ for (const fixture of fixtures) {
         });
         if (message.startsWith('send_message:')) {
           bridge.__ccSwitchSends.push(JSON.parse(message.slice('send_message:'.length)));
-          setTimeout(() => bridge.updateLoadingStatus?.(false), 0);
         }
       };
     }, { appVersion: APP_VERSION, selectedModel: fixture.selectedModel, catalog, modelMappingEnv: fixture.settings.env });

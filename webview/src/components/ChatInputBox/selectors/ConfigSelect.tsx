@@ -40,18 +40,10 @@ const TOGGLE_BUTTON_STYLE: React.CSSProperties = {
 const DROPDOWN_STYLE: React.CSSProperties = {
   position: 'absolute',
   bottom: '100%',
-  marginBottom: '4px',
   zIndex: 10000,
   minWidth: '200px',
   maxWidth: 'calc(100vw - 16px)',
   overflow: 'visible',
-};
-
-const FAINT_DIVIDER_STYLE: React.CSSProperties = {
-  height: 1,
-  background: 'var(--dropdown-border)',
-  margin: '4px 0',
-  opacity: 0.5,
 };
 
 const TOAST_STYLE: React.CSSProperties = { zIndex: 20000 };
@@ -87,7 +79,7 @@ export const ConfigSelect = ({
   const agentAbortControllerRef = useRef<AbortController | null>(null);
   const toastTimerRef = useRef<number | undefined>(undefined);
 
-  const { positionedStyle: mainPositionedStyle, recalculate: mainRecalculate } = useDropdownPosition({
+  const { positionedStyle: mainPositionedStyle, maxHeight, recalculate: mainRecalculate } = useDropdownPosition({
     buttonRef,
     dropdownRef,
   });
@@ -215,9 +207,10 @@ export const ConfigSelect = ({
   }, [activeSubmenu, loadAgents]);
 
   useLayoutEffect(() => {
-    if (isOpen) {
-      mainRecalculate();
-    }
+    if (!isOpen) return;
+    mainRecalculate();
+    window.addEventListener('resize', mainRecalculate);
+    return () => window.removeEventListener('resize', mainRecalculate);
   }, [isOpen, mainRecalculate]);
 
   useEffect(() => {
@@ -246,8 +239,8 @@ export const ConfigSelect = ({
       {isOpen && (
         <div
           ref={dropdownRef}
-          className="selector-dropdown"
-          style={{ ...DROPDOWN_STYLE, ...mainPositionedStyle }}
+          className="selector-dropdown config-dropdown"
+          style={{ ...DROPDOWN_STYLE, ...mainPositionedStyle, maxHeight }}
         >
           {/* Agent Item */}
           <AgentMenuItem
@@ -292,39 +285,36 @@ export const ConfigSelect = ({
           {/* Divider */}
           <div className="selector-divider" />
 
-          {/* Streaming Switch Item */}
-          <ConfigSwitchOption
-            preview="stream"
-            label={t('settings.basic.streaming.label')}
-            value={streamingEnabled}
-            defaultChecked
-            onChange={onStreamingEnabledChange}
-            onMouseEnter={() => setActiveSubmenu('none')}
-          />
+          <div className="config-dropdown-actions">
+            <ConfigSwitchOption
+              preview="stream"
+              label={t('settings.basic.streaming.label')}
+              value={streamingEnabled}
+              defaultChecked
+              onChange={onStreamingEnabledChange}
+              onMouseEnter={() => setActiveSubmenu('none')}
+            />
 
-          {/* Divider */}
-          <div style={FAINT_DIVIDER_STYLE} />
+            <div className="selector-divider" />
 
-          {/* Thinking Switch Item */}
-          <ConfigSwitchOption
-            preview="thinking"
-            label={t('common.thinking')}
-            value={alwaysThinkingEnabled}
-            defaultChecked={false}
-            onChange={onToggleThinking}
-            disabled={thinkingUnavailable}
-            title={thinkingUnavailable ? t('sessionSupplier.unavailable', 'Supplier unavailable. Reopen this menu to retry or select another supplier.') : undefined}
-            onMouseEnter={() => setActiveSubmenu('none')}
-          />
+            <ConfigSwitchOption
+              preview="thinking"
+              label={t('common.thinking')}
+              value={alwaysThinkingEnabled}
+              defaultChecked={false}
+              onChange={onToggleThinking}
+              disabled={thinkingUnavailable}
+              title={thinkingUnavailable ? t('sessionSupplier.unavailable', 'Supplier unavailable. Reopen this menu to retry or select another supplier.') : undefined}
+              onMouseEnter={() => setActiveSubmenu('none')}
+            />
 
-          {/* Divider */}
-          <div style={FAINT_DIVIDER_STYLE} />
+            <div className="selector-divider" />
 
-          {/* Official Docs Item */}
-          <OfficialDocsOption
-            onClose={closeMenu}
-            onMouseEnter={() => setActiveSubmenu('none')}
-          />
+            <OfficialDocsOption
+              onClose={closeMenu}
+              onMouseEnter={() => setActiveSubmenu('none')}
+            />
+          </div>
         </div>
       )}
 

@@ -22,19 +22,17 @@ import {
 import { killChildTree } from '../../utils/cli-spawn.js';
 import {
   beginStream,
-  createToolIds,
   emitSendError,
   emitSessionId,
   endStream,
-  isNonEmptySessionId,
-  rejectInvalidResume,
 } from '../../utils/marker-protocol.js';
 import {
   cleanupMaterializedImagePaths,
 } from '../../utils/cli-image-input.js';
 import {
   buildPiRpcArgs,
-  emitPiEventMarkers,
+  createPiMarkerProcessor,
+  isSafePiSessionId,
   preparePiPrompt,
   sendPreparedPiPrint,
 } from './message-service.js';
@@ -496,55 +494,21 @@ function handleEvent(runtime, event) {
   if (event.type === 'agent_start' || event.type === 'message_start') turn.agentStarted = true;
   if (turn.initialUserSeen && event.type !== 'message_start') publishSessionIfSaved(runtime, turn);
 
-  if (event.type === 'message_start') {
-    const message = event.message;
-    if (message?.role === 'user') {
-      handleUserMessage(runtime, extractUserMessageText(message));
-    }
-    return;
+  if (event.type === 'message_start' && event.message?.role === 'user') {
+    handleUserMessage(runtime, extractUserMessageText(event.message));
   }
-
-  if (event.type === 'message_end') {
-    const message = event.message;
-    if (message?.role === 'user') startTurnStream(turn);
-    if (message?.role === 'assistant') {
-      startTurnStream(turn);
-      if (message.stopReason === 'error') {
-        turn.error = typeof message.errorMessage === 'string' && message.errorMessage
-          ? message.errorMessage : 'PI model error';
-      } else {
-        // A successful continuation (for example after context compaction)
-        // supersedes an earlier model error in the same turn.
-        turn.error = null;
-        if (message.stopReason === 'aborted') turn.aborted = true;
-      }
-    }
-    emitPiEventMarkers(event, turn.ids);
-    return;
-  }
-
-  if (event.type === 'message_update'
-      || event.type === 'tool_execution_start'
-      || event.type === 'tool_execution_end') {
+  if (event.type === 'message_end' || event.type === 'message_update'
+      || event.type === 'tool_execution_start' || event.type === 'tool_execution_end') {
     startTurnStream(turn);
-    emitPiEventMarkers(event, turn.ids);
-    return;
   }
-
-  if (event.type === 'auto_retry_end') {
-    if (event.success === false && typeof event.finalError === 'string' && event.finalError) {
-      turn.error = event.finalError;
-    } else if (event.success === true) {
-      turn.error = null;
-    }
-    return;
-  }
-
+  // RPC and print mode share retry, compaction and tool reporting. Only
+  // the verified runtime binding may publish a session ID in RPC mode.
+  if (event.type !== 'session') turn.processor.processEvent(event);
   if (event.type === 'agent_settled') {
     if (turn.promptAcknowledged) startTurnStream(turn);
     settleActiveTurn(runtime, {
-      aborted: turn.cancelled || Boolean(event.aborted),
-      error: turn.error,
+      aborted: turn.cancelled || turn.processor.isAborted(),
+      error: turn.processor.getPendingError(),
       undeliveredReason: turn.cancelled || event.aborted ? 'cancelled' : null,
     });
   }
@@ -632,7 +596,6 @@ async function createRuntime(config) {
     pendingRequests: new Map(),
     activeTurn: null,
     pendingSteers: [],
-    inflightSteerIds: new Set(),
     seenSteerIds: new Set(),
     recentSteerIds: [],
     queue: { steering: [], followUp: [] },
@@ -651,7 +614,7 @@ async function createRuntime(config) {
     if (config.requestedSessionId && runtime.sessionFile && !runtime.sessionFingerprint) {
       throw new Error('PI session history file is missing; refusing to create a replacement history');
     }
-    if (!isNonEmptySessionId(runtime.sessionId)) {
+    if (!isSafePiSessionId(runtime.sessionId)) {
       throw new Error('PI returned an invalid session id');
     }
     runtime.sessionIdPublished = Boolean(config.requestedSessionId);
@@ -717,7 +680,7 @@ function createTurn(params) {
     runtimeSessionEpoch: params.runtimeSessionEpoch,
     sessionId: params.sessionId || '',
     turnId: params.turnId || randomUUID(),
-    ids: createToolIds(),
+    processor: createPiMarkerProcessor(),
     streamStarted: false,
     promptAcknowledged: false,
     initialUserSeen: false,
@@ -728,6 +691,7 @@ function createTurn(params) {
     aborted: false,
     uncertain: false,
     error: null,
+    waitingSteerIds: new Set(),
     writes: Promise.resolve(),
     promise,
     resolve,
@@ -758,8 +722,15 @@ async function checkHandledCommand(runtime, turn) {
 }
 
 export async function sendMessagePersistent(params = {}) {
-  const rejection = rejectInvalidResume(params.sessionId);
-  if (rejection) return rejection;
+  const { sessionId } = params;
+  if (sessionId != null && !(typeof sessionId === 'string' && /^[ \t]*$/.test(sessionId))
+      && !isSafePiSessionId(sessionId)) {
+    const error = 'Cannot resume the conversation because the session ID is invalid.';
+    beginStream();
+    emitSendError(error, 'PI');
+    endStream();
+    return { outcome: 'error', error };
+  }
   const config = runtimeConfig(params);
   const key = runtimeKey(config);
   if (SENDS.has(key)) return { outcome: 'error', error: 'PI runtime is already processing a turn' };
@@ -843,11 +814,11 @@ export async function steerPersistent(params = {}) {
   const runtime = RUNTIMES.get(runtimeKey(params));
   if (!isRuntimeUsable(runtime)) return fail('runtime_closed');
   if (params.sessionId !== runtime.sessionId) return fail('session_mismatch');
-  if (runtime.seenSteerIds.has(steerId) || runtime.inflightSteerIds.has(steerId)
-      || runtime.pendingSteers.some(record => record.steerId === steerId)) return fail('duplicate_steer_id');
   const turn = runtime.activeTurn;
+  if (runtime.seenSteerIds.has(steerId) || turn?.waitingSteerIds.has(steerId)
+      || runtime.pendingSteers.some(record => record.steerId === steerId)) return fail('duplicate_steer_id');
   if (!isSameActiveTurn(runtime, turn) || params.turnId !== turn.turnId) return fail('no_active_turn');
-  runtime.inflightSteerIds.add(steerId);
+  turn.waitingSteerIds.add(steerId);
   const write = turn.writes.then(async () => {
     if (!isSameActiveTurn(runtime, turn) || turn.uncertain) return fail('no_active_turn');
     let state;
@@ -872,7 +843,7 @@ export async function steerPersistent(params = {}) {
       steerId, turnId: turn.turnId, state: 'sending',
       imagePaths: prepared.imagePaths,
     };
-    runtime.inflightSteerIds.delete(steerId);
+    turn.waitingSteerIds.delete(steerId);
     runtime.pendingSteers.push(record);
     let response;
     try {
@@ -898,7 +869,7 @@ export async function steerPersistent(params = {}) {
   try {
     return await write;
   } finally {
-    runtime.inflightSteerIds.delete(steerId);
+    turn.waitingSteerIds.delete(steerId);
   }
 }
 
@@ -924,7 +895,7 @@ async function stopTurn(runtime, turn) {
   }
   if (!runtime) return;
   // Clicks waiting on a previous write or image preparation have not reached Pi.
-  for (const steerId of runtime.inflightSteerIds) {
+  for (const steerId of turn.waitingSteerIds) {
     emitSteerResult(runtime, { steerId, turnId: turn.turnId }, 'undelivered', { reason: 'cancelled' });
   }
   let terminated = false;

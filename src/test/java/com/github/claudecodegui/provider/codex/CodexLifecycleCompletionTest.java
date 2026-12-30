@@ -14,8 +14,10 @@ import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 
+import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotEquals;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
 /** Verifies lifecycle completions cannot retire a session that replaced their owner. */
@@ -23,6 +25,52 @@ public class CodexLifecycleCompletionTest {
     /** Isolates ownership and configuration from real account files. */
     @Rule
     public TemporaryFolder folder = new TemporaryFolder();
+
+    @Test
+    public void supplierValidationUsesTheProposedRouteWithoutClaimingTheThread() throws Exception {
+        ControlledDaemon daemon = new ControlledDaemon();
+        String scope = this.folder.newFolder("home").getAbsolutePath();
+        var bridge = new CodexSDKBridge(folder.getRoot().toPath(), new FixtureSettings(), () -> daemon, scope);
+        bridge.setSessionSupplierResolver(() -> "previous");
+        try {
+            var checked = bridge.validateSupplier("channel", "epoch", "root", scope, "proposed").get(5, TimeUnit.SECONDS);
+            assertTrue(checked.get("supported").getAsBoolean());
+            assertEquals("channel", daemon.validation.get("channelId").getAsString());
+            assertEquals("epoch", daemon.validation.get("sessionEpoch").getAsString());
+            assertEquals("root", daemon.validation.get("threadId").getAsString());
+            assertEquals("proposed", daemon.validation.get("supplierId").getAsString());
+            assertTrue(daemon.validation.has("cwd"));
+            assertEquals(5, daemon.validation.size());
+            assertFalse(bridge.ownsCodexThread("root"));
+            daemon.validation = null;
+            assertTrue(bridge.validateSupplier("channel", "epoch", "root", scope, "deleted")
+                    .get(5, TimeUnit.SECONDS).has("error"));
+            assertNull(daemon.validation);
+        } finally {
+            bridge.cleanupAllProcesses();
+        }
+    }
+
+    @Test
+    public void supplierValidationUsesTheLiveChannelEpochWhenPreconnected() throws Exception {
+        ControlledDaemon daemon = new ControlledDaemon();
+        String scope = folder.newFolder("home").getAbsolutePath();
+        var bridge = new CodexSDKBridge(folder.getRoot().toPath(), new FixtureSettings(), () -> daemon, scope);
+        try {
+            var pending = bridge.preconnectCodex("channel", scope, "root");
+            var connection = daemon.connections.get(0);
+            connection.complete(true);
+            assertFalse(pending.get(5, TimeUnit.SECONDS).has("error"));
+            var checked = bridge.validateSupplier(" channel ", "session-state-epoch", "root", scope, "proposed")
+                    .get(5, TimeUnit.SECONDS);
+            assertTrue(checked.get("supported").getAsBoolean());
+            assertEquals("channel", daemon.validation.get("channelId").getAsString());
+            assertEquals(connection.epoch(), daemon.validation.get("sessionEpoch").getAsString());
+            assertTrue(bridge.ownsCodexThread("root"));
+        } finally {
+            bridge.cleanupAllProcesses();
+        }
+    }
 
     /** A released preconnect may fail after the replacement session is already ready. */
     @Test
@@ -106,6 +154,7 @@ public class CodexLifecycleCompletionTest {
     private static final class ControlledDaemon extends DaemonBridge {
         private final List<PendingConnection> connections = new ArrayList<>();
         private boolean alive;
+        private JsonObject validation;
 
         private ControlledDaemon() { super(null, null, null); }
 
@@ -128,6 +177,14 @@ public class CodexLifecycleCompletionTest {
                 callback.onError("Daemon is stopped");
                 return CompletableFuture.completedFuture(false);
             }
+            if ("codex.validateSupplier".equals(method)) {
+                validation = params.deepCopy();
+                JsonObject response = new JsonObject();
+                JsonObject result = new JsonObject();
+                result.addProperty("supported", true);
+                response.add("result", result);
+                callback.onResult(response);
+            }
             if ("codex.preconnect".equals(method)) {
                 CompletableFuture<Boolean> result = new CompletableFuture<>();
                 this.connections.add(new PendingConnection(params.get("sessionEpoch").getAsString(), callback, result));
@@ -139,6 +196,13 @@ public class CodexLifecycleCompletionTest {
     }
 
     private static class FixtureSettings extends CodemossSettingsService {
+        @Override
+        public List<JsonObject> getCodexProviders() {
+            JsonObject proposed = new JsonObject();
+            proposed.addProperty("id", "proposed");
+            return List.of(proposed);
+        }
+
         /** Authorizes only the isolated fixture runtime. */
         @Override
         public String getCodexRuntimeAccessMode() { return CODEX_RUNTIME_ACCESS_CLI_LOGIN; }

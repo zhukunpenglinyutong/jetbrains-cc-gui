@@ -579,6 +579,30 @@ test('Codex native auto review is independent of the legacy SDK status', async (
   await expect(page.getByTestId('mode-option-auto')).toBeVisible();
 });
 
+test('large text keeps the config menu and its flyouts reachable in a short window', async ({ page }) => {
+  await page.setViewportSize({ width: 1018, height: 365 });
+  await page.addInitScript(() => localStorage.setItem('fontSizeLevel', '6'));
+  await page.goto('/');
+  await page.locator('.button-area').getByTitle('Configure', { exact: true }).click();
+  const agent = page.getByTestId('config-option-agent');
+  const menu = page.locator('.selector-dropdown').filter({ has: agent });
+  await expect(menu).toBeInViewport({ ratio: 1 });
+  await page.getByTestId('config-option-node-processes').hover();
+  const processes = page.locator('.node-process-dropdown');
+  await expect(processes.getByText('PID 3012')).toBeAttached();
+  await expect(processes).toBeInViewport({ ratio: 1 });
+  await agent.hover();
+  await expect(agent.locator('.selector-dropdown')).toBeInViewport({ ratio: 1 });
+
+  await page.setViewportSize({ width: 1018, height: 300 });
+  await expect(menu).toBeInViewport({ ratio: 1 });
+  const docs = page.getByTestId('config-option-official-docs');
+  await docs.click({ trial: true });
+  // At 140% zoom, the scroll offset can round by a fraction of a pixel.
+  await expect(docs).toBeInViewport({ ratio: 0.98 });
+  await expect(agent).toBeInViewport({ ratio: 1 });
+});
+
 test('config submenus stay visible across constrained viewports', async ({ page }) => {
   const errors = collectPageErrors(page);
   await page.goto('/');
