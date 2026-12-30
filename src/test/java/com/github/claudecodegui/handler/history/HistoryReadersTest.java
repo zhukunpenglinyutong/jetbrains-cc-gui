@@ -21,6 +21,7 @@ import org.junit.runners.Parameterized;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.function.BooleanSupplier;
+import java.util.function.Consumer;
 import java.util.function.Predicate;
 
 import static org.junit.Assert.*;
@@ -61,7 +62,16 @@ public class HistoryReadersTest {
         @Override CodexHistoryReader codex() {
             return new CodexHistoryReader() {
                 @Override public String getSessionsForProjectAsJson(String cwd, Predicate<String> match) { return "codex"; }
-                @Override public String getSessionMessagesAsJson(String session) { return messages("codex").toString(); }
+                @Override public void forEachExportMessage(String session, Consumer<JsonObject> consumer) {
+                    assertEquals("session", session);
+                    JsonObject row = messages("codex").get(0);
+                    row.addProperty("type", "event_msg");
+                    JsonObject payload = new JsonObject();
+                    payload.addProperty("type", "user_message");
+                    payload.addProperty("message", "Export fixture");
+                    row.add("payload", payload);
+                    consumer.accept(row);
+                }
             };
         }
         @Override DshHistoryReader dsh() {
