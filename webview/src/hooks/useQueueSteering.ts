@@ -10,7 +10,7 @@ function retryable(item: QueuedMessage) {
 }
 
 function useSteerReceipts(
-  { queueRef, latest }: LiveQueue,
+  { queueRef, latest, commitQueue }: LiveQueue,
   update: (id: string, transform: (item: QueuedMessage) => QueuedMessage) => void,
 ) {
   /**
@@ -66,6 +66,21 @@ function useSteerReceipts(
   }, [setStatus]);
 
   /**
+   * Restore a missing row directly into its explicit-retry state. Splitting
+   * this into restore + markSteeredFailed exposes a queued row between two
+   * commits, where the idle dispatcher can send a rejected PI steer.
+   */
+  const restoreSteeredFailed = useCallback((item: QueuedMessage, reason?: string) => {
+    if (queueRef.current.some(existing => existing.id === item.id)) {
+      markSteeredFailed(item.id, reason);
+      return;
+    }
+    const restored: QueuedMessage = { ...requeuedCopy(item), status: 'steered-failed' };
+    if (reason) restored.steerReason = reason;
+    commitQueue([restored, ...queueRef.current]);
+  }, [queueRef, commitQueue, markSteeredFailed]);
+
+  /**
    * Refused before injection: the row goes back to `queued` so the dispatcher
    * can send it later, and it keeps the refusal reason so the row can say why
    * the insertion never happened.
@@ -78,7 +93,13 @@ function useSteerReceipts(
     });
   }, [update]);
 
-  return { markSteering, markSteeredUnconfirmed, markSteeredFailed, markSteeredRejected };
+  return {
+    markSteering,
+    markSteeredUnconfirmed,
+    markSteeredFailed,
+    markSteeredRejected,
+    restoreSteeredFailed,
+  };
 }
 
 export function useQueueSteering(live: LiveQueue) {

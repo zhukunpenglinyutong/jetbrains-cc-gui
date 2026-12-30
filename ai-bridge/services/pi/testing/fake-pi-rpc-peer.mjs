@@ -7,7 +7,7 @@
 
 import { StringDecoder } from 'node:string_decoder';
 
-import { appendFileSync } from 'node:fs';
+import { appendFileSync, writeFileSync } from 'node:fs';
 
 const version = process.env.FAKE_PI_VERSION || '1.10.0';
 function record(text) {
@@ -23,12 +23,15 @@ if (process.argv.includes('--print')) {
 }
 let consumed = false;
 let lateInputs = [];
-const sessionId = process.env.FAKE_PI_SESSION_ID || 'fake-session-1';
+let sessionId = process.env.FAKE_PI_SESSION_ID
+  || (process.argv.includes('--session') ? process.argv[process.argv.indexOf('--session') + 1] : '')
+  || 'fake-session-1';
 let active = false;
 let queue = [];
 let assistantStarted = false;
 let delayedSteer = null;
 let simulateNewTurnOnSteerState = false;
+let rewriteQueuedSteers = false;
 
 function send(record) {
   process.stdout.write(JSON.stringify(record) + '\n');
@@ -59,7 +62,7 @@ function settle(aborted = false) {
   send({ type: 'agent_settled', aborted });
 }
 
-function finishAssistant(text) {
+function finishAssistantMessage(text, stopReason = 'stop', errorMessage) {
   startAssistant();
   if (text) {
     send({
@@ -72,28 +75,92 @@ function finishAssistant(text) {
     message: {
       role: 'assistant',
       content: text ? [{ type: 'text', text }] : [],
-      stopReason: 'stop',
+      stopReason,
+      ...(errorMessage ? { errorMessage } : {}),
       usage: { input: 10, output: 5, totalTokens: 15 },
     },
   });
+}
+
+function finishAssistant(text) {
+  finishAssistantMessage(text);
   settle(false);
 }
 
 function handlePrompt(command) {
   const text = typeof command.message === 'string' ? command.message : '';
+  if (text === 'SWITCH_SESSION_B') sessionId = 'fake-session-b';
+  if (text === 'DELAY_FIRST_USER') {
+    record(text);
+    active = true;
+    respond(command.id, 'prompt', { disposition: 'started' });
+    setTimeout(() => {
+      if (process.env.FAKE_PI_SESSION_FILE) writeFileSync(process.env.FAKE_PI_SESSION_FILE, text);
+      send({ type: 'message_start', message: { role: 'user', content: text } });
+      send({ type: 'message_end', message: { role: 'user', content: text } });
+      finishAssistant('done');
+    }, 300);
+    return;
+  }
+  if (text === 'HANDLED_ASYNC_MODEL') {
+    respond(command.id, 'prompt', { disposition: 'handled' });
+    setTimeout(() => {
+      active = true;
+      record('extension model request');
+      send({ type: 'message_start', message: { role: 'user', content: 'extension model request' } });
+      send({ type: 'message_end', message: { role: 'user', content: 'extension model request' } });
+      finishAssistant('extension result');
+    }, 100);
+    return;
+  }
   if (text === 'DELAY_PROMPT') {
-    setTimeout(() => record(text), 350);
+    // Keep the input hook alive during graceful shutdown.
+    process.on('SIGTERM', () => {});
+    process.stdin.removeAllListeners('end');
+    setTimeout(() => {
+      record(text);
+      if (process.env.FAKE_PI_SESSION_FILE) writeFileSync(process.env.FAKE_PI_SESSION_FILE, text);
+    }, 350);
+    return;
+  }
+  if (text === 'LOCAL_ONLY') {
+    respond(command.id, 'prompt', { disposition: 'handled' });
+    return;
+  }
+  if (text === 'UNSAVED_USER') {
+    active = true;
+    respond(command.id, 'prompt', { disposition: 'started' });
+    send({ type: 'message_start', message: { role: 'user', content: text } });
+    send({ type: 'message_end', message: { role: 'user', content: text } });
+    finishAssistant('done');
+    return;
+  }
+  if (text === 'COMPACT_RECOVER' || text === 'COMPACT_THEN_FAIL') {
+    active = true;
+    record(text);
+    respond(command.id, 'prompt', { disposition: 'started' });
+    send({ type: 'message_start', message: { role: 'user', content: text } });
+    send({ type: 'message_end', message: { role: 'user', content: text } });
+    startAssistant();
+    finishAssistantMessage('', 'error', 'context window exceeded');
+    finishAssistantMessage('OK 5');
+    if (text === 'COMPACT_THEN_FAIL') {
+      finishAssistantMessage('', 'error', 'provider still unavailable');
+    }
+    settle(false);
     return;
   }
   record(text);
   lateInputs.forEach(record);
   if (text === 'HANDLED') {
     respond(command.id, 'prompt', { disposition: 'handled' });
+    send({ type: 'agent_settled', aborted: false });
     return;
   }
 
   active = true;
   respond(command.id, 'prompt', { disposition: 'started' });
+  if (process.env.FAKE_PI_SESSION_FILE) writeFileSync(process.env.FAKE_PI_SESSION_FILE, text);
   const initialText = text.includes('EXPANDED_PROMPT')
     ? 'expanded prompt from template'
     : text;
@@ -115,11 +182,13 @@ function handlePrompt(command) {
   if (text.includes('WAIT_FOR_STEER')
       || text.includes('KEEP_QUEUED')
       || text.includes('EXPANDED_PROMPT')
+      || text.includes('REWRITE_CONSUME')
       || text.includes('HANDLED_STEER')
       || text.includes('CRASH_AFTER_STEER')
       || text.includes('CRASH_ON_STEER')
       || text.includes('STEER_AFTER_SETTLE')) {
     if (text.includes('STEER_AFTER_SETTLE')) simulateNewTurnOnSteerState = true;
+    if (text.includes('REWRITE_CONSUME')) rewriteQueuedSteers = true;
     send({
       type: 'message_update',
       assistantMessageEvent: { type: 'text_delta', delta: 'working' },
@@ -141,6 +210,15 @@ function handleSteer(command) {
     return;
   }
   const text = typeof command.message === 'string' ? command.message : '';
+  if (text === 'CLEAR_EMPTY_STEER') {
+    respond(command.id, 'steer', { disposition: 'queued' });
+    return;
+  }
+  if (text.includes('HANDLED_STEER')) {
+    respond(command.id, 'steer', { disposition: 'handled' });
+    setTimeout(() => send({ type: 'agent_settled', aborted: false }), 10);
+    return;
+  }
   if (text === 'DELAY_STOP' || text === 'DELAY_END') {
     if (text === 'DELAY_END') settle();
     setTimeout(() => {
@@ -154,7 +232,10 @@ function handleSteer(command) {
     respond(command.id, 'steer', { disposition: 'handled' });
     return;
   }
-  queue.push(text);
+  const queuedText = rewriteQueuedSteers
+    ? (text === 'short' ? 'expanded' : text === 'expanded' ? 'other' : text)
+    : text;
+  queue.push(queuedText);
   send({ type: 'queue_update', steering: queue.slice(), followUp: [] });
   if (text.includes('CRASH_ON_STEER')) {
     setTimeout(() => process.exit(1), 20);
@@ -165,9 +246,20 @@ function handleSteer(command) {
     return;
   }
   if (text.includes('TIMEOUT_STEER')) return;
-  const disposition = text.includes('HANDLED_STEER') ? 'handled' : 'queued';
-  respond(command.id, 'steer', { disposition });
+  respond(command.id, 'steer', { disposition: 'queued' });
 
+  if (rewriteQueuedSteers) {
+    if (queue.length >= 2) {
+      setTimeout(() => {
+        const consumed = queue.shift();
+        send({ type: 'queue_update', steering: queue.slice(), followUp: [] });
+        record(consumed);
+        send({ type: 'message_start', message: { role: 'user', content: consumed } });
+        send({ type: 'message_end', message: { role: 'user', content: consumed } });
+      }, 20);
+    }
+    return;
+  }
   if (text.includes('KEEP_QUEUED')) return;
   if (text === 'FLUSH') {
     queue.forEach(record);
@@ -190,11 +282,11 @@ function handleSteer(command) {
   }
 
   setTimeout(() => {
-    record(text);
-    queue = queue.filter((entry) => entry !== text);
+    record(queuedText);
+    queue = queue.filter((entry) => entry !== queuedText);
     send({ type: 'queue_update', steering: queue.slice(), followUp: [] });
-    send({ type: 'message_start', message: { role: 'user', content: text } });
-    send({ type: 'message_end', message: { role: 'user', content: text } });
+    send({ type: 'message_start', message: { role: 'user', content: queuedText } });
+    send({ type: 'message_end', message: { role: 'user', content: queuedText } });
     send({
       type: 'message_end',
       message: {
@@ -229,6 +321,7 @@ function handleCommand(command) {
         isStreaming: active || race,
         messageCount: active ? 2 : 1,
         pendingMessageCount: queue.length,
+        sessionFile: process.env.FAKE_PI_SESSION_FILE || '',
       });
       if (race) {
         settle(false);

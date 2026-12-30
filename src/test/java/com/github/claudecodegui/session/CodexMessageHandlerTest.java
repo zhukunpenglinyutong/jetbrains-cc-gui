@@ -100,6 +100,12 @@ public class CodexMessageHandlerTest {
         boolean lastLoading = false;
         boolean lastBusy = false;
         String lastStateError;
+        final List<String> statuses = new ArrayList<>();
+
+        @Override
+        public void onStatusMessage(String message) {
+            statuses.add(message);
+        }
         final List<String> contentDeltas = new ArrayList<>();
         final List<String> thinkingDeltas = new ArrayList<>();
         final List<Message> lastMessages = new ArrayList<>();
@@ -192,6 +198,24 @@ public class CodexMessageHandlerTest {
         public void onCodexRuntimeEvent(String eventJson) {
             codexRuntimeEvents.add(eventJson);
         }
+    }
+
+    @Test
+    public void lateStopFailureNotifiesTheSameSessionWithoutEndingItsNextTurn() {
+        SessionState state = new SessionState();
+        CallbackHandler callbacks = new CallbackHandler();
+        RecordingCallback recorded = new RecordingCallback();
+        callbacks.setCallback(recorded);
+        state.beginTurn();
+        CodexMessageHandler previous = new CodexMessageHandler(state, callbacks);
+        state.beginTurn();
+        previous.onStopFailure("Stop failed");
+        assertEquals(List.of("Stop failed"), recorded.statuses);
+        assertTrue(state.isBusy());
+        assertEquals(0, recorded.streamEndCount);
+        state.rotateRuntimeSessionEpoch();
+        previous.onStopFailure("stale");
+        assertEquals(List.of("Stop failed"), recorded.statuses);
     }
 
     @Test

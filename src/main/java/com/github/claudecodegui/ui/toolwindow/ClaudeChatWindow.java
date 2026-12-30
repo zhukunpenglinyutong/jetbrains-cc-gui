@@ -2804,7 +2804,7 @@ public class ClaudeChatWindow {
                             settled.onSteerTerminalReceipt(data.get("steerId").getAsString());
                         }
                     }
-                    this.callJavaScript("onSteerReceipt", JsUtils.escapeJs(data.toString()));
+                    this.forwardSteerReceipt(data);
                 }
             };
             this.claudeSDKBridge.addDaemonEventListener(this.titleEventListener);
@@ -2818,7 +2818,7 @@ public class ClaudeChatWindow {
                 }
                 ApplicationManager.getApplication().invokeLater(() -> {
                     if (!disposed && this.session == target && isSteerResultForSession(target, data)) {
-                        callJavaScript("onSteerReceipt", JsUtils.escapeJs(data.toString()));
+                        forwardSteerReceipt(data);
                     }
                 });
             };
@@ -2833,7 +2833,7 @@ public class ClaudeChatWindow {
                 }
                 ApplicationManager.getApplication().invokeLater(() -> {
                     if (!disposed && this.session == target && isSteerResultForSession(target, data)) {
-                        callJavaScript("onSteerReceipt", JsUtils.escapeJs(data.toString()));
+                        forwardSteerReceipt(data);
                     }
                 });
             };
@@ -2841,6 +2841,20 @@ public class ClaudeChatWindow {
         }
 
         persistTabSessionState();
+    }
+
+    /**
+     * Forward a steer receipt after draining the adapter's throttled deltas.
+     * Keeping this path on the adapter preserves the order of assistant text
+     * and terminal receipt events in the webview queue.
+     */
+    private void forwardSteerReceipt(JsonObject receipt) {
+        SessionCallbackAdapter adapter = this.sessionCallbackAdapter;
+        if (adapter != null) {
+            adapter.onSteerReceipt(receipt);
+        } else {
+            this.callJavaScript("onSteerReceipt", JsUtils.escapeJs(receipt.toString()));
+        }
     }
 
     /**

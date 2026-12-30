@@ -22,6 +22,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
+import java.util.function.BooleanSupplier;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNotEquals;
@@ -829,8 +830,11 @@ public class SessionSendServiceTest {
                 String permissionMode,
                 Boolean thinking,
                 String runtimeSessionEpoch,
-                MessageCallback callback
+                MessageCallback callback,
+                BooleanSupplier claimDispatch
         ) {
+            assertTrue("PI handoff must claim execution only after provider registration",
+                    claimDispatch.getAsBoolean());
             this.calls++;
             this.channelId = channelId;
             this.message = message;

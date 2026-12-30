@@ -25,6 +25,11 @@ public interface MessageCallback {
      */
     void onError(String error);
 
+    /** A Stop acknowledgement can arrive after the original send completes. */
+    default void onStopFailure(String error) {
+        onError(error);
+    }
+
     /**
      * Called when the operation completes.
      *

@@ -52,6 +52,8 @@ export interface SteerQueueApi {
   markSteeredUnconfirmed: (id: string) => void;
   /** Row was authoritatively not delivered; it never auto-sends. */
   markSteeredFailed: (id: string, reason?: string) => void;
+  /** Restore a missing row directly as failed so it never becomes queued. */
+  restoreSteeredFailed: (item: QueuedMessage, reason?: string) => void;
   /**
    * Row was refused before injection. It stays in the queue and can be sent
    * again, but it keeps the refusal reason so the row can name it.
@@ -550,7 +552,9 @@ export function registerSteerCallbacks(
       disarm(attempt);
       attempts.delete(steerId);
       options.setMessages(prev => withoutSteerBubble(prev, steerId));
-      queueFor(attempt)?.restore(attempt.backup);
+      const queue = queueFor(attempt);
+      if (provider === 'pi') queue?.restoreSteeredFailed(attempt.backup);
+      else queue?.restore(attempt.backup);
       return outcome;
     }
     if (attempts.get(steerId) === attempt && attempt.status === 'steering') armTtl(attempt);
@@ -641,7 +645,7 @@ export function registerSteerCallbacks(
       // Leave the row in its current steer state (still steering, so a real
       // terminal receipt can still settle it and the TTL backstop never claims
       // an insertion it did not confirm) and only tell the user, so nothing is
-      // auto-sent. Every other refusal keeps its requeue-on-reject behaviour.
+      // auto-sent. Pi requires an explicit retry even for a definitive refusal.
       if (payload.reason === 'duplicate_steer_id') {
         options.addToast(
           tRef.current('chat.steer.rejected.duplicate_steer_id', {
@@ -651,6 +655,10 @@ export function registerSteerCallbacks(
         );
         return;
       }
+      const keepPiRetryExplicit = attempt.provider === 'pi';
+      const reason = (attempt.provider === 'codex' || attempt.provider === 'pi')
+        && payload.reason === 'runtime_closed'
+        ? `${attempt.provider}_runtime_closed` : payload.reason || 'no_active_turn';
       attempts.delete(steerId);
       disarm(attempt);
       // The CLI never took the message: retract the bubble and put the row
@@ -660,18 +668,20 @@ export function registerSteerCallbacks(
       // authoritative rejection afterwards is proof it was never delivered.
       // A row the user deliberately deleted while steering must stay gone.
       // `restore` is a no-op for position when the row is still present.
-      if (attempt.removedBySteer || queue?.peekQueuedMessage(attempt.rowId)) {
+      const rowSurvived = attempt.removedBySteer || !!queue?.peekQueuedMessage(attempt.rowId);
+      if (keepPiRetryExplicit) {
+        if (rowSurvived) queue?.restoreSteeredFailed(attempt.backup, reason);
+      } else if (rowSurvived) {
         queue?.restore(attempt.backup);
       }
       if (!queue) return;
-      const reason = (attempt.provider === 'codex' || attempt.provider === 'pi')
-        && payload.reason === 'runtime_closed'
-        ? `${attempt.provider}_runtime_closed` : payload.reason || 'no_active_turn';
       // The row itself names the refusal, so the user sees which message was
       // refused and why — the toast alone disappears with the next action.
       // Claude keeps its original behaviour: the row goes back to the queue
       // untouched and only the toast names the refusal.
-      if (keepsSettledRow(attempt)) queue?.markSteeredRejected?.(attempt.rowId, reason);
+      if (keepsSettledRow(attempt) && !keepPiRetryExplicit) {
+        queue?.markSteeredRejected?.(attempt.rowId, reason);
+      }
       options.addToast(
         tRef.current(`chat.steer.rejected.${reason}`, {
           defaultValue: tRef.current('chat.steer.rejected.no_active_turn', {
@@ -690,8 +700,7 @@ export function registerSteerCallbacks(
       // Mark the row in place; restore (at the head) only if a backstop already removed it.
       const present = !!queue?.peekQueuedMessage(attempt.rowId);
       settleAttemptAsUnconfirmed(attempt, present);
-      if (!present) queue?.restore(attempt.backup);
-      queue?.markSteeredFailed(attempt.rowId);
+      queue?.restoreSteeredFailed(attempt.backup);
       return;
     }
 
@@ -709,17 +718,16 @@ export function registerSteerCallbacks(
       // never lost; `restore` is a no-op for position when the row still exists.
       // Keep it visible as `steered-failed` — never auto-send (the CLI may have
       // dequeued it already), the user decides whether to re-send.
-      if (attempt.removedBySteer || queue?.peekQueuedMessage(attempt.rowId)) {
-        queue?.restore(attempt.backup);
-      }
       // The reason names the failure on the row. Claude keeps its original
       // behaviour: the failed row stays visible without a reason and only the
       // toast explains it.
       if (!queue) return;
-      queue.markSteeredFailed(
-        attempt.rowId,
-        keepsSettledRow(attempt) ? payload.reason : undefined,
-      );
+      if (attempt.removedBySteer || queue.peekQueuedMessage(attempt.rowId)) {
+        queue.restoreSteeredFailed(
+          attempt.backup,
+          keepsSettledRow(attempt) ? payload.reason : undefined,
+        );
+      }
       options.addToast(
         tRef.current('chat.steer.undelivered', {
           defaultValue: 'A steered message was not delivered. It stays in the queue so you can send it again.',

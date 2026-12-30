@@ -50,8 +50,8 @@ public class PiCliBridge extends MarkerCliBridge {
     private static final class DaemonSend {
         final String turnId = java.util.UUID.randomUUID().toString();
         final MessageCallback callback;
-        boolean cancelled;
-        boolean dispatched;
+        volatile boolean cancelled;
+        Transport transport = Transport.NONE;
         final String epoch;
         final String sessionId;
 
@@ -60,6 +60,12 @@ public class PiCliBridge extends MarkerCliBridge {
             this.epoch = epoch;
             this.sessionId = sessionId;
         }
+    }
+
+    private enum Transport {
+        NONE,
+        DAEMON,
+        ONE_SHOT
     }
 
     public PiCliBridge() {
@@ -169,11 +175,37 @@ public class PiCliBridge extends MarkerCliBridge {
             String runtimeSessionEpoch,
             MessageCallback callback
     ) {
+        return sendMessage(
+                channelId, message, sessionId, cwd, model, reasoningEffort,
+                attachments, permissionMode, thinking, runtimeSessionEpoch,
+                callback, () -> true);
+    }
+
+    /**
+     * Register the provider turn before claiming the session owner. A Stop
+     * during attachment preparation or daemon selection then finds this send
+     * and either cancels it before dispatch or aborts the registered daemon
+     * request.
+     */
+    public CompletableFuture<SDKResult> sendMessage(
+            String channelId,
+            String message,
+            String sessionId,
+            String cwd,
+            String model,
+            String reasoningEffort,
+            List<ClaudeSession.Attachment> attachments,
+            String permissionMode,
+            Boolean thinking,
+            String runtimeSessionEpoch,
+            MessageCallback callback,
+            BooleanSupplier claimDispatch
+    ) {
         JsonObject payload = buildCliStdinPayload(
                 message, sessionId, cwd, model, reasoningEffort,
                 attachments, permissionMode, null, thinking, null);
         return sendPreparedMessage(
-                channelId, cwd, payload, runtimeSessionEpoch, attachments, callback);
+                channelId, cwd, payload, runtimeSessionEpoch, attachments, callback, claimDispatch);
     }
 
     @Override
@@ -209,6 +241,19 @@ public class PiCliBridge extends MarkerCliBridge {
             List<ClaudeSession.Attachment> attachments,
             MessageCallback callback
     ) {
+        return sendPreparedMessage(
+                channelId, cwd, payload, runtimeSessionEpoch, attachments, callback, () -> true);
+    }
+
+    private CompletableFuture<SDKResult> sendPreparedMessage(
+            String channelId,
+            String cwd,
+            JsonObject payload,
+            String runtimeSessionEpoch,
+            List<ClaudeSession.Attachment> attachments,
+            MessageCallback callback,
+            BooleanSupplier claimDispatch
+    ) {
         String channelKey = channelId != null ? channelId : "";
         String epoch = resolveEpoch(runtimeSessionEpoch, channelId);
         String sessionId = payload.has("sessionId") && payload.get("sessionId").isJsonPrimitive()
@@ -216,34 +261,47 @@ public class PiCliBridge extends MarkerCliBridge {
         DaemonSend send = new DaemonSend(epoch, sessionId, callback);
         daemonSends.put(channelKey, send);
         try {
+            if (claimDispatch != null && !claimDispatch.getAsBoolean()) {
+                synchronized (send) {
+                    send.cancelled = true;
+                }
+                daemonSends.remove(channelKey, send);
+                return completedCancelled(callback);
+            }
             DaemonBridge daemon = daemonCoordinator.getDaemonBridge();
             synchronized (send) {
                 if (send.cancelled) {
                     daemonSends.remove(channelKey, send);
-                    SDKResult result = new SDKResult();
-                    result.cancelled = true;
-                    result.error = "User interrupted";
-                    callback.onComplete(result);
-                    return CompletableFuture.completedFuture(result);
+                    return completedCancelled(callback);
                 }
                 if (daemon != null) {
                     payload.addProperty("channelId", channelKey);
                     payload.addProperty("runtimeSessionEpoch", epoch);
                     payload.addProperty("turnId", send.turnId);
                     payload.addProperty("executionScope", callback.executionScope());
-                    send.dispatched = true;
+                    send.transport = Transport.DAEMON;
                     return daemonRequestExecutor.sendMessageViaDaemon(daemon, payload, callback)
                             .whenComplete((result, error) -> daemonSends.remove(channelKey, send));
                 }
+                send.transport = Transport.ONE_SHOT;
             }
         } catch (RuntimeException e) {
             daemonSends.remove(channelKey, send);
             throw e;
         }
 
-        daemonSends.remove(channelKey, send);
         LOG.info("[PI] Daemon unavailable; falling back to per-process channel-manager mode");
-        return sendCliPayload(channelId, cwd, payload, attachments, callback);
+        return sendCliPayload(
+                channelId, cwd, payload, attachments, callback, () -> send.cancelled)
+                .whenComplete((result, error) -> daemonSends.remove(channelKey, send));
+    }
+
+    private CompletableFuture<SDKResult> completedCancelled(MessageCallback callback) {
+        SDKResult result = new SDKResult();
+        result.cancelled = true;
+        result.error = "User interrupted";
+        callback.onComplete(result);
+        return CompletableFuture.completedFuture(result);
     }
 
     /** Package-private helper used by PiDaemonRequestExecutor to feed marker lines. */
@@ -263,26 +321,28 @@ public class PiCliBridge extends MarkerCliBridge {
         String channelKey = channelId != null ? channelId : "";
         DaemonSend send = daemonSends.get(channelKey);
         if (send != null) {
+            Transport transport;
             synchronized (send) {
                 send.cancelled = true;
-                if (!send.dispatched) {
-                    return;
-                }
+                transport = send.transport;
             }
-            DaemonBridge daemon = daemonCoordinator.getCurrentDaemonBridge();
-            JsonObject params = new JsonObject();
-            params.addProperty("channelId", channelKey);
-            params.addProperty("runtimeSessionEpoch", send.epoch);
-            params.addProperty("sessionId", send.sessionId);
-            params.addProperty("turnId", send.turnId);
-            CompletableFuture<Boolean> stopped = daemon != null && daemon.isAlive()
-                    ? daemonRequestExecutor.abort(daemon, params) : CompletableFuture.completedFuture(false);
-            stopped.thenAccept(success -> {
-                if (!success && daemonSends.get(channelKey) == send) {
-                    LOG.warn("[PI] Failed to stop the active turn");
-                    send.callback.onError("PI could not stop the active turn");
-                }
-            });
+            if (transport == Transport.NONE) return;
+            if (transport == Transport.DAEMON) {
+                DaemonBridge daemon = daemonCoordinator.getCurrentDaemonBridge();
+                JsonObject params = new JsonObject();
+                params.addProperty("channelId", channelKey);
+                params.addProperty("runtimeSessionEpoch", send.epoch);
+                params.addProperty("sessionId", send.sessionId);
+                params.addProperty("turnId", send.turnId);
+                CompletableFuture<Boolean> stopped = daemon != null && daemon.isAlive()
+                        ? daemonRequestExecutor.abort(daemon, params) : CompletableFuture.completedFuture(false);
+                stopped.thenAccept(success -> {
+                    if (!success) {
+                        LOG.warn("[PI] Failed to stop the active turn");
+                        send.callback.onStopFailure("PI could not stop the active turn");
+                    }
+                });
+            }
         }
         super.interruptChannel(channelId);
     }

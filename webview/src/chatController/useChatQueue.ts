@@ -40,6 +40,7 @@ function bindSteerActions(
     markSteering: queue.markSteering,
     markSteeredUnconfirmed: queue.markSteeredUnconfirmed,
     markSteeredFailed: queue.markSteeredFailed,
+    restoreSteeredFailed: queue.restoreSteeredFailed,
     markSteeredRejected: queue.markSteeredRejected,
     removeSteeredRow: queue.removeSteeredRow,
     restore: queue.restore,

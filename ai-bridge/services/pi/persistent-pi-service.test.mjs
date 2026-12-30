@@ -1,6 +1,6 @@
 import test, { after, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, readFileSync, existsSync } from 'node:fs';
+import { mkdtempSync, rmSync, readFileSync, writeFileSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { installFakePi } from './testing/fake-pi-cli.mjs';
@@ -54,6 +54,8 @@ afterEach(async () => {
   rmSync(modelLog, { force: true });
   delete process.env.FAKE_PI_VERSION;
   delete process.env.FAKE_PI_START_ERROR;
+  delete process.env.FAKE_PI_SESSION_ID;
+  delete process.env.FAKE_PI_SESSION_FILE;
 });
 
 test('send reuses one persistent runtime and emits the PI session id', async () => {
@@ -80,7 +82,111 @@ test('send reuses one persistent runtime and emits the PI session id', async () 
   assert.equal(getRuntimeSnapshot().runtimeCount, 1);
 });
 
-test('handled prompt completes without waiting for agent_settled', async () => {
+test('a runtime whose extension switched sessions is replaced before the next send', async () => {
+  const first = await withTimeout(sendMessagePersistent({
+    ...BASE,
+    sessionId: '',
+    message: 'SWITCH_SESSION_B',
+  }));
+  assert.equal(first.outcome, 'completed');
+  assert.equal(__testing.getRuntime(BASE), undefined, 'a runtime that changed sessions is retired');
+
+  const second = await withTimeout(sendMessagePersistent({
+    ...BASE,
+    sessionId: 'fake-session-1',
+    message: 'session-a-follow-up',
+  }));
+  assert.equal(second.outcome, 'completed');
+  const resumedRuntime = __testing.getRuntime(BASE);
+  assert.equal(resumedRuntime.sessionId, 'fake-session-1');
+  assert.deepEqual(modelInputs().map(entry => entry.message || entry), [
+    'SWITCH_SESSION_B', 'session-a-follow-up',
+  ]);
+});
+
+test('reuse reloads session history changed by another writer', async () => {
+  const sessionFile = join(tempDir, 'external-writer.jsonl');
+  process.env.FAKE_PI_SESSION_FILE = sessionFile;
+  await withTimeout(sendMessagePersistent({
+    ...BASE,
+    sessionId: '',
+    message: 'initial',
+  }));
+  const originalPid = __testing.getRuntime(BASE).child.pid;
+  writeFileSync(sessionFile, 'history written by another channel');
+
+  const result = await withTimeout(sendMessagePersistent({
+    ...BASE,
+    sessionId: 'fake-session-1',
+    message: 'follow-up',
+  }));
+  assert.equal(result.outcome, 'completed');
+  assert.notEqual(__testing.getRuntime(BASE).child.pid, originalPid);
+  assert.deepEqual(modelInputs(), ['initial', 'follow-up']);
+});
+
+test('reuse refuses to recreate a missing established session history', async () => {
+  const sessionFile = join(tempDir, 'missing-history.jsonl');
+  process.env.FAKE_PI_SESSION_FILE = sessionFile;
+  await withTimeout(sendMessagePersistent({
+    ...BASE,
+    sessionId: '',
+    message: 'initial',
+  }));
+  rmSync(sessionFile, { force: true });
+
+  const result = await withTimeout(sendMessagePersistent({
+    ...BASE,
+    sessionId: 'fake-session-1',
+    message: 'must-not-run',
+  }));
+  assert.equal(result.outcome, 'error');
+  assert.match(result.error, /history file is missing/i);
+  assert.deepEqual(modelInputs(), ['initial']);
+});
+
+test('reuse refuses missing established history when the caller omits the session id', async () => {
+  const sessionFile = join(tempDir, 'missing-implicit-history.jsonl');
+  process.env.FAKE_PI_SESSION_FILE = sessionFile;
+  await withTimeout(sendMessagePersistent({
+    ...BASE,
+    sessionId: '',
+    message: 'initial',
+  }));
+  rmSync(sessionFile, { force: true });
+
+  const result = await withTimeout(sendMessagePersistent({
+    ...BASE,
+    sessionId: '',
+    message: 'must-not-run',
+  }));
+  assert.equal(result.outcome, 'error');
+  assert.match(result.error, /history file is missing/i);
+  assert.deepEqual(modelInputs(), ['initial']);
+});
+
+test('a fresh resume refuses a missing history instead of creating a replacement', async () => {
+  const sessionFile = join(tempDir, 'missing-after-reset.jsonl');
+  process.env.FAKE_PI_SESSION_FILE = sessionFile;
+  await withTimeout(sendMessagePersistent({
+    ...BASE,
+    sessionId: '',
+    message: 'initial',
+  }));
+  await resetRuntimePersistent(BASE);
+  rmSync(sessionFile, { force: true });
+
+  const result = await withTimeout(sendMessagePersistent({
+    ...BASE,
+    sessionId: 'fake-session-1',
+    message: 'must-not-run',
+  }));
+  assert.equal(result.outcome, 'error');
+  assert.match(result.error, /history file is missing/i);
+  assert.deepEqual(modelInputs(), ['initial']);
+});
+
+test('handled prompt waits for agent_settled before completing', async () => {
   const result = await withTimeout(sendMessagePersistent({
     ...BASE,
     sessionId: '',
@@ -88,6 +194,16 @@ test('handled prompt completes without waiting for agent_settled', async () => {
   }));
   assert.equal(result.outcome, 'completed');
   assert.equal(getRuntimeSnapshot().activeTurnCount, 0);
+});
+
+test('a handled extension keeps the turn open for model work that starts afterward', async () => {
+  const result = await withTimeout(sendMessagePersistent({
+    ...BASE,
+    sessionId: '',
+    message: 'HANDLED_ASYNC_MODEL',
+  }));
+  assert.equal(result.outcome, 'completed');
+  assert.deepEqual(modelInputs(), ['extension model request']);
 });
 
 test('first turn emits the session id before stream start', async () => {
@@ -330,6 +446,85 @@ test('clear_queue before abort reports removed steering as cancelled', async () 
   assert.ok(undelivered);
   assert.equal(undelivered.status, 'undelivered');
   assert.equal(undelivered.reason, 'cancelled');
+});
+
+test('rewritten queued steers stay bound to their own clicks', async () => {
+  const events = [];
+  __testing.setSteerEventSink((event) => events.push(event));
+  const sending = sendMessagePersistent({
+    ...BASE,
+    sessionId: '',
+    message: 'REWRITE_CONSUME',
+  });
+  await waitFor(() => __testing.getRuntime(BASE)?.activeTurn?.promptDisposition === 'started');
+
+  await steerPersistent({
+    ...BASE,
+    sessionId: 'fake-session-1',
+    steerId: 'short-attempt',
+    message: 'short',
+  });
+  await steerPersistent({
+    ...BASE,
+    sessionId: 'fake-session-1',
+    steerId: 'expanded-attempt',
+    message: 'expanded',
+  });
+  await waitFor(() => events.some(event => event.steerId === 'short-attempt' && event.status === 'folded'));
+  assert.deepEqual(modelInputs(), ['REWRITE_CONSUME', 'expanded']);
+  assert.equal((await abortTurnPersistent({
+    ...BASE,
+    sessionId: 'fake-session-1',
+  })).stopped, true);
+  await withTimeout(sending);
+
+  assert.equal(events.find(event => event.steerId === 'short-attempt')?.status, 'folded');
+  const second = events.find(event => event.steerId === 'expanded-attempt');
+  assert.equal(second?.status, 'undelivered');
+  assert.equal(second?.reason, 'cancelled');
+});
+
+test('ambiguous duplicate or empty clear_queue results stay delivery_unknown', async () => {
+  const events = [];
+  __testing.setSteerEventSink((event) => events.push(event));
+  const sending = sendMessagePersistent({
+    ...BASE,
+    sessionId: '',
+    message: 'WAIT_FOR_STEER',
+  });
+  await waitFor(() => __testing.getRuntime(BASE)?.activeTurn?.promptDisposition === 'started');
+  for (const steerId of ['duplicate-a', 'duplicate-b']) {
+    await steerPersistent({
+      ...BASE,
+      sessionId: 'fake-session-1',
+      steerId,
+      message: 'repeat',
+    });
+  }
+  await abortTurnPersistent({ ...BASE, sessionId: 'fake-session-1' });
+  await withTimeout(sending);
+  for (const steerId of ['duplicate-a', 'duplicate-b']) {
+    assert.equal(events.find(event => event.steerId === steerId)?.reason, 'delivery_unknown');
+  }
+
+  events.length = 0;
+  const secondTurn = sendMessagePersistent({
+    ...BASE,
+    turnId: 'turn-2',
+    sessionId: 'fake-session-1',
+    message: 'WAIT_FOR_STEER',
+  });
+  await waitFor(() => __testing.getRuntime(BASE)?.activeTurn?.promptDisposition === 'started');
+  await steerPersistent({
+    ...BASE,
+    turnId: 'turn-2',
+    sessionId: 'fake-session-1',
+    steerId: 'in-flight',
+    message: 'CLEAR_EMPTY_STEER',
+  });
+  await abortTurnPersistent({ ...BASE, turnId: 'turn-2', sessionId: 'fake-session-1' });
+  await withTimeout(secondTurn);
+  assert.equal(events.find(event => event.steerId === 'in-flight')?.reason, 'delivery_unknown');
 });
 
 test('late steer success cannot override clear_queue undelivered', async () => {
@@ -629,6 +824,50 @@ for (const trigger of ['DELAY_STOP', 'DELAY_END']) {
   });
 }
 
+test('Stop prevents a second waiting steer from becoming a prompt', async () => {
+  const events = [];
+  __testing.setSteerEventSink(event => events.push(event));
+  const { done } = await startTurn();
+  const first = steerPersistent({ ...resumed, steerId: 'slow', message: 'DELAY_STOP' });
+  const second = steerPersistent({ ...resumed, steerId: 'next', message: 'B-follow' });
+  await waitFor(() => __testing.getRuntime(BASE)?.pendingSteers.length === 1);
+  assert.equal((await abortTurnPersistent(resumed)).stopped, true);
+  assert.equal((await second).accepted, false);
+  await Promise.all([first, done]);
+  assert.deepEqual(events.filter(event => event.steerId === 'next').map(event => event.reason), ['cancelled']);
+  assert.equal(events.filter(event => event.steerId === 'slow').length, 1);
+  await sendMessagePersistent({ ...resumed, turnId: 'retry', message: 'next' });
+  assert.deepEqual(modelInputs(), ['WAIT_FOR_STEER', 'next']);
+});
+
+test('a local command without agent events completes and retires its provisional runtime', async () => {
+  const result = await withTimeout(sendMessagePersistent({ ...BASE, message: 'LOCAL_ONLY' }));
+  assert.equal(result.outcome, 'completed');
+  assert.equal(__testing.getRuntime(BASE), undefined);
+  assert.deepEqual(modelInputs(), []);
+});
+
+test('user message_end alone does not publish a missing session file', async t => {
+  process.env.FAKE_PI_SESSION_FILE = join(tempDir, 'unsaved.jsonl');
+  const log = t.mock.method(console, 'log', () => {});
+  await withTimeout(sendMessagePersistent({ ...BASE, message: 'UNSAVED_USER' }));
+  assert.equal(log.mock.calls.some(call => call.arguments.join(' ').includes('[SESSION_ID]')), false);
+});
+
+test('Stop before prompt acknowledgement prevents late model and history writes', async () => {
+  const file = join(tempDir, 'stop-hook.jsonl');
+  process.env.FAKE_PI_SESSION_FILE = file;
+  const sending = sendMessagePersistent({ ...BASE, message: 'DELAY_PROMPT' });
+  await waitFor(() => __testing.getRuntime(BASE)?.activeTurn);
+  const child = __testing.getRuntime(BASE).child;
+  assert.equal((await abortTurnPersistent(BASE)).stopped, true);
+  assert.equal((await sending).outcome, 'cancelled');
+  assert.ok(child.exitCode !== null || child.signalCode !== null);
+  await new Promise(resolve => setTimeout(resolve, 450));
+  assert.deepEqual(modelInputs(), []);
+  assert.equal(existsSync(file), false);
+});
+
 test('stop during startup prevents any prompt write', async () => {
   const sending = sendMessagePersistent({ ...resumed, message: 'never' });
   const stop = await abortTurnPersistent(resumed);
@@ -637,7 +876,28 @@ test('stop during startup prevents any prompt write', async () => {
   assert.deepEqual(modelInputs(), []);
 });
 
+test('a stopped first prompt does not publish a session ID before Pi persists its user message', async () => {
+  const sessionFile = join(tempDir, 'provisional-session.jsonl');
+  process.env.FAKE_PI_SESSION_FILE = sessionFile;
+  const lines = [];
+  const originalLog = console.log;
+  console.log = (...args) => lines.push(args.join(' '));
+  try {
+    const sending = sendMessagePersistent({ ...BASE, sessionId: '', message: 'DELAY_FIRST_USER' });
+    await waitFor(() => __testing.getRuntime(BASE)?.activeTurn?.promptAcknowledged === true);
+    const turn = __testing.getRuntime(BASE).activeTurn;
+    await abortTurnPersistent({ ...BASE, sessionId: 'fake-session-1', turnId: turn.turnId });
+    assert.equal((await withTimeout(sending)).outcome, 'cancelled');
+    assert.equal(existsSync(sessionFile), false);
+    assert.equal(lines.some(line => line === '[SESSION_ID] fake-session-1'), false);
+  } finally {
+    console.log = originalLog;
+    rmSync(sessionFile, { force: true });
+  }
+});
+
 test('a mismatched resume never writes a prompt and startup details are redacted', async () => {
+  process.env.FAKE_PI_SESSION_ID = 'fake-session-1';
   const result = await sendMessagePersistent({ ...BASE, sessionId: 'other', message: 'never' });
   assert.equal(result.outcome, 'error');
   assert.deepEqual(modelInputs(), []);
@@ -645,6 +905,7 @@ test('a mismatched resume never writes a prompt and startup details are redacted
   const failed = await sendMessagePersistent({ ...resumed, message: 'never' });
   assert.match(failed.error, /session not found/i);
   assert.doesNotMatch(failed.error, /private|sensitive-detail/);
+  delete process.env.FAKE_PI_SESSION_ID;
 });
 
 test('a delayed click and a mismatched stop cannot target the next turn', async () => {
@@ -707,6 +968,26 @@ test('modern Pi can retry after agent_end until agent_settled', async () => {
   const runtime = __testing.getRuntime(BASE);
   assert.ok(runtime.activeTurn);
   assert.equal((await withTimeout(done)).outcome, 'completed');
+});
+
+test('successful compaction clears the earlier model error', async () => {
+  const recovered = await withTimeout(sendMessagePersistent({
+    ...BASE,
+    sessionId: '',
+    message: 'COMPACT_RECOVER',
+  }));
+  assert.equal(recovered.outcome, 'completed');
+  assert.equal(recovered.error, undefined);
+});
+
+test('a later failure after compaction still reports its own error', async () => {
+  const failed = await withTimeout(sendMessagePersistent({
+    ...BASE,
+    sessionId: '',
+    message: 'COMPACT_THEN_FAIL',
+  }));
+  assert.equal(failed.outcome, 'error');
+  assert.match(failed.error, /provider still unavailable/);
 });
 
 test('ambiguous queued duplicates stay unconfirmed', async () => {

@@ -220,7 +220,7 @@ function spawnSteerTestDaemon() {
     lines.close();
     child.kill('SIGTERM');
     await exited;
-    rmSync(fixtureHome, { recursive: true, force: true });
+    rmSync(fixtureHome, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   };
   const modelInputs = () => readFileSync(join(fixtureHome, 'model.jsonl'), 'utf8').trim().split('\n').map(line => JSON.parse(line));
   return { write, waitFor, messages, modelInputs, stderr: () => stderr, cleanup };
@@ -298,6 +298,38 @@ test('two PI turns stream to their own daemon requests and queued Stop suppresse
       }
     }
     assert.equal(daemon.messages.some(message => message.id === 'cancel' && message.line?.includes('[CONTENT_DELTA]')), false);
+  } finally {
+    await daemon.cleanup();
+  }
+});
+
+test('shutdown cancels active and queued PI sends before their prompts can run', { timeout: 15000 }, async () => {
+  const daemon = spawnSteerTestDaemon();
+  try {
+    await daemon.waitFor(message => message.event === 'ready');
+    const params = { channelId: 'shutdown-channel', runtimeSessionEpoch: 'epoch', sessionId: 'fake-session-1' };
+    daemon.write(
+      { id: 'active', method: 'pi.send', params: { ...params, turnId: 'active', message: 'WAIT_FOR_STEER' } },
+    );
+    await daemon.waitFor(message => message.id === 'active' && message.line?.includes('[CONTENT_DELTA]'));
+    daemon.write(
+      { id: 'queued', method: 'pi.send', params: { ...params, turnId: 'queued', message: 'must-not-run' } },
+      { id: 'shutdown', method: 'shutdown' },
+      { id: 'late', method: 'pi.send', params: { ...params, turnId: 'late', message: 'too-late' } },
+    );
+
+    const active = await daemon.waitFor(message => message.id === 'active' && message.done);
+    const queued = await daemon.waitFor(message => message.id === 'queued' && message.done);
+    const shutdown = await daemon.waitFor(message => message.id === 'shutdown' && message.done);
+    assert.equal(active.aborted, true);
+    assert.equal(queued.aborted, true);
+    assert.equal(shutdown.success, true);
+    const late = await daemon.waitFor(message => message.id === 'late' && message.done);
+    assert.equal(late.error, 'daemon_shutting_down');
+    assert.equal(daemon.messages.filter(message => message.id === 'late' && message.done).length, 1);
+    assert.deepEqual(daemon.modelInputs(), ['WAIT_FOR_STEER']);
+    assert.equal(daemon.messages.filter(message => message.id === 'active' && message.done).length, 1);
+    assert.equal(daemon.messages.filter(message => message.id === 'queued' && message.done).length, 1);
   } finally {
     await daemon.cleanup();
   }

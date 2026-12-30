@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { buildPiArgs, buildPiRpcArgs } from './message-service.js';
+import { buildPiArgs, buildPiRpcArgs, preparePiPrompt } from './message-service.js';
+import { cleanupMaterializedImagePaths } from '../../utils/cli-image-input.js';
 
 test('buildPiArgs resumes the exact session via --session <id>', () => {
   const args = buildPiArgs({ message: 'next turn', sessionId: 'abc-123' });
@@ -45,6 +46,26 @@ test('buildPiArgs keeps prompt as last positional after all flags', () => {
     'high',
     'describe this',
   ]);
+});
+
+test('preparePiPrompt accepts the image size limit and rejects oversized or non-image attachments', async () => {
+  const maxImage = Buffer.alloc(2 * 1024 * 1024).toString('base64');
+  const prepared = await preparePiPrompt('inspect', [{
+    fileName: 'limit.png', mediaType: 'image/png', data: maxImage,
+  }]);
+  try {
+    assert.equal(prepared.imagePaths.length, 1);
+    assert.match(prepared.promptText, /limit.png/);
+  } finally {
+    await cleanupMaterializedImagePaths(prepared.imagePaths);
+  }
+
+  await assert.rejects(preparePiPrompt('keep draft', [{
+    fileName: 'too-large.png', mediaType: 'image/png', data: Buffer.alloc(2 * 1024 * 1024 + 1).toString('base64'),
+  }]));
+  await assert.rejects(preparePiPrompt('keep draft', [{
+    fileName: 'notes.txt', mediaType: 'text/plain', data: 'aGk=',
+  }]));
 });
 
 test('buildPiArgs drops default model aliases and unknown thinking levels', () => {

@@ -9,6 +9,7 @@
 
 import { AsyncResource } from 'node:async_hooks';
 import { randomUUID } from 'node:crypto';
+import { statSync } from 'node:fs';
 import { supportsPiRpc } from './rpc-compatibility.js';
 import { spawn } from 'node:child_process';
 import { StringDecoder } from 'node:string_decoder';
@@ -44,8 +45,9 @@ const IDLE_TIMEOUT_MS = 5 * 60_000;
 let idleTimeoutMs = IDLE_TIMEOUT_MS;
 const REQUEST_TIMEOUT_MS = 15_000;
 const STARTUP_TIMEOUT_MS = 15_000;
-const ABORT_TIMEOUT_MS = 10_000;
-const STOP_GRACE_MS = 1_500;
+const ABORT_TIMEOUT_MS = 3_000;
+const HANDLED_IDLE_CHECK_MS = 500;
+const STOP_GRACE_MS = 5_500;
 const MAX_RECENT_STEER_IDS = 256;
 
 let promptTimeoutMs = REQUEST_TIMEOUT_MS;
@@ -141,6 +143,23 @@ function rememberSteerId(runtime, steerId) {
   }
 }
 
+function sessionFingerprint(file) {
+  if (!file) return null;
+  try {
+    const stat = statSync(file, { bigint: true, throwIfNoEntry: false });
+    return stat ? `${stat.size}:${stat.mtimeNs}` : null;
+  } catch {
+    return null;
+  }
+}
+
+function updateRuntimeSessionState(runtime, state) {
+  const file = typeof state?.sessionFile === 'string' ? state.sessionFile : '';
+  runtime.sessionFile = file;
+  runtime.sessionFingerprint = sessionFingerprint(file);
+  runtime.lastMessageCount = Number.isFinite(state?.messageCount) ? state.messageCount : null;
+}
+
 function isRuntimeUsable(runtime) {
   return Boolean(runtime && runtime.alive && runtime.child && runtime.child.exitCode === null);
 }
@@ -154,6 +173,7 @@ function createSpawnInvocation(bin, args, cwd, env) {
     cwd,
     env,
     stdio: ['pipe', 'pipe', 'pipe'],
+    preferDirectShim: true,
     detached: process.platform !== 'win32',
     windowsHide: true,
   });
@@ -176,11 +196,13 @@ function cleanupSteerRecord(record) {
 function clearPendingSteers(runtime, { undeliveredReason = null } = {}) {
   const records = runtime.pendingSteers;
   runtime.pendingSteers = [];
-  const reason = undeliveredReason || 'delivery_unknown';
   for (const record of records) {
     rememberSteerId(runtime, record.steerId);
     if (record.state !== 'folded') {
       record.state = 'undelivered';
+      const reason = undeliveredReason === 'cancelled'
+        ? (record.authoritativeUndelivered ? 'cancelled' : 'delivery_unknown')
+        : undeliveredReason || 'delivery_unknown';
       emitSteerResult(runtime, record, 'undelivered', { reason });
     }
     cleanupSteerRecord(record);
@@ -194,6 +216,7 @@ function settleActiveTurn(
   const turn = runtime.activeTurn;
   if (!turn || turn.settled) return;
   turn.settled = true;
+  clearTimeout(turn.idleCheck);
   turn.aborted = turn.aborted || Boolean(aborted);
   if (error) turn.error = error;
   turn.uncertain ||= runtime.pendingSteers.some(record => record.state === 'sending')
@@ -215,28 +238,61 @@ function closeRuntime(runtime, error) {
   });
 }
 
-function stopRuntime(runtime) {
-  if (!runtime) return Promise.resolve();
-  if (runtime.closing) return runtime.closing;
-  runtime.stopped = true;
-  closeRuntime(runtime, new Error('PI runtime closed'));
-  const child = runtime.child;
-  runtime.closing = new Promise(resolve => {
+function terminatePiChild(child, force) {
+  return new Promise(resolve => {
     if (!child?.pid || child.exitCode !== null || child.signalCode !== null) {
-      resolve();
+      resolve(true);
       return;
     }
-    const timer = setTimeout(() => {
-      killChildTree(child, 'PI-RPC');
-      resolve();
-    }, STOP_GRACE_MS);
-    child.once('exit', () => {
+    let forceTimer;
+    const finish = exited => {
+      child.off('exit', onExit);
       clearTimeout(timer);
-      resolve();
-    });
-    killChildTree(child, 'PI-RPC');
-    child.stdin?.destroy();
+      clearTimeout(forceTimer);
+      resolve(exited);
+    };
+    const timer = setTimeout(() => {
+      if (child.exitCode !== null || child.signalCode !== null) {
+        finish(true);
+        return;
+      }
+      try {
+        child.kill('SIGKILL');
+      } catch {
+        // The exit check below determines whether termination was confirmed.
+      }
+      forceTimer = setTimeout(() => {
+        finish(child.exitCode !== null || child.signalCode !== null);
+      }, 1_000);
+    }, STOP_GRACE_MS);
+    const onExit = () => finish(true);
+    child.once('exit', onExit);
+    // SIGTERM lets Pi execute input hooks concurrently with session_shutdown.
+    // RPC and print children run in their own process groups on POSIX.
+    if (!force || (process.platform === 'win32' && /(?:^|[\\/])cmd(?:\.exe)?$/i.test(child.spawnfile))) {
+      killChildTree(child, 'PI');
+      return;
+    }
+    try {
+      if (process.platform === 'win32') child.kill('SIGKILL');
+      else process.kill(-child.pid, 'SIGKILL');
+    } catch {
+      try {
+        child.kill('SIGKILL');
+      } catch {
+        finish(false);
+      }
+    }
   });
+}
+
+function stopRuntime(runtime) {
+  if (runtime.closing) return runtime.closing;
+  const turn = runtime.activeTurn;
+  const force = turn && (!turn.settled || turn.uncertain || turn.cancelled);
+  runtime.stopped = true;
+  closeRuntime(runtime, new Error('PI runtime closed'));
+  runtime.closing = terminatePiChild(runtime.child, force);
   return runtime.closing;
 }
 
@@ -309,30 +365,84 @@ function extractUserMessageText(message) {
     .join('');
 }
 
+function foldSteerRecord(runtime, record) {
+  if (!record || record.ambiguous || record.state === 'folded' || record.state === 'undelivered') return;
+  record.state = 'folded';
+  emitSteerResult(runtime, record, 'folded', { atResult: false });
+}
+
+// Pi appends a queue slot before acknowledging each serialized steer. It
+// removes that slot just before emitting the corresponding user message.
+function updateQueueSlots(runtime, texts) {
+  const slots = runtime.queueSlots;
+  if (texts.length === slots.length && slots.every((slot, i) => slot.text === texts[i])) return;
+  if (texts.length === slots.length + 1 && slots.every((slot, i) => slot.text === texts[i])) {
+    const text = texts.at(-1);
+    const record = runtime.pendingSteers.find(item => item.state === 'sending' && !item.slotAssigned);
+    if (record) record.slotAssigned = true;
+    for (const slot of slots) {
+      if (slot.text !== text) continue;
+      if (slot.record) slot.record.ambiguous = true;
+      if (record) record.ambiguous = true;
+    }
+    slots.push({ text, record });
+    return;
+  }
+  if (texts.length === slots.length - 1) {
+    const firstDifference = slots.findIndex((slot, i) => slot.text !== texts[i]);
+    if (firstDifference >= 0 && texts.slice(firstDifference).every((text, i) =>
+      text === slots[firstDifference + i + 1].text)) {
+      const [removed] = slots.splice(firstDifference, 1);
+      if (removed.record && !removed.record.ambiguous) {
+        removed.record.state = 'dequeued';
+        removed.record.nativeText = removed.text;
+      }
+      return;
+    }
+  }
+  // A bulk removal, reorder or rewrite cannot identify a unique delivery.
+  runtime.queueSlots = texts.map(text => ({ text }));
+}
+
 function handleUserMessage(runtime, text) {
   const turn = runtime.activeTurn;
-  if (!turn) return;
-  // PI may expand skills or templates before persisting the initiating prompt,
-  // so its wire text can differ from the submitted prompt. The first user
-  // message in a turn is still the initiating prompt, not a steer.
+  // The initial prompt may have been expanded by a template or an extension.
   if (!turn.initialUserSeen) {
     turn.initialUserSeen = true;
     return;
   }
+  if (turn.cancelled) return;
   const matches = runtime.pendingSteers.filter(record =>
-    record.wireText === text && (record.state === 'queued' || record.state === 'sending'));
-  if (matches.length !== 1) {
+    record.state === 'dequeued' && record.nativeText === text && !record.ambiguous);
+  if (matches.length === 1) {
+    foldSteerRecord(runtime, matches[0]);
+  } else {
     for (const record of matches) record.ambiguous = true;
-    return;
   }
-  const [record] = matches;
-  if (record.ambiguous || turn.cancelled) return;
-  if (record.state === 'sending') {
-    record.seenBeforeReply = true;
-    return;
+}
+
+function correlateClearedSteers(slots, cleared) {
+  // Pi can publish an empty queue before answering clear_queue. Match the
+  // actual response against the snapshot taken immediately before the request.
+  if (!Array.isArray(cleared) || cleared.length !== slots.length
+      || !slots.every((slot, index) => slot.text === cleared[index])) return;
+  for (const { record } of slots) {
+    if (record && !record.ambiguous) record.authoritativeUndelivered = true;
   }
-  record.state = 'folded';
-  emitSteerResult(runtime, record, 'folded', { atResult: false });
+}
+
+function publishSessionIfSaved(runtime, turn) {
+  if (turn.sessionIdPublished || turn.cancelled || !turn.initialUserSeen) return;
+  if (runtime.sessionFile && !sessionFingerprint(runtime.sessionFile)) return;
+  turn.sessionIdPublished = true;
+  runtime.sessionIdPublished = true;
+  emitSessionId(turn.sessionId);
+}
+
+function startTurnStream(turn) {
+  if (turn.streamStarted) return;
+  turn.streamStarted = true;
+  beginStream();
 }
 
 function handleEvent(runtime, event) {
@@ -359,15 +469,11 @@ function handleEvent(runtime, event) {
       runtime.pendingRequests.delete(event.id);
       if (pending.type === 'prompt' && event.success === true) {
         const turn = runtime.activeTurn;
-        if (isSameActiveTurn(runtime, turn) && !turn.streamStarted) {
-          turn.streamStarted = true;
-          beginStream();
-        }
+        if (isSameActiveTurn(runtime, turn)) turn.promptAcknowledged = true;
       }
       const record = pending.steerRecord;
       if (record?.state === 'sending' && event.success === true) {
         record.state = event.data?.disposition === 'queued' ? 'queued' : 'handled';
-        if (record.seenBeforeReply && record.state === 'queued') handleUserMessage(runtime, record.wireText);
       }
       pending.resolve(event);
     }
@@ -375,8 +481,10 @@ function handleEvent(runtime, event) {
   }
 
   if (event.type === 'queue_update') {
+    const steering = Array.isArray(event.steering) ? event.steering.slice() : [];
+    updateQueueSlots(runtime, steering);
     runtime.queue = {
-      steering: Array.isArray(event.steering) ? event.steering.slice() : [],
+      steering,
       followUp: Array.isArray(event.followUp) ? event.followUp.slice() : [],
     };
     return;
@@ -384,6 +492,9 @@ function handleEvent(runtime, event) {
 
   const turn = runtime.activeTurn;
   if (!turn || turn.settled) return;
+
+  if (event.type === 'agent_start' || event.type === 'message_start') turn.agentStarted = true;
+  if (turn.initialUserSeen && event.type !== 'message_start') publishSessionIfSaved(runtime, turn);
 
   if (event.type === 'message_start') {
     const message = event.message;
@@ -395,12 +506,17 @@ function handleEvent(runtime, event) {
 
   if (event.type === 'message_end') {
     const message = event.message;
+    if (message?.role === 'user') startTurnStream(turn);
     if (message?.role === 'assistant') {
+      startTurnStream(turn);
       if (message.stopReason === 'error') {
         turn.error = typeof message.errorMessage === 'string' && message.errorMessage
           ? message.errorMessage : 'PI model error';
-      } else if (message.stopReason === 'aborted') {
-        turn.aborted = true;
+      } else {
+        // A successful continuation (for example after context compaction)
+        // supersedes an earlier model error in the same turn.
+        turn.error = null;
+        if (message.stopReason === 'aborted') turn.aborted = true;
       }
     }
     emitPiEventMarkers(event, turn.ids);
@@ -410,6 +526,7 @@ function handleEvent(runtime, event) {
   if (event.type === 'message_update'
       || event.type === 'tool_execution_start'
       || event.type === 'tool_execution_end') {
+    startTurnStream(turn);
     emitPiEventMarkers(event, turn.ids);
     return;
   }
@@ -424,6 +541,7 @@ function handleEvent(runtime, event) {
   }
 
   if (event.type === 'agent_settled') {
+    if (turn.promptAcknowledged) startTurnStream(turn);
     settleActiveTurn(runtime, {
       aborted: turn.cancelled || Boolean(event.aborted),
       error: turn.error,
@@ -507,6 +625,7 @@ async function createRuntime(config) {
     alive: false,
     stopped: false,
     sessionId: '',
+    sessionIdPublished: false,
     stdoutBuffer: '',
     stdoutDecoder: null,
     stderrTail: '',
@@ -517,6 +636,7 @@ async function createRuntime(config) {
     seenSteerIds: new Set(),
     recentSteerIds: [],
     queue: { steering: [], followUp: [] },
+    queueSlots: [],
   };
   attachProcess(runtime, child);
   RUNTIMES.set(runtime.key, runtime);
@@ -524,12 +644,17 @@ async function createRuntime(config) {
   try {
     const state = await queryState(runtime);
     runtime.sessionId = typeof state.sessionId === 'string' ? state.sessionId : '';
+    updateRuntimeSessionState(runtime, state);
     if (config.requestedSessionId && config.requestedSessionId !== runtime.sessionId) {
       throw new Error('PI did not resume the requested session');
+    }
+    if (config.requestedSessionId && runtime.sessionFile && !runtime.sessionFingerprint) {
+      throw new Error('PI session history file is missing; refusing to create a replacement history');
     }
     if (!isNonEmptySessionId(runtime.sessionId)) {
       throw new Error('PI returned an invalid session id');
     }
+    runtime.sessionIdPublished = Boolean(config.requestedSessionId);
     runtime.stderrTail = '';
     return runtime;
   } catch (error) {
@@ -555,9 +680,25 @@ function needsRespawn(runtime, config) {
 async function ensureRuntime(config, turn) {
   const key = runtimeKey(config);
   const current = RUNTIMES.get(key);
+  const resumeSessionId = config.requestedSessionId
+    || (current?.sessionIdPublished ? current.sessionId : '');
   if (isRuntimeUsable(current) && !needsRespawn(current, config)) {
     clearTimeout(current.idleTimer);
-    return current;
+    const state = await queryState(current).catch(() => null);
+    const fingerprint = sessionFingerprint(current.sessionFile);
+    if (current.sessionFile && !fingerprint && resumeSessionId) {
+      armIdleReaper(current);
+      throw new Error('PI session history file is missing; refusing to create a replacement history');
+    }
+    if (!turn.cancelled && state?.isStreaming === false && !state.isCompacting
+        && (state.queuedMessageCount ?? state.pendingMessageCount) === 0
+        && state.sessionId === current.sessionId
+        && (current.lastMessageCount == null || state.messageCount === current.lastMessageCount)
+        && (state.sessionFile || '') === current.sessionFile
+        && fingerprint === current.sessionFingerprint) {
+      return current;
+    }
+    await stopRuntime(current);
   }
   for (const other of RUNTIMES.values()) {
     if (other.channelId === config.channelId) await stopRuntime(other);
@@ -565,7 +706,7 @@ async function ensureRuntime(config, turn) {
   if (turn.cancelled) return null;
   const supported = await supportsPiRpc(config.cwd);
   if (!supported || turn.cancelled) return null;
-  return createRuntime(config);
+  return createRuntime({ ...config, requestedSessionId: resumeSessionId });
 }
 
 function createTurn(params) {
@@ -578,7 +719,10 @@ function createTurn(params) {
     turnId: params.turnId || randomUUID(),
     ids: createToolIds(),
     streamStarted: false,
+    promptAcknowledged: false,
     initialUserSeen: false,
+    agentStarted: false,
+    sessionIdPublished: false,
     settled: false,
     cancelled: false,
     aborted: false,
@@ -591,6 +735,27 @@ function createTurn(params) {
 }
 
 const cancelled = () => ({ outcome: 'cancelled', error: 'User interrupted' });
+
+// A local extension command need not emit agent_settled. Allow its deferred
+// sendUserMessage to start, then retire an idle peer before releasing the turn.
+async function checkHandledCommand(runtime, turn) {
+  if (!isSameActiveTurn(runtime, turn) || turn.agentStarted) return;
+  try {
+    const state = await queryState(runtime);
+    if (!isSameActiveTurn(runtime, turn) || turn.agentStarted || state.isStreaming) return;
+    if (state.isCompacting || (state.queuedMessageCount ?? state.pendingMessageCount) > 0) {
+      turn.idleCheck = setTimeout(checkHandledCommand, HANDLED_IDLE_CHECK_MS, runtime, turn);
+      return;
+    }
+    turn.uncertain = true;
+    startTurnStream(turn);
+    settleActiveTurn(runtime);
+  } catch (error) {
+    if (!isSameActiveTurn(runtime, turn)) return;
+    turn.uncertain = true;
+    settleActiveTurn(runtime, { error: error.message });
+  }
+}
 
 export async function sendMessagePersistent(params = {}) {
   const rejection = rejectInvalidResume(params.sessionId);
@@ -617,11 +782,12 @@ export async function sendMessagePersistent(params = {}) {
     turn.sessionId = runtime.sessionId;
     turn.handleEvent = AsyncResource.bind(event => handleEvent(runtime, event));
     runtime.activeTurn = turn;
-    emitSessionId(runtime.sessionId);
     if (turn.cancelled) return cancelled();
     const response = await requestOk(runtime, 'prompt', { message: prepared.promptText }, promptTimeoutMs);
     turn.promptDisposition = response.data?.disposition || 'started';
-    if (turn.promptDisposition === 'handled') settleActiveTurn(runtime);
+    if (turn.promptDisposition === 'handled' && !turn.settled && !turn.agentStarted) {
+      turn.idleCheck = setTimeout(checkHandledCommand, HANDLED_IDLE_CHECK_MS, runtime, turn);
+    }
     await turn.promise;
     if (turn.cancelled || turn.aborted) return cancelled();
     if (turn.error) {
@@ -630,7 +796,12 @@ export async function sendMessagePersistent(params = {}) {
     }
     return { outcome: 'completed' };
   } catch (error) {
-    if (runtime) await stopRuntime(runtime);
+    const terminated = !runtime || await stopRuntime(runtime);
+    if (!terminated) {
+      const message = 'PI termination could not be confirmed. Prompt delivery is unknown.';
+      emitSendError(message, 'PI');
+      return { outcome: 'error', error: message, deliveryUnconfirmed: true };
+    }
     if (turn.cancelled) return cancelled();
     const message = error?.message || String(error);
     if (!turn.streamStarted) {
@@ -641,11 +812,15 @@ export async function sendMessagePersistent(params = {}) {
     return { outcome: 'error', error: message };
   } finally {
     if (turn.stopping) await turn.stopping;
-    if (turn.steered && !turn.cancelled && !turn.aborted && !turn.uncertain && isRuntimeUsable(runtime)) {
+    if (!turn.cancelled && !turn.aborted && !turn.uncertain && isRuntimeUsable(runtime)) {
       try {
         const state = await queryState(runtime);
         const queued = state.queuedMessageCount ?? state.pendingMessageCount;
-        turn.uncertain = state.sessionId !== runtime.sessionId || state.isStreaming !== false || queued !== 0;
+        const reportedFile = typeof state.sessionFile === 'string' ? state.sessionFile : '';
+        turn.uncertain = state.sessionId !== runtime.sessionId || state.isStreaming !== false || queued !== 0
+          || Boolean(runtime.sessionFile && reportedFile !== runtime.sessionFile);
+        updateRuntimeSessionState(runtime, state);
+        turn.uncertain ||= Boolean(reportedFile && !runtime.sessionFingerprint);
       } catch {
         turn.uncertain = true;
       }
@@ -694,14 +869,14 @@ export async function steerPersistent(params = {}) {
       return fail('no_active_turn');
     }
     const record = {
-      steerId, turnId: turn.turnId, wireText: prepared.promptText, state: 'sending',
+      steerId, turnId: turn.turnId, state: 'sending',
       imagePaths: prepared.imagePaths,
     };
+    runtime.inflightSteerIds.delete(steerId);
     runtime.pendingSteers.push(record);
-    turn.steered = true;
     let response;
     try {
-      response = await request(runtime, 'steer', { message: record.wireText }, steerRequestTimeoutMs, record);
+      response = await request(runtime, 'steer', { message: prepared.promptText }, steerRequestTimeoutMs, record);
     } catch (error) {
       if (record.state === 'undelivered') return fail('no_active_turn');
       if (error.code !== 'PI_NOT_WRITTEN') {
@@ -745,21 +920,31 @@ export async function getCapabilities(params = {}) {
 
 async function stopTurn(runtime, turn) {
   if (turn.printChild) {
-    killChildTree(turn.printChild, 'PI');
-    return;
+    return terminatePiChild(turn.printChild, true);
   }
   if (!runtime) return;
+  // Clicks waiting on a previous write or image preparation have not reached Pi.
+  for (const steerId of runtime.inflightSteerIds) {
+    emitSteerResult(runtime, { steerId, turnId: turn.turnId }, 'undelivered', { reason: 'cancelled' });
+  }
+  let terminated = false;
   try {
-    if (turn.promptDisposition === 'started' && !turn.uncertain
-        && !runtime.pendingSteers.some(record => record.state === 'sending')) {
-      await requestOk(runtime, 'clear_queue', {}, ABORT_TIMEOUT_MS);
+    const hasUnmappedWrite = runtime.pendingSteers.some(record =>
+      record.state === 'sending'
+      && !runtime.queueSlots.some(slot => slot.record === record));
+    if (turn.promptDisposition === 'started' && !hasUnmappedWrite) {
+      const slots = runtime.queueSlots.slice();
+      const cleared = await requestOk(runtime, 'clear_queue', {}, ABORT_TIMEOUT_MS);
+      correlateClearedSteers(slots, cleared.data?.steering);
       if (!turn.settled) await requestOk(runtime, 'abort', {}, ABORT_TIMEOUT_MS);
     }
   } catch {
     turn.uncertain = true;
   } finally {
-    await stopRuntime(runtime);
+    terminated = await stopRuntime(runtime);
+    if (!terminated) turn.uncertain = true;
   }
+  return terminated;
 }
 
 export async function abortTurnPersistent(params = {}) {
@@ -768,8 +953,8 @@ export async function abortTurnPersistent(params = {}) {
   if (!params.turnId || !matchesPiTarget(turn, params) || turn.settled) return { stopped: false };
   turn.cancelled = true;
   turn.stopping ??= stopTurn(RUNTIMES.get(key), turn);
-  await turn.stopping;
-  return { stopped: true };
+  const stopped = await turn.stopping;
+  return stopped === false ? { stopped: false, deliveryUnconfirmed: true } : { stopped: true };
 }
 
 export async function resetRuntimePersistent(params = {}) {

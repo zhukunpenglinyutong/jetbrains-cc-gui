@@ -672,8 +672,51 @@ describe('steerCallbacks state machine', () => {
     act(() => { harness.steer.handleSteerFromQueue(id); });
     harness.providerRef.current = 'claude';
     receipt({ ...harness.sender.steerMessage.mock.calls[0][1], status: 'rejected', reason: 'runtime_closed' });
+    expect(hook.result.current.queue.queue[0].status).toBe('steered-failed');
     expect(hook.result.current.queue.queue[0].steerReason).toBe('pi_runtime_closed');
     expect(harness.addToast).toHaveBeenCalledWith('chat.steer.rejected.pi_runtime_closed', 'warning');
+  });
+
+  it('keeps a PI steer rejected after Stop out of automatic dispatch', () => {
+    const { harness, hook } = renderSteer({ provider: 'pi' });
+    let id = '';
+    act(() => { id = hook.result.current.queue.enqueue('B-follow'); });
+    act(() => { harness.steer.handleSteerFromQueue(id); });
+    const steerId = harness.sender.steerMessage.mock.calls[0][1].steerId as string;
+
+    receipt({ steerId, sessionId: 'session-a', status: 'rejected', reason: 'no_active_turn' });
+
+    expect(hook.result.current.queue.queue).toMatchObject([
+      { id, content: 'B-follow', status: 'steered-failed', steerReason: 'no_active_turn' },
+    ]);
+    expect(harness.steer.handleSteerFromQueue(id)).toBe('blocked');
+    expect(harness.sender.steerMessage).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps a rejected PI attachment editable and out of automatic dispatch', () => {
+    const { harness, hook } = renderSteer({ provider: 'pi' });
+    const attachment = {
+      id: 'attachment-1',
+      fileName: 'oversized.png',
+      mediaType: 'image/png',
+      data: 'AA==',
+    };
+    let id = '';
+    act(() => { id = hook.result.current.queue.enqueue('keep draft', [attachment]); });
+    act(() => { harness.steer.handleSteerFromQueue(id); });
+    const steerId = harness.sender.steerMessage.mock.calls[0][1].steerId as string;
+
+    receipt({ steerId, sessionId: 'session-a', status: 'rejected', reason: 'attachment_failed' });
+
+    expect(hook.result.current.queue.queue).toMatchObject([{
+      id,
+      content: 'keep draft',
+      attachments: [attachment],
+      status: 'steered-failed',
+      steerReason: 'attachment_failed',
+    }]);
+    expect(harness.steer.handleSteerFromQueue(id)).toBe('blocked');
+    expect(harness.sender.steerMessage).toHaveBeenCalledTimes(1);
   });
 
   it('names the reason a steer was refused on the row', () => {

@@ -969,7 +969,8 @@ public class SessionSendService {
                 + ", thinking=" + (thinking == null || thinking)
                 + ", attachments=" + attachmentCount);
 
-        if (!claimDispatch(expectedTurnOwner)) {
+        boolean piDispatch = PROVIDER_PI.equals(provider) && bridge instanceof PiCliBridge;
+        if (!piDispatch && !claimDispatch(expectedTurnOwner)) {
             return CompletableFuture.completedFuture(null);
         }
         if (PROVIDER_GEMINI.equals(provider) && bridge instanceof GeminiCliBridge geminiBridge) {
@@ -1001,7 +1002,8 @@ public class SessionSendService {
                     effectiveMode,
                     thinking,
                     state.getRuntimeSessionEpoch(),
-                    handler
+                    handler,
+                    () -> claimDispatch(expectedTurnOwner)
             ));
         }
 

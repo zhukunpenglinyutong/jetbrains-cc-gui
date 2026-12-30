@@ -610,6 +610,7 @@ async function runDaemonMain() {
   // Command requests must be serialized because they share `activeRequest`
   // for stdout interception. Heartbeats/status are safe to run concurrently.
   let commandQueue = Promise.resolve();
+  let shutdownPending = false;
   const queuedClaudeSends = new Set();
   const geminiSends = new Map();
   const controls = {
@@ -782,7 +783,7 @@ async function runDaemonMain() {
     if (request.method !== 'heartbeat' && request.method !== 'status' && request.method !== 'grok.getPlanUsage') {
       // A retired Java generation should not send commands here. Return an
       // explicit error if a stale writer races the final exit.
-      if (!isDaemonMode) {
+      if (!isDaemonMode || shutdownPending) {
         writeRawLine({
           id: request.id || '0',
           done: true,
@@ -806,11 +807,28 @@ async function runDaemonMain() {
       if (idleShutdownInFlight) {
         if (pendingIdleShutdownToken !== null) {
           cancelPendingIdleShutdown();
-          deferredIdleLines.length = 0;
         } else {
           idleShutdownGeneration++;
           idleShutdownInFlight = false;
         }
+      }
+
+      if (request.method === 'shutdown') {
+        shutdownPending = true;
+        for (const deferredLine of deferredIdleLines.splice(0)) handleInputLine(deferredLine);
+        for (const queued of controls.queuedPiSends) {
+          controls.queuedPiSends.delete(queued);
+          writeRawLine({
+            id: queued.id || '0', done: true, success: false, aborted: true,
+            result: { outcome: 'cancelled' },
+          });
+        }
+        // Retire active PI work before shutdown reaches the serialized command queue.
+        // isDaemonMode stays active until shutdownRequested runs so foreground
+        // providers keep their process.exit protection while finishing.
+        void shutdownPi().catch(() => {});
+        enqueueCommand(request);
+        return;
       }
     }
 

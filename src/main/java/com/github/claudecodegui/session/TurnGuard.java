@@ -20,7 +20,11 @@ final class TurnGuard {
     }
 
     boolean ownsCurrentTurn() {
-        return state.isCurrentTurn(turnOwner) && runtimeSessionEpoch.equals(state.getRuntimeSessionEpoch())
+        return state.isCurrentTurn(turnOwner) && ownsRuntimeSession()
                 && state.getExecutionState().isCurrentBinding(executionBindingEpoch);
+    }
+
+    boolean ownsRuntimeSession() {
+        return runtimeSessionEpoch.equals(state.getRuntimeSessionEpoch());
     }
 }

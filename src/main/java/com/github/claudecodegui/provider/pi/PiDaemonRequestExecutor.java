@@ -113,7 +113,8 @@ class PiDaemonRequestExecutor {
                     }
                     @Override public void onComplete(boolean success) { }
                 }
-        ).thenApply(success -> Boolean.TRUE.equals(success) && stopped.get()).exceptionally(error -> {
+        ).thenApply(success -> Boolean.TRUE.equals(success) && stopped.get())
+                .completeOnTimeout(false, 15, java.util.concurrent.TimeUnit.SECONDS).exceptionally(error -> {
             log.warn("[PI] Failed to send daemon abort", error);
             return false;
         });

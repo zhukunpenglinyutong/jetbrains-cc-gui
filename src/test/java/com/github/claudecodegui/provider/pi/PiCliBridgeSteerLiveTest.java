@@ -1,6 +1,8 @@
 package com.github.claudecodegui.provider.pi;
 
 import com.github.claudecodegui.provider.common.DaemonBridge;
+import com.github.claudecodegui.provider.common.MessageCallback;
+import com.github.claudecodegui.provider.common.SDKResult;
 import com.github.claudecodegui.session.ClaudeSession;
 import com.google.gson.JsonObject;
 import org.junit.Test;
@@ -8,6 +10,7 @@ import org.junit.Test;
 import java.lang.reflect.Field;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -194,6 +197,118 @@ public class PiCliBridgeSteerLiveTest {
         }
     }
 
+    @Test
+    public void stopBetweenRegistrationAndClaimNeverDispatchesThePrompt() throws Exception {
+        PiCliBridge bridge = new PiCliBridge();
+        RecordingDaemon daemon = new RecordingDaemon();
+        install(bridge, daemon);
+        CountDownLatch claimEntered = new CountDownLatch(1);
+        CountDownLatch releaseClaim = new CountDownLatch(1);
+        AtomicReference<SDKResult> completed = new AtomicReference<>();
+        AtomicReference<String> callbackError = new AtomicReference<>();
+        AtomicReference<CompletableFuture<SDKResult>> sendFuture = new AtomicReference<>();
+        MessageCallback callback = new MessageCallback() {
+            @Override
+            public void onMessage(String type, String content) { }
+
+            @Override
+            public void onError(String error) {
+                callbackError.set(error);
+            }
+
+            @Override
+            public void onComplete(SDKResult result) {
+                completed.set(result);
+            }
+        };
+        Thread sender = new Thread(() -> sendFuture.set(bridge.sendMessage(
+                "channel-1",
+                "must not dispatch",
+                "session-1",
+                ".",
+                "",
+                "",
+                List.of(),
+                "default",
+                false,
+                "epoch-1",
+                callback,
+                () -> {
+                    claimEntered.countDown();
+                    try {
+                        assertTrue(releaseClaim.await(5, TimeUnit.SECONDS));
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                        return false;
+                    }
+                    return true;
+                }
+        )));
+        sender.start();
+        assertTrue(claimEntered.await(5, TimeUnit.SECONDS));
+
+        bridge.interruptChannel("channel-1");
+        releaseClaim.countDown();
+        sender.join(5_000);
+
+        SDKResult result = sendFuture.get().get(5, TimeUnit.SECONDS);
+        assertTrue(result.cancelled);
+        assertFalse(result.success);
+        assertEquals("User interrupted", result.error);
+        assertTrue(completed.get() == result);
+        assertNull(callbackError.get());
+        assertNull("Stop before dispatch must not enqueue a daemon send", daemon.method.get());
+    }
+
+    @Test
+    public void stopFailureStillReachesOriginalTurnAfterSuccessorTakesOverChannel() throws Exception {
+        PiCliBridge bridge = new PiCliBridge();
+        RecordingDaemon daemon = new RecordingDaemon();
+        daemon.holdSends = true;
+        daemon.holdAbort = true;
+        install(bridge, daemon);
+        CountDownLatch failed = new CountDownLatch(1);
+        AtomicReference<String> callbackError = new AtomicReference<>();
+        MessageCallback firstCallback = new MessageCallback() {
+            @Override
+            public void onMessage(String type, String content) { }
+
+            @Override
+            public void onError(String error) {
+                callbackError.set(error);
+                failed.countDown();
+            }
+
+            @Override
+            public void onComplete(SDKResult result) { }
+        };
+        MessageCallback successorCallback = new MessageCallback() {
+            @Override
+            public void onMessage(String type, String content) { }
+
+            @Override
+            public void onError(String error) { }
+
+            @Override
+            public void onComplete(SDKResult result) { }
+        };
+
+        bridge.sendMessage(
+                "channel-1", "first", "session-1", ".", "", "", List.of(),
+                "default", false, "epoch-1", firstCallback
+        );
+        bridge.interruptChannel("channel-1");
+        bridge.sendMessage(
+                "channel-1", "successor", "session-1", ".", "", "", List.of(),
+                "default", false, "epoch-1", successorCallback
+        );
+
+        daemon.completeAbort(false);
+
+        assertTrue("the original turn must receive the Stop failure", failed.await(5, TimeUnit.SECONDS));
+        assertEquals("PI could not stop the active turn", callbackError.get());
+    }
+
     private static void setResolvers(PiCliBridge bridge) {
         bridge.setSteerChannelIdResolver(() -> "channel-1");
         bridge.setSteerEpochResolver(() -> "epoch-1");
@@ -211,12 +326,16 @@ public class PiCliBridgeSteerLiveTest {
 
     private static final class RecordingDaemon extends DaemonBridge {
         volatile boolean alive = true;
+        volatile boolean holdSends;
+        volatile boolean holdAbort;
         volatile JsonObject answer;
         volatile long delayAnswerMs;
         final AtomicReference<String> method = new AtomicReference<>();
         final AtomicReference<String> noSpawnCall = new AtomicReference<>();
         final AtomicReference<JsonObject> params = new AtomicReference<>();
         volatile DaemonOutputCallback steerCallback;
+        volatile DaemonOutputCallback abortCallback;
+        volatile CompletableFuture<Boolean> abortFuture;
 
         RecordingDaemon() {
             super(null, null, null);
@@ -230,6 +349,9 @@ public class PiCliBridgeSteerLiveTest {
         @Override
         public CompletableFuture<Boolean> sendCommand(
                 String method, JsonObject params, DaemonOutputCallback callback) {
+            if (holdSends && "pi.send".equals(method)) {
+                return new CompletableFuture<>();
+            }
             return answer(method, params, callback);
         }
 
@@ -237,6 +359,11 @@ public class PiCliBridgeSteerLiveTest {
         public CompletableFuture<Boolean> sendCommandToRunning(
                 String method, JsonObject params, DaemonOutputCallback callback) {
             noSpawnCall.set(method);
+            if (holdAbort && "pi.abortTurn".equals(method)) {
+                abortCallback = callback;
+                abortFuture = new CompletableFuture<>();
+                return abortFuture;
+            }
             return answer(method, params, callback);
         }
 
@@ -281,6 +408,17 @@ public class PiCliBridgeSteerLiveTest {
                 }
                 completeAnswer(callback);
             }, "pi-steer-recording-late").start();
+        }
+
+        void completeAbort(boolean stopped) {
+            JsonObject response = new JsonObject();
+            response.addProperty("done", true);
+            response.addProperty("success", true);
+            JsonObject result = new JsonObject();
+            result.addProperty("stopped", stopped);
+            response.add("result", result);
+            abortCallback.onResult(response);
+            abortFuture.complete(true);
         }
     }
 }

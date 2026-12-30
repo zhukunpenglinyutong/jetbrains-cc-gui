@@ -201,6 +201,15 @@ describe('MessageQueue', () => {
     expect(document.querySelectorAll('[data-drag-sort-id]')).toHaveLength(3);
   });
 
+  it('allows a rejected attachment to be edited before retry', () => {
+    const onEdit = vi.fn();
+    const queue: QueuedMessage[] = [{ id: 'failed', content: 'keep draft', queuedAt: 1,
+      status: 'steered-failed', steerReason: 'attachment_failed' }];
+    const { container } = render(<MessageQueue queue={queue} onRemove={vi.fn()} onEdit={onEdit} t={t} />);
+    fireEvent.click(container.querySelector('.message-queue-edit')!);
+    expect(onEdit).toHaveBeenCalledExactlyOnceWith('failed');
+  });
+
   it('asks for confirmation before requeueing a steered-failed row', () => {
     const onRequeue = vi.fn();
     // Resolve defaultValue so the assertion sees the real warning text.

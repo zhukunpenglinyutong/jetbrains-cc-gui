@@ -37,7 +37,7 @@ export interface MessageQueueProps {
   t: TFunction;
 }
 
-/** Only a `queued` (or unset) row can be edited, steered or dragged. */
+/** Only waiting rows can be steered or dragged. */
 const isQueuedRow = (item: QueuedMessage): boolean =>
   item.status === undefined || item.status === 'queued';
 
@@ -90,10 +90,16 @@ function steerStateLabel(item: QueuedMessage, t: TFunction): string | null {
   return null;
 }
 
+function isEditableRefusal(item: QueuedMessage): boolean {
+  return item.status === 'steered-failed' && !!item.steerReason
+    && ['attachment_failed', 'attachment_limit', 'message_too_large', 'no_active_turn',
+      'pi_runtime_closed', 'session_mismatch', 'invalid_session'].includes(item.steerReason);
+}
+
 /** The reason a steer attempt ended, already localized where possible. */
 function steerReasonLabel(item: QueuedMessage, t: TFunction): string | null {
   if (!item.steerReason) return null;
-  const key = item.status === 'steered-failed'
+  const key = item.status === 'steered-failed' && !isEditableRefusal(item)
     ? `chat.steer.undeliveredReason.${item.steerReason}`
     : `chat.steer.rejected.${item.steerReason}`;
   const text = t(key, { defaultValue: '' });
@@ -269,7 +275,7 @@ export function MessageQueue({
                 <span className="codicon codicon-arrow-up" aria-hidden="true" />
               </button>
             )}
-            {onEdit && queuedRow && (
+            {onEdit && (queuedRow || isEditableRefusal(item)) && (
               <button
                 type="button"
                 className="message-queue-edit"

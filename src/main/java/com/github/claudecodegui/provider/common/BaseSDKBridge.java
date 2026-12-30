@@ -23,6 +23,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.BooleanSupplier;
 
 /**
  * Base SDK bridge class.
@@ -265,6 +266,22 @@ public abstract class BaseSDKBridge {
             String cwd,
             MessageCallback callback
     ) {
+        return executeStreamingCommand(channelId, command, stdinJson, cwd, callback, () -> false);
+    }
+
+    /**
+     * Execute a command with a cancellation check spanning spawn and process
+     * registration. A Stop that arrives before the child is registered cannot
+     * be lost between the provider handoff and ProcessManager registration.
+     */
+    protected CompletableFuture<SDKResult> executeStreamingCommand(
+            String channelId,
+            List<String> command,
+            String stdinJson,
+            String cwd,
+            MessageCallback callback,
+            BooleanSupplier cancellation
+    ) {
         return CompletableFuture.supplyAsync(() -> {
             SDKResult result = new SDKResult();
             StringBuilder assistantContent = new StringBuilder();
@@ -272,6 +289,12 @@ public abstract class BaseSDKBridge {
             AtomicReference<String> lastNodeError = new AtomicReference<>(null);
 
             try {
+                if (cancellation.getAsBoolean()) {
+                    result.cancelled = true;
+                    result.error = "User interrupted";
+                    callback.onComplete(result);
+                    return result;
+                }
                 File bridgeDir = getDirectoryResolver().findSdkDir();
                 if (bridgeDir == null) {
                     // Bridge extraction is in progress
@@ -311,7 +334,21 @@ public abstract class BaseSDKBridge {
                 Process process = null;
                 try {
                     process = pb.start();
+                    if (cancellation.getAsBoolean()) {
+                        result.cancelled = true;
+                        result.error = "User interrupted";
+                        PlatformUtils.terminateProcess(process);
+                        callback.onComplete(result);
+                        return result;
+                    }
                     processManager.registerProcess(channelId, process);
+                    if (cancellation.getAsBoolean()) {
+                        result.cancelled = true;
+                        result.error = "User interrupted";
+                        PlatformUtils.terminateProcess(process);
+                        callback.onComplete(result);
+                        return result;
+                    }
 
                     // Write to stdin
                     try (java.io.OutputStream stdin = process.getOutputStream()) {
@@ -380,16 +417,18 @@ public abstract class BaseSDKBridge {
 
                     return result;
                 } finally {
-                    processManager.unregisterProcess(channelId, process);
-                    processManager.waitForProcessTermination(process);
-                    // L9 fix: waitForProcessTermination only waits 5s and then gives
-                    // up. If the SDK is stuck on a network read it can outlive that
-                    // window — force-kill so the child does not become a long-lived
-                    // orphan. Matches the cleanup guarantee in interruptChannel.
-                    if (process.isAlive()) {
-                        LOG.warn("[" + getProviderName() + "] process " + process.pid()
-                                + " did not terminate within waitForProcessTermination window, force-killing");
-                        PlatformUtils.terminateProcess(process);
+                    if (process != null) {
+                        processManager.unregisterProcess(channelId, process);
+                        processManager.waitForProcessTermination(process);
+                        // L9 fix: waitForProcessTermination only waits 5s and then gives
+                        // up. If the SDK is stuck on a network read it can outlive that
+                        // window — force-kill so the child does not become a long-lived
+                        // orphan. Matches the cleanup guarantee in interruptChannel.
+                        if (process.isAlive()) {
+                            LOG.warn("[" + getProviderName() + "] process " + process.pid()
+                                    + " did not terminate within waitForProcessTermination window, force-killing");
+                            PlatformUtils.terminateProcess(process);
+                        }
                     }
                 }
 
