@@ -545,6 +545,41 @@ describe('useFileChanges', () => {
     }
   });
 
+  describe('Claude Write file-state receipts', () => {
+    const filePath = 'C:\\project files\\a';
+    const created = `File created successfully at: ${filePath}`;
+    const notice = ' (file state is current in your context — no need to Read it back)';
+
+    function changeForReceipt(receipt: string) {
+      const messages = [
+        assistantWithTools([{ id: 'write', name: 'Write', input: { file_path: filePath, content: 'one\ntwo\n' } }]),
+        userWithResults([{ toolUseId: 'write', content: receipt }]),
+      ];
+      const { result } = renderHook(useFileChanges, {
+        initialProps: { messages, getContentBlocks, findToolResult: makeFindToolResult(messages), currentProvider: 'claude' },
+      });
+      return result.current[0];
+    }
+
+    it.each(['', ' \r\n'])('records a new file with trailing whitespace %j', (ending) => {
+      const file = changeForReceipt(created + notice + ending);
+      expect(file).toMatchObject({
+        status: 'A', additions: 2, deletions: 0, operations: [{ fileChangeKind: 'add', creationPath: filePath }],
+      });
+      expect(file.operations[0].oldStringKnown).toBeUndefined();
+    });
+
+    it.each([
+      ['a longer path', `${created}.ts${notice}`],
+      ['an unknown suffix', `${created} (unknown notice)`],
+      ['an overwrite', `The file ${filePath} has been updated successfully.${notice}`],
+    ])('keeps the write as a modification for %s', (_label, receipt) => {
+      const file = changeForReceipt(receipt);
+      expect(file).toMatchObject({ status: 'M', operations: [{ fileChangeKind: 'update', oldStringKnown: false }] });
+      expect(file.operations[0].creationPath).toBeUndefined();
+    });
+  });
+
   it('counts Grok-style Search Replace tools in the Edits ledger', () => {
     const messages: ClaudeMessage[] = [
       assistantWithTools([

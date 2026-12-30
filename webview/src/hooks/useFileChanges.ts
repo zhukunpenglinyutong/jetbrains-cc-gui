@@ -203,6 +203,13 @@ function isSuccessfulResult(result?: ToolResultBlock | null): boolean {
   return result !== undefined && result !== null && result.is_error !== true;
 }
 
+function isClaudeCreateReceipt(receipt: string | undefined, filePath: string): boolean {
+  const prefix = `File created successfully at: ${filePath}`;
+  if (!receipt?.startsWith(prefix)) return false;
+  const suffix = receipt.slice(prefix.length).trimEnd();
+  return suffix === '' || suffix === ' (file state is current in your context — no need to Read it back)';
+}
+
 interface FileTouchBadges {
   sessionId: string;
   multiAgentPaths: Set<string>;
@@ -266,7 +273,7 @@ function collectEditOps(
   const lineInfo = getToolLineInfo(normalized, undefined, result);
   const isWrite = isWriteTool(toolName);
   const claudeWrite = isClaude && toolName === 'write';
-  const writeReceipt = claudeWrite ? extractResultText(result)?.replace(/\r?\n$/, '') : undefined;
+  const writeReceipt = claudeWrite ? extractResultText(result) : undefined;
   const claudeEdit = isClaude && (toolName === 'edit' || toolName === 'multiedit' || toolName === 'multi_edit');
   const agyWritePath = toolName === 'write_file' ? input.Path
     : toolName === 'write_to_file' ? input.TargetFile : undefined;
@@ -301,7 +308,7 @@ function collectEditOps(
     const claudeCreate = claudeWrite && !mayOverwrite && isAbsolutePath(filePath)
       && !!toolUseId && result?.tool_use_id === toolUseId && pair.oldString === '' && typeof input.content === 'string'
       && input.content === pair.newString && filePath === defaultPath
-      && writeReceipt === `File created successfully at: ${filePath}`;
+      && isClaudeCreateReceipt(writeReceipt, filePath);
     const claudeWriteMayOverwrite = claudeWrite && !claudeCreate;
     const existingContentUnknown = mayOverwrite || ((claudeWriteMayOverwrite || claudeEdit) && pair.oldString === '')
       || (!agyCreate && (isAgyWrite || toolName === 'write_file'));
