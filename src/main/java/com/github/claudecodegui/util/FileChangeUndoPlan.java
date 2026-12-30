@@ -16,6 +16,11 @@ public record FileChangeUndoPlan(String filePath, String content) {
     private static final Pattern HUNK = Pattern.compile("^@@ -(\\d+)(?:,(\\d+))? \\+(\\d+)(?:,(\\d+))? @@.*");
     private static final String NOT_REVERSIBLE = "This edit cannot be reversed safely from its recorded details";
 
+    /** IntelliJ normalizes backslashes to separators even on POSIX, potentially targeting a different file. */
+    public static void requireUnambiguousVfsPath(String path) {
+        require(PlatformUtils.isWindows() || path.indexOf('\\') < 0, NOT_REVERSIBLE);
+    }
+
     /** Freeze every path against the same directory as the reviewed target. */
     public static JsonArray resolveOperationPaths(JsonArray operations, UnaryOperator<String> resolve) {
         require(operations != null && !operations.isEmpty(), "No operations to undo");

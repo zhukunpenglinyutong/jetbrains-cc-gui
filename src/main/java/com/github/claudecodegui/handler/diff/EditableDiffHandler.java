@@ -199,6 +199,7 @@ public class EditableDiffHandler implements DiffActionHandler {
 
     /** Reads both sides of the review diff, or returns null after reporting a read failure. */
     private ContentSnapshot captureContent(String filePath, JsonArray operations, String status, boolean nativePatch, boolean editable) {
+        FileChangeUndoPlan.requireUnambiguousVfsPath(filePath);
         boolean isNewFile = "A".equals(status);
         String currentContent = "";
         String diskContent = null;

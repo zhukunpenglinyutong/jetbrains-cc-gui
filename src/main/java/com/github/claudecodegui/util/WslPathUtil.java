@@ -113,18 +113,13 @@ public final class WslPathUtil {
         return distroRoot + windowsTail;
     }
 
-    /** Returns path in forward-slash form that JetBrains {@code LocalFileSystem#refreshAndFindFileByPath} can resolve on this OS. */
+    /** Convert Windows and WSL separators only on Windows. A POSIX backslash is part of the filename. */
     public static String toVfsPath(String path) {
-        if (path == null) {
-            return null;
+        if (path == null || !PlatformUtils.isWindows()) {
+            return path;
         }
-        if (PlatformUtils.isWindows()) {
-            String unc = convertWslPathToWindowsUnc(path);
-            if (unc != null) {
-                return unc.replace('\\', '/');
-            }
-        }
-        return path.replace('\\', '/');
+        String unc = convertWslPathToWindowsUnc(path);
+        return (unc == null ? path : unc).replace('\\', '/');
     }
 
     /**
