@@ -6,6 +6,7 @@ import com.github.claudecodegui.handler.file.FileExportHandler;
 import com.github.claudecodegui.provider.codex.CodexHistoryReader;
 import com.github.claudecodegui.provider.codex.CodexSDKBridge;
 import com.github.claudecodegui.provider.codex.IsolatedCodexHistoryReader;
+import com.github.claudecodegui.util.CodexHomeResolver;
 import com.github.luben.zstd.Zstd;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonParser;
@@ -41,7 +42,7 @@ public class CompressedCodexHistoryTest {
         sessions = Files.createDirectories(home.resolve(".codex/sessions/2026/12/01"));
         index = new SessionIndexManager(home.resolve("cache"));
         readers = new HistoryReaders() {
-            @Override CodexHistoryReader codex() { return new IsolatedCodexHistoryReader(home, index); }
+            @Override CodexHistoryReader codex() { return new IsolatedCodexHistoryReader(home.resolve(".codex"), index); }
         };
         clearCache();
     }
@@ -144,6 +145,94 @@ public class CompressedCodexHistoryTest {
         compress(plain, false);
         assertEquals(List.of(SAVED), sessionIds());
         assertFalse(Files.exists(plain));
+    }
+
+    @Test public void selectedHomeMustMatchWriterAndNeverFallsBackToTheDefaultCopy() throws Exception {
+        Path oldCopy = compress(rollout(SAVED, null), false);
+        Path custom = CodexHomeResolver.resolve(home.resolve("custom").toString(), home.toString());
+        sessions = Files.createDirectories(custom.resolve("sessions"));
+        Path current = rollout(SAVED, null);
+        Files.writeString(current, Files.readString(current).replace("final answer", "selected answer"));
+        Path selected = compress(current, false);
+        var selectedReaders = new HistoryReaders() {
+            @Override CodexHistoryReader codex() { return new IsolatedCodexHistoryReader(custom, index); }
+        };
+        String exported = new HistoryExportService(null, selectedReaders)
+                .loadMessagesForExport("codex", SAVED, "/fixture").toString();
+        assertTrue(exported.contains("selected answer"));
+        assertFalse(exported.contains("final answer"));
+
+        Path writer = custom.toRealPath();
+        var bridge = new CodexSDKBridge() {
+            @Override public boolean usesCodexHome(Path realHome) { return writer.equals(realHome); }
+        };
+        try {
+            assertThrows(IOException.class, () -> HistoryDeleteService.deleteSelectedCodexSessions(
+                    List.of(SAVED), home, home.resolve(".codex"), bridge));
+            assertThrows(IOException.class, () -> HistoryDeleteService.deleteSelectedCodexSessions(
+                    List.of(SAVED), home, custom, null));
+            assertTrue(Files.exists(selected));
+            assertTrue(Files.exists(oldCopy));
+            var result = HistoryDeleteService.deleteSelectedCodexSessions(List.of(SAVED), home, custom, bridge);
+            assertEquals(List.of(SAVED), List.copyOf(result.deletedSessionIds()));
+            assertFalse(Files.exists(selected));
+            assertTrue(Files.exists(oldCopy));
+        } finally {
+            bridge.cleanupAllProcesses();
+        }
+    }
+
+    @Test public void childWithoutMetadataIdUsesFilenameForWriterGuardAndGrandchildren() throws Exception {
+        Path root = compress(rollout(SAVED, null), false);
+        Path child = rollout(OTHER, SAVED);
+        Files.writeString(child, Files.readString(child).replace("\"id\":\"" + OTHER + "\",", ""));
+        Path archived = compress(child, false);
+        Path grandchild = rollout(ADDED, OTHER);
+        var bridge = new CodexSDKBridge();
+        try {
+            Runnable release = bridge.reserveCodexThreadsForDeletion(List.of(OTHER));
+            assertNotNull(release);
+            try {
+                var error = assertThrows(CompletionException.class,
+                        () -> HistoryDeleteService.deleteCodexSessions(List.of(SAVED), home, bridge));
+                assertEquals(HistoryDeletionGuard.SESSION_RUNNING, HistoryDeletionGuard.errorCode(error));
+                assertTrue(Files.exists(root) && Files.exists(archived) && Files.exists(grandchild));
+            } finally {
+                release.run();
+            }
+            assertEquals(3, HistoryDeleteService.deleteCodexSessions(List.of(SAVED), home, bridge).deletedFileCount());
+            assertFalse(Files.exists(grandchild));
+        } finally {
+            bridge.cleanupAllProcesses();
+        }
+    }
+
+    @Test public void identifiedChildAlsoRemovesSiblingWithoutMetadata() throws Exception {
+        rollout(SAVED, null);
+        Path child = rollout(OTHER, SAVED);
+        String transcript = Files.readString(child);
+        Path archive = Files.write(child.resolveSibling(child.getFileName() + ".zst"), Zstd.compress(
+                transcript.substring(transcript.indexOf('\n') + 1)
+                        .getBytes(java.nio.charset.StandardCharsets.UTF_8)));
+        var result = HistoryDeleteService.deleteCodexSessions(List.of(SAVED), home);
+        assertEquals(3, result.deletedFileCount());
+        assertFalse(Files.exists(child));
+        assertFalse(Files.exists(archive));
+        assertThrows(IOException.class,
+                () -> new HistoryExportService(null, readers).loadMessagesForExport("codex", OTHER, "/fixture"));
+    }
+
+    @Test public void conflictingOrUnverifiedChildIdentityRefusesDeletion() throws Exception {
+        Path root = rollout(SAVED, null);
+        Path child = rollout(OTHER, SAVED);
+        String payload = Files.readString(child);
+        Files.writeString(child, payload.replace(OTHER, ADDED));
+        assertThrows(IOException.class, () -> HistoryDeleteService.deleteCodexSessions(List.of(SAVED), home));
+        assertTrue(Files.exists(root));
+        Path invalid = Files.move(child, child.resolveSibling("rollout-unknown.jsonl"));
+        Files.writeString(invalid, payload.replace("\"id\":\"" + OTHER + "\",", ""));
+        assertThrows(IOException.class, () -> HistoryDeleteService.deleteCodexSessions(List.of(SAVED), home));
+        assertTrue(Files.exists(root) && Files.exists(invalid));
     }
 
     @Test public void activeSubthreadPreventsRemovalOfTheWholeTree() throws Exception {

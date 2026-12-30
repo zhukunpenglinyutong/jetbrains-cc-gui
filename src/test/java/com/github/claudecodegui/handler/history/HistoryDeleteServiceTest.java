@@ -5,6 +5,7 @@ import com.github.claudecodegui.handler.core.HandlerContext;
 import com.github.claudecodegui.session.ClaudeSession;
 import com.github.claudecodegui.settings.SessionSupplierStateService;
 import com.github.claudecodegui.provider.codex.CodexSDKBridge;
+import com.github.luben.zstd.Zstd;
 import com.google.gson.JsonObject;
 import com.github.claudecodegui.testing.SessionMetadataBridgeFixture;
 import org.junit.Rule;
@@ -378,12 +379,63 @@ public class HistoryDeleteServiceTest {
     }
 
     @Test
+    public void unreadableCompressedChildStopsBatchBeforeAnyRemovalAndAllowsRetry() throws Exception {
+        Path home = temporaryFolder.newFolder().toPath();
+        Path sessions = Files.createDirectories(home.resolve(".codex/sessions"));
+        Path parent = Files.writeString(sessions.resolve("rollout-parent.jsonl"), "{}");
+        Path other = Files.writeString(sessions.resolve("rollout-other.jsonl"), "{}");
+        Path child = Files.write(sessions.resolve("rollout-child.jsonl.zst"), new byte[]{1, 2, 3});
+        Path ledger = Files.createFile(Files.createDirectories(home.resolve(".codemoss/steer-ledger"))
+                .resolve("codex-parent.jsonl"));
+        var context = new HandlerContext(null, null, null, null, null);
+        var reload = new RecordingHistoryLoadService(context);
+        var service = new RecordingDeleteService(context, reload);
+        var batch = request("codex", "other", "parent");
+
+        service.runGuardedDeletion(batch, "batch deletion", release ->
+                HistoryDeleteService.deleteCodexSessions(batch.sessionIds(), home).failedSessionIds());
+
+        assertEquals("DELETE_FAILED", service.awaitResult());
+        assertTrue(service.deletedIds.isEmpty());
+        assertTrue(reload.awaitReload());
+        for (Path path : List.of(parent, child, other, ledger)) {
+            assertTrue(path.toString(), Files.exists(path));
+        }
+
+        String metadata = """
+                {"type":"session_meta","payload":{"id":"child","source":{"subagent":{"thread_spawn":{"parent_thread_id":"parent"}}}}}
+                """;
+        Files.write(child, Zstd.compress(metadata.getBytes(StandardCharsets.UTF_8)));
+        var retry = HistoryDeleteService.deleteCodexSessions(batch.sessionIds(), home);
+        assertTrue(retry.failedSessionIds().isEmpty());
+        assertEquals(3, retry.deletedFileCount());
+        for (Path path : List.of(parent, child, other, ledger)) {
+            assertFalse(path.toString(), Files.exists(path));
+        }
+    }
+
+    @Test
+    public void unreadableCompressedRootCannotBeDeletedByFilenameAlone() throws Exception {
+        Path home = temporaryFolder.newFolder().toPath();
+        Path sessions = Files.createDirectories(home.resolve(".codex/sessions"));
+        Path root = sessions.resolve("rollout-root.jsonl.zst");
+        for (byte[] contents : List.of(new byte[0], new byte[]{1, 2, 3},
+                Zstd.compress("{".getBytes(StandardCharsets.UTF_8)),
+                Zstd.compress("{}".getBytes(StandardCharsets.UTF_8)))) {
+            Files.write(root, contents);
+            assertThrows(java.io.IOException.class, () -> HistoryDeleteService.deleteCodexSessions(List.of("root"), home));
+            assertTrue(Files.exists(root));
+        }
+    }
+
+    @Test
     public void mixedCodexBatchReportsOnlyRolloutsActuallyRemoved() throws Exception {
         Path home = temporaryFolder.newFolder().toPath();
         Path sessions = Files.createDirectories(home.resolve(".codex/sessions"));
         Path plain = Files.writeString(sessions.resolve("rollout-plain.jsonl"), "{}");
+        String metadata = "{\"type\":\"session_meta\",\"payload\":{\"id\":\"saved\"}}";
         Path compressed = Files.write(sessions.resolve("rollout-saved.jsonl.zst"),
-                com.github.luben.zstd.Zstd.compress("{}".getBytes(StandardCharsets.UTF_8)));
+                Zstd.compress(metadata.getBytes(StandardCharsets.UTF_8)));
         HandlerContext context = new HandlerContext(null, null, null, null, null);
         RecordingDeleteService service = new RecordingDeleteService(context, new RecordingHistoryLoadService(context));
         var batch = request("codex", "plain", "missing", "saved");

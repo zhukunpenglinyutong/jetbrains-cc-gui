@@ -2298,6 +2298,11 @@ public class CodexSDKBridge extends BaseSDKBridge {
         }
     }
 
+    /** Compare a resolved history directory against the scope that owns the writer leases. */
+    public boolean usesCodexHome(Path realHome) {
+        return realHome.equals(Path.of(this.ownerScope));
+    }
+
     private static String resolveOwnerScope() {
         Path home = com.github.claudecodegui.util.CodexHomeResolver.resolve();
         try {

@@ -15,7 +15,7 @@ import java.nio.file.Path;
 public final class CodexRollout {
     private CodexRollout() { }
 
-    static boolean compressed(Path path) {
+    public static boolean compressed(Path path) {
         return path.getFileName().toString().endsWith(".jsonl.zst");
     }
 

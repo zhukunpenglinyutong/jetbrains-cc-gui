@@ -1,8 +1,8 @@
 package com.github.claudecodegui.provider.codex;
 
-import com.github.claudecodegui.bridge.NodeDetector;
 import com.github.claudecodegui.cache.SessionIndexManager;
 import com.github.claudecodegui.settings.CodemossSettingsService;
+import com.github.claudecodegui.util.CodexHomeResolver;
 import com.github.claudecodegui.util.PathUtils;
 import com.github.claudecodegui.util.SessionPathUtils;
 import com.google.gson.Gson;
@@ -12,7 +12,6 @@ import com.intellij.openapi.diagnostic.Logger;
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.file.Path;
-import java.nio.file.Paths;
 import java.util.HashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -26,7 +25,7 @@ import java.util.stream.Collectors;
 
 /**
  * Codex local history reader.
- * Reads Codex CLI session history from ~/.codex/sessions directory.
+ * Reads session history from the selected Codex home.
  */
 public class CodexHistoryReader {
 
@@ -40,7 +39,7 @@ public class CodexHistoryReader {
     private final ThreadLocal<Consumer<ByteBuffer>> sourceBytesObserver = new ThreadLocal<>();
 
     private static Path defaultSessionsDir() {
-        return Paths.get(NodeDetector.resolveHomeForFileOps(), ".codex", "sessions");
+        return CodexHomeResolver.resolve().resolve("sessions");
     }
 
     public CodexHistoryReader() {
@@ -314,12 +313,11 @@ public class CodexHistoryReader {
     }
 
     /**
-     * Codex session history lives under ~/.codex/sessions and does not require
-     * permission to read ~/.codex/config.toml or auth.json.
+     * Reading local sessions does not require permission to read config.toml or auth.json.
      */
     private void logSessionAccessWithoutLocalConfigAuthorization() {
         if (!isCodexLocalConfigAuthorized()) {
-            LOG.debug("[CodexHistoryReader] Reading ~/.codex/sessions without local config authorization");
+            LOG.debug("[CodexHistoryReader] Reading Codex sessions without local config authorization");
         }
     }
 

@@ -2,6 +2,7 @@ package com.github.claudecodegui.handler.history;
 
 import com.github.claudecodegui.util.ClaudeConfigDir;
 import com.github.claudecodegui.bridge.NodeDetector;
+import com.github.claudecodegui.util.CodexHomeResolver;
 import com.github.claudecodegui.handler.core.HandlerContext;
 import com.github.claudecodegui.provider.codex.CodexNativeHistoryReader;
 import com.github.claudecodegui.provider.gemini.GeminiHistoryReader;
@@ -73,7 +74,7 @@ class SubagentHistoryService {
 
     SubagentHistoryService(HandlerContext context) {
         this(context, new CodexSubagentHistoryLoader(
-                Path.of(NodeDetector.resolveHomeForFileOps(), ".codex", "sessions")),
+                CodexHomeResolver.resolve().resolve("sessions")),
                 new GeminiSubagentHistoryLoader(GeminiHistoryReader.defaultCliHome()));
     }
 
