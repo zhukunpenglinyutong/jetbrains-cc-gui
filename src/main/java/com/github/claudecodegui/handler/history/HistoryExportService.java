@@ -104,9 +104,9 @@ class HistoryExportService {
         return switch (cli) {
             case CODEX -> {
                 JsonArray messages = new JsonArray();
-                readers.codex().forEachSessionMessage(sessionId, messages::add);
-                if (messages.isEmpty()) {
-                    throw new IOException("Empty Codex transcript");
+                readers.codex().forEachExportMessage(sessionId, messages::add);
+                if (messages.asList().stream().noneMatch(HistoryExportService::isCodexConversationMessage)) {
+                    throw new IOException("No conversation content in Codex transcript");
                 }
                 yield messages;
             }
@@ -120,6 +120,38 @@ class HistoryExportService {
             case PI -> toJsonArray(readers.pi().getSessionMessages(sessionId, projectPath));
             case ZCODE -> toJsonArray(readers.zcode().getSessionMessages(sessionId, projectPath));
         };
+    }
+
+    private static boolean isCodexConversationMessage(JsonElement entry) {
+        JsonObject record = entry.getAsJsonObject();
+        JsonObject payload = record.getAsJsonObject("payload");
+        if (payload == null || !payload.has("type") || !payload.get("type").isJsonPrimitive()) {
+            return false;
+        }
+        String type = payload.get("type").getAsString();
+        String kind = record.get("type").getAsString();
+        if ("event_msg".equals(kind) && ("user_message".equals(type) || "agent_message".equals(type))) {
+            return hasContent(payload.get("message")) || hasContent(payload.get("images"));
+        }
+        if ("response_item".equals(kind) && "message".equals(type) && payload.has("role")) {
+            String role = payload.get("role").getAsString();
+            return ("user".equals(role) || "assistant".equals(role)) && hasContent(payload.get("content"));
+        }
+        return false;
+    }
+
+    private static boolean hasContent(JsonElement value) {
+        if (value == null || value.isJsonNull()) {
+            return false;
+        }
+        if (value.isJsonArray()) {
+            return value.getAsJsonArray().asList().stream().anyMatch(HistoryExportService::hasContent);
+        }
+        if (value.isJsonObject()) {
+            JsonObject block = value.getAsJsonObject();
+            return hasContent(block.get("text")) || hasContent(block.get("image_url"));
+        }
+        return value.getAsJsonPrimitive().isString() && !value.getAsString().isBlank();
     }
 
     private static JsonElement parseMessages(String json) {

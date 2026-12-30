@@ -242,9 +242,19 @@ public class CodexHistoryReader {
 
     public int forEachSessionMessage(String sessionId, BooleanSupplier cancellation,
                                      Consumer<JsonObject> consumer) throws IOException {
+        return streamSession(sessionId, cancellation, false, consumer);
+    }
+
+    /** Enforce complete JSONL records while applying the same privacy filter as history display. */
+    public void forEachExportMessage(String sessionId, Consumer<JsonObject> consumer) throws IOException {
+        streamSession(sessionId, () -> false, true, consumer);
+    }
+
+    private int streamSession(String sessionId, BooleanSupplier cancellation, boolean strict,
+                              Consumer<JsonObject> consumer) throws IOException {
         logSessionAccessWithoutLocalConfigAuthorization();
         CodexHistoryPrivacy privacy = new CodexHistoryPrivacy(sessionId);
-        return this.sessionService().forEachSessionMessage(sessionId, cancellation, message -> {
+        return this.sessionService().forEachSessionMessage(sessionId, cancellation, strict, message -> {
             JsonObject raw = this.gson.toJsonTree(message).getAsJsonObject();
             consumer.accept(privacy.protect(raw));
         });

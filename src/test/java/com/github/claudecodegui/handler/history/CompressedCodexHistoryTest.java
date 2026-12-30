@@ -95,6 +95,32 @@ public class CompressedCodexHistoryTest {
         assertThrows(IOException.class, () -> exporter.exportSession(request, "codex", "/fixture", files));
     }
 
+    @Test public void exportRefusesMetadataAndTruncatedRepliesInEitherFormatBeforeSaving() throws Exception {
+        var exporter = new HistoryExportService(null, readers);
+        var files = new FileExportHandler(null) {
+            @Override public void saveJson(String filename, String content) { fail("Incomplete backup was saved"); }
+        };
+        String request = "{\"sessionId\":\"" + SAVED + "\",\"title\":\"backup\"}";
+        Path plain = rollout(SAVED, null);
+        String valid = Files.readString(plain);
+        String metadata = valid.substring(0, valid.indexOf('\n') + 1);
+        String truncated = valid.substring(0, valid.lastIndexOf("final answer"));
+        Path archive = compress(plain, true);
+        String empty = metadata + """
+                {"type":"response_item","payload":{"type":"message","role":"assistant","content":[{"text":""}]}}
+                """;
+        for (String invalid : List.of(metadata, truncated, empty)) {
+            Files.writeString(plain, invalid);
+            assertThrows(IOException.class, () -> exporter.exportSession(request, "codex", "/fixture", files));
+        }
+        for (String invalid : List.of(metadata, truncated, empty)) {
+            Files.writeString(plain, invalid);
+            compress(plain, false);
+            assertThrows(IOException.class, () -> exporter.exportSession(request, "codex", "/fixture", files));
+            assertTrue(Files.exists(archive));
+        }
+    }
+
     @Test public void deepSearchAndPostDeleteReloadKeepOneRowPerConversation() throws Exception {
         Path saved = rollout(SAVED, null);
         compress(saved, false);

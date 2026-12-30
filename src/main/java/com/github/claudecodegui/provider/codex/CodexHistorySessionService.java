@@ -4,12 +4,15 @@ import com.google.gson.Gson;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonStreamParser;
+import com.google.gson.stream.JsonReader;
+import com.google.gson.stream.JsonToken;
 import com.github.claudecodegui.provider.common.HistoryCancellation;
 import com.intellij.openapi.diagnostic.Logger;
 
 import java.io.BufferedReader;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.io.StringReader;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -58,7 +61,7 @@ class CodexHistorySessionService {
         }
 
         try {
-            readSessionFile(sessionFile, () -> false, messages::add);
+            readSessionFile(sessionFile, () -> false, false, messages::add);
             return gson.toJson(messages);
         } catch (Exception e) {
             LOG.error("[CodexHistoryReader] Failed to read session messages: " + e.getMessage(), e);
@@ -73,15 +76,20 @@ class CodexHistorySessionService {
 
     int forEachSessionMessage(String sessionId, BooleanSupplier cancellation,
                               Consumer<CodexHistoryReader.CodexMessage> consumer) throws IOException {
+        return forEachSessionMessage(sessionId, cancellation, false, consumer);
+    }
+
+    int forEachSessionMessage(String sessionId, BooleanSupplier cancellation, boolean strict,
+                              Consumer<CodexHistoryReader.CodexMessage> consumer) throws IOException {
         checkCancellation(cancellation);
         Path sessionFile = findSessionFile(sessionId, cancellation, true);
         if (sessionFile == null) {
             throw new java.nio.file.NoSuchFileException(sessionId);
         }
-        return readSessionFile(sessionFile, cancellation, consumer);
+        return readSessionFile(sessionFile, cancellation, strict, consumer);
     }
 
-    private int readSessionFile(Path sessionFile, BooleanSupplier cancellation,
+    private int readSessionFile(Path sessionFile, BooleanSupplier cancellation, boolean strict,
                                 Consumer<CodexHistoryReader.CodexMessage> consumer) throws IOException {
         int messageCount = 0;
         boolean compressed = CodexRollout.compressed(sessionFile);
@@ -94,6 +102,18 @@ class CodexHistorySessionService {
                 }
 
                 try {
+                    if (strict) {
+                        // A best-effort display can skip a damaged line. A backup must never do so.
+                        JsonReader json = new JsonReader(new StringReader(line));
+                        var message = gson.getAdapter(CodexHistoryReader.CodexMessage.class).read(json);
+                        if (message == null || message.type == null || message.payload == null
+                                || json.peek() != JsonToken.END_DOCUMENT) {
+                            throw new IOException("Invalid Codex transcript record");
+                        }
+                        consumer.accept(transformFunctionCall(message));
+                        messageCount++;
+                        continue;
+                    }
                     JsonStreamParser lineParser = new JsonStreamParser(line);
                     while (lineParser.hasNext()) {
                         checkCancellation(cancellation);
@@ -108,8 +128,8 @@ class CodexHistorySessionService {
                 } catch (CancellationException e) {
                     throw e;
                 } catch (Exception e) {
-                    if (compressed) {
-                        throw new IOException("Invalid compressed Codex transcript", e);
+                    if (strict || compressed) {
+                        throw new IOException("Invalid Codex transcript", e);
                     }
                     LOG.debug("[CodexHistoryReader] Failed to parse message: " + e.getMessage());
                 }
