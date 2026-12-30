@@ -27,6 +27,8 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { execFileSync } from 'node:child_process';
 import path from 'node:path';
 import { createInterface } from 'readline';
+import { dispatchPiControl } from './daemon/pi-controls.js';
+import { getRuntimeSnapshot as getPiRuntimeSnapshot, shutdownPersistentRuntimes as shutdownPi } from './services/pi/persistent-pi-service.js';
 import { startSerialCommand } from './daemon/serial-commands.js';
 import { loadClaudeSdk, isClaudeSdkAvailable } from './utils/sdk-loader.js';
 import {
@@ -417,6 +419,7 @@ function runtimeSnapshots() {
     grok: getGrokRuntimeSnapshot(),
     zcode: getZcodeRuntimeSnapshot(),
     codex: getCodexRuntimeSnapshot(),
+    pi: getPiRuntimeSnapshot(),
   };
 }
 
@@ -456,6 +459,7 @@ async function shutdownRequested(id) {
   await shutdownPersistentRuntimes();
   await grokShutdownPersistentRuntimes().catch(() => {});
   await zcodeShutdownPersistentRuntimes().catch(() => {});
+  await shutdownPi().catch(() => {});
   await geminiShutdownPersistentRuntimes().catch(() => {});
   await codexShutdownPersistentRuntimes().catch(() => {});
   sendDaemonEvent('shutdown', { reason: 'requested' });
@@ -619,6 +623,7 @@ async function runDaemonMain() {
     codexCommands: new Set(),
     sideQuestions: new Map(),
     geminiSends,
+    queuedPiSends: new Set(),
   };
   const cancelGeminiSends = () => {
     for (const controller of geminiSends.values()) controller.abort();
@@ -663,6 +668,7 @@ async function runDaemonMain() {
       await shutdownPersistentRuntimes();
       await grokShutdownPersistentRuntimes().catch(() => {});
       await zcodeShutdownPersistentRuntimes().catch(() => {});
+      await shutdownPi().catch(() => {});
       await geminiShutdownPersistentRuntimes().catch(() => {});
       await codexShutdownPersistentRuntimes().catch(() => {});
       // Commands arriving during provider cleanup wait until every close has
@@ -694,6 +700,7 @@ async function runDaemonMain() {
     const queuedClaudeSend = ['claude.send', 'claude.sendWithAttachments'].includes(request.method)
       ? { request, cancelled: false } : null;
     if (queuedClaudeSend) queuedClaudeSends.add(queuedClaudeSend);
+    if (request.method === 'pi.send') controls.queuedPiSends.add(request);
     const codexCommand = trackCodexCommand(request, controls);
     const geminiTurnId = request.method === 'gemini.send' ? request.params?.turnId || request.id : null;
     const geminiAbortController = geminiTurnId ? new AbortController() : null;
@@ -709,6 +716,7 @@ async function runDaemonMain() {
     pendingCommandCount++;
     commandQueue = commandQueue
       .then(() => {
+        if (request.method === 'pi.send' && !controls.queuedPiSends.delete(request)) return;
         if (queuedClaudeSend) {
           queuedClaudeSends.delete(queuedClaudeSend);
           if (queuedClaudeSend.cancelled) return;
@@ -790,7 +798,7 @@ async function runDaemonMain() {
     if (request.method !== 'heartbeat' && request.method !== 'status' && request.method !== 'grok.getPlanUsage') {
       // A retired Java generation should not send commands here. Return an
       // explicit error if a stale writer races the final exit.
-      if (!isDaemonMode) {
+      if (!isDaemonMode || (shutdownQueued && (request.method === 'shutdown' || request.method?.startsWith('pi.')))) {
         writeRawLine({
           id: request.id || '0',
           done: true,
@@ -814,11 +822,32 @@ async function runDaemonMain() {
       if (idleShutdownInFlight) {
         if (pendingIdleShutdownToken !== null) {
           cancelPendingIdleShutdown();
-          deferredIdleLines.length = 0;
         } else {
           idleShutdownGeneration++;
           idleShutdownInFlight = false;
         }
+      }
+
+      if (request.method === 'shutdown') {
+        shutdownQueued = true;
+        // Deferred lines were already parsed before the idle handshake.
+        for (const deferredLine of deferredIdleLines.splice(0)) {
+          const deferred = JSON.parse(deferredLine);
+          writeRawLine({ id: deferred.id || '0', done: true, success: false, error: 'daemon_shutting_down' });
+        }
+        for (const queued of controls.queuedPiSends) {
+          controls.queuedPiSends.delete(queued);
+          writeRawLine({
+            id: queued.id || '0', done: true, success: false, aborted: true,
+            result: { outcome: 'cancelled' },
+          });
+        }
+        // Retire active PI work before shutdown reaches the serialized command queue.
+        // isDaemonMode stays active until shutdownRequested runs so foreground
+        // providers keep their process.exit protection while finishing.
+        void shutdownPi().catch(() => {});
+        enqueueCommand(request);
+        return;
       }
     }
 
@@ -831,6 +860,7 @@ async function runDaemonMain() {
     if (dispatchRuntimeControl(request, controls, activeRequest?.id)) return;
     if (dispatchClaudeControl(request, controls)) return;
     if (dispatchCodexControl(request, controls)) return;
+    if (dispatchPiControl(request, controls)) return;
     // An active turn can still receive Stop and approval replies while
     // shutdown waits in the FIFO, but no new Codex work may start after it.
     if (shutdownQueued && request.method?.startsWith('codex.')) {
@@ -863,6 +893,7 @@ async function runDaemonMain() {
       await shutdownPersistentRuntimes();
       await grokShutdownPersistentRuntimes();
       await zcodeShutdownPersistentRuntimes();
+      await shutdownPi().catch(() => {});
       await geminiShutdownPersistentRuntimes();
       await codexShutdownPersistentRuntimes();
     } catch (e) {

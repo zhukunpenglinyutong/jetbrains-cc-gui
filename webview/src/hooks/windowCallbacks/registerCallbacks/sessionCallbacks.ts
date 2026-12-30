@@ -80,6 +80,13 @@ export function registerSessionAndSdkCallbacks(
     else if (oldId) advanceTranscriptIdentity();
     if (!sessionId) return;
 
+    const probe = options.steerTurnRef?.current;
+    if (!oldId && !wasTransitioning && probe?.provider === 'pi' && probe.requestId && !probe.sessionId
+        && options.currentProviderRef.current === 'pi' && options.isStreamingRef.current) {
+      probe.sessionId = sessionId;
+      sendBridgeEvent('steerCapabilitiesRequest', probe.requestId);
+    }
+
     // B-011 + B-014: Persist custom title under the real SDK session ID.
     // NOTE: We intentionally do NOT delete the old ID's title to prevent
     // data loss when Codex creates new threads for continued conversations.

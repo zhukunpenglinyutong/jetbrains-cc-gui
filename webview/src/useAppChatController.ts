@@ -197,7 +197,8 @@ export const useAppChatController = ({
     const target = steerTurnRef.current;
     if ((target.threadId && target.threadId !== currentSessionId)
         || (target.sessionId && target.sessionId !== currentSessionId)
-        || (currentProvider !== 'codex' && (target.requestId || target.runtimeSessionEpoch))) {
+        || (target.provider && target.provider !== currentProvider)
+        || (currentProvider !== 'codex' && currentProvider !== 'pi' && (target.requestId || target.runtimeSessionEpoch))) {
       steerTurnRef.current = { threadId: '', turnId: '' };
       setSteerCapabilities({ steer: false });
     }

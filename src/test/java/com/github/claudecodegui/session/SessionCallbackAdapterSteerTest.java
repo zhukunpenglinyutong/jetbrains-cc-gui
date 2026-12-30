@@ -35,6 +35,29 @@ public class SessionCallbackAdapterSteerTest {
         }
     }
 
+    /**
+     * A terminal receipt must not overtake content that the adapter is still
+     * holding in its streaming throttle.
+     */
+    @Test
+    public void receiptFlushesPendingContentDeltasBeforeForwarding() {
+        RecordingTarget target = new RecordingTarget();
+        SessionCallbackAdapter adapter = newAdapter(target);
+        try {
+            adapter.onSessionIdReceived("session-1");
+            adapter.onContentDelta("tail before receipt");
+
+            adapter.onSteerReceipt(receipt("session-1", "steer-tail", "folded"));
+
+            List<String> streamAndReceipt = target.forwardedNames().stream()
+                    .filter(name -> "onContentDelta".equals(name) || "onSteerReceipt".equals(name))
+                    .toList();
+            assertEquals(List.of("onContentDelta", "onSteerReceipt"), streamAndReceipt);
+        } finally {
+            adapter.dispose();
+        }
+    }
+
     /** A receipt for another session must not land in this one. */
     @Test
     public void receiptForAnotherSessionIsDropped() {
@@ -227,6 +250,10 @@ public class SessionCallbackAdapterSteerTest {
             for (String value : values) {
                 args.add(value);
             }
+        }
+
+        List<String> forwardedNames() {
+            return List.copyOf(names);
         }
 
         /** Steer callbacks only, so session-id publishing does not pollute the assertions. */

@@ -96,6 +96,8 @@ export interface UseMessageQueueReturn {
   markSteeredUnconfirmed: (id: string) => void;
   /** Settle a row as authoritatively not delivered; it never auto-sends */
   markSteeredFailed: (id: string, reason?: string) => void;
+  /** Restore a missing row directly as steered-failed without a queued window */
+  restoreSteeredFailed: (item: QueuedMessage, reason?: string) => void;
   /**
    * Settle a row as refused before injection.
    *

@@ -360,7 +360,7 @@ export function resolveCliSpawn(
   extraOptions = {},
   forceWindows = process.platform === 'win32',
 ) {
-  const { redirectTo, ...options } = extraOptions || {};
+  const { redirectTo, preferDirectShim = false, ...options } = extraOptions || {};
   const normalized = stripOuterQuotes(bin);
   const isShim = forceWindows && /\.(cmd|bat)$/i.test(normalized);
   // `.cmd`/`.bat` must go through cmd (CVE-2024-27980). File-redirect
@@ -373,7 +373,8 @@ export function resolveCliSpawn(
     // prompt as an argument. Spawn the shim's delegate directly instead:
     // CreateProcess passes argv with newlines intact. A redirected command must
     // stay on cmd.exe — the redirect lives in that line.
-    if (!redirectTo && isShim && args.some((arg) => typeof arg === 'string' && /[\r\n]/.test(arg))) {
+    // A persistent RPC caller also needs the actual process handle for cancellation.
+    if (!redirectTo && isShim && (preferDirectShim || args.some((arg) => typeof arg === 'string' && /[\r\n]/.test(arg)))) {
       const shimTarget = resolveCmdShimTarget(normalized);
       if (shimTarget) {
         // Same PATH as the cmd path below: the shim directory leads, so a bare

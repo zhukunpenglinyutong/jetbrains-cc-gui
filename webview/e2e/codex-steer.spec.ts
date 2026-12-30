@@ -1,5 +1,5 @@
 /**
- * Browser coverage for the Codex steer flow in the real webview.
+ * Browser coverage for the Codex and Pi steer flows in the real webview.
  *
  * These tests drive the shipped webview in Chromium and act on it the way a
  * user does: a Codex turn is running, a message is queued behind it, and the
@@ -13,8 +13,10 @@
  * queued messages steered one after another.
  */
 
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test as base, type Page } from '@playwright/test';
 import { APP_VERSION } from '../src/version/version';
+
+const test = base.extend<{ provider: 'pi' | 'codex' }>({ provider: ['codex', { option: true }] });
 
 type SteerRequest = { steerId: string; sessionId: string; text: string };
 type SteerWindow = Window & typeof globalThis & {
@@ -37,8 +39,8 @@ async function queueMessage(page: Page, text: string) {
   await expect(page.locator('.message-queue')).toContainText(text);
 }
 
-/** Starts a Codex turn and advertises that it can accept a steer. */
-async function startCodexTurn(page: Page, sessionId = 'codex-session') {
+/** Starts a native turn and advertises that it can accept a steer. */
+async function startNativeTurn(page: Page, sessionId = 'codex-session') {
   await page.evaluate((id) => {
     window.setSessionId!(id);
     window.updateMessages!(JSON.stringify([{ type: 'user', content: 'Question' }]));
@@ -68,11 +70,11 @@ async function steerRow(page: Page, text: string): Promise<SteerRequest> {
   return request;
 }
 
-test.beforeEach(async ({ page }) => {
-  await page.addInitScript((appVersion) => {
+test.beforeEach(async ({ page, provider }) => {
+  await page.addInitScript(({ appVersion, provider }) => {
     localStorage.setItem('lastSeenChangelogVersion', appVersion);
     localStorage.setItem('model-selection-state', JSON.stringify({
-      provider: 'codex',
+      provider,
       codexModel: 'gpt-5-codex',
       codexPermissionMode: 'default',
     }));
@@ -118,11 +120,12 @@ test.beforeEach(async ({ page }) => {
           window.updateDependencyStatus?.(JSON.stringify({
             'claude-sdk': { status: 'installed', meetsMinimumVersion: true },
             'codex-sdk': { status: 'installed', meetsMinimumVersion: true },
+            'pi': { status: 'installed', meetsMinimumVersion: true },
           }));
         }, 0);
       }
     };
-  }, APP_VERSION);
+  }, { appVersion: APP_VERSION, provider });
 
   await page.goto('/');
   await expect(editable(page)).toBeVisible();
@@ -130,9 +133,67 @@ test.beforeEach(async ({ page }) => {
   await page.addStyleTag({ content: '#__vconsole { display: none !important; }' });
 });
 
+test.describe('Pi steer', () => {
+  test.use({ provider: 'pi' });
+
+  test('a first stream can steer when Pi persists its session after stream start', async ({ page }) => {
+    const [before, after] = await page.evaluate(() => {
+      window.showLoading!('true');
+      window.onStreamStart!();
+      const before = (window as SteerWindow).__probe;
+      window.setSessionId!('saved-pi');
+      const after = (window as SteerWindow).__probe;
+      window.onSteerCapabilities!(JSON.stringify({ provider: 'pi', sessionId: 'saved-pi', steer: true,
+        requestId: after, turnId: 'first-turn', runtimeSessionEpoch: 'epoch' }));
+      window.onContentDelta!('Working');
+      return [before, after];
+    });
+    expect(after).toBeTruthy();
+    expect(after).not.toBe(before);
+    await queueMessage(page, 'insert after save');
+    expect(await steerRow(page, 'insert after save')).toMatchObject({ sessionId: 'saved-pi', turnId: 'first-turn' });
+  });
+
+  test('Stop and late rejection keep both attempts out of automatic sends', async ({ page }) => {
+    await startNativeTurn(page, 'pi-session');
+    await queueMessage(page, 'slow');
+    await queueMessage(page, 'B-follow');
+    const first = await steerRow(page, 'slow');
+    const second = await steerRow(page, 'B-follow');
+    expect(second).toMatchObject({ provider: 'pi', turnId: 'turn' });
+    await page.evaluate(({ first, second }) => {
+      window.onSteerReceipt!(JSON.stringify({ ...first, status: 'undelivered', reason: 'cancelled' }));
+      window.onStreamEnd!();
+      window.showLoading!('false');
+      window.onSteerReceipt!(JSON.stringify({ ...second, status: 'rejected', reason: 'no_active_turn' }));
+    }, { first, second });
+    await expect(page.locator('.message-queue-item-steered-failed')).toHaveCount(2);
+    expect(await page.evaluate(() => (window as SteerWindow).__sentMessages)).toEqual([]);
+  });
+
+  test('a rejected attachment can be edited after the turn ends', async ({ page }) => {
+    await startNativeTurn(page, 'pi-session');
+    await page.locator('.hidden-file-input').setInputFiles({
+      name: 'rules.txt', mimeType: 'text/plain', buffer: Buffer.from('READ_THE_RULES'),
+    });
+    await expect(page.locator('.attachment-item')).toHaveCount(1);
+    await queueMessage(page, 'keep draft');
+    const request = await steerRow(page, 'keep draft');
+    await page.evaluate(request => {
+      window.onSteerReceipt!(JSON.stringify({ ...request, status: 'rejected', reason: 'attachment_failed' }));
+      window.onStreamEnd!();
+      window.showLoading!('false');
+    }, request);
+    await page.locator('.message-queue-edit').click();
+    await expect(editable(page)).toHaveText('keep draft');
+    await expect(page.locator('.attachment-item')).toHaveCount(1);
+    expect(await page.evaluate(() => (window as SteerWindow).__sentMessages)).toEqual([]);
+  });
+});
+
 for (const edit of [false, true]) {
   test('a queued Codex correction keeps both selected file paths ' + (edit ? 'after editing' : 'on direct insertion'), async ({ page }) => {
-    await startCodexTurn(page);
+    await startNativeTurn(page);
     const input = editable(page);
     const paths = ['/one/code.ts', '/two with spaces/code.ts'];
     await input.press('End');
@@ -160,7 +221,7 @@ for (const edit of [false, true]) {
 }
 
 test('Codex keeps the draft intact when a non-image file is attached', async ({ page }) => {
-  await startCodexTurn(page);
+  await startNativeTurn(page);
   await page.locator('.hidden-file-input').setInputFiles({
     name: 'rules.txt', mimeType: 'text/plain', buffer: Buffer.from('READ_THE_RULES'),
   });
@@ -174,7 +235,7 @@ test('Codex keeps the draft intact when a non-image file is attached', async ({ 
 });
 
 test('an edited Codex skill waits for a normal turn with the original selection', async ({ page }) => {
-  await startCodexTurn(page);
+  await startNativeTurn(page);
   await page.evaluate(() => window.updateSlashCommands?.('[]'));
   const input = editable(page);
   await input.fill('');
@@ -202,7 +263,7 @@ test('an edited Codex skill waits for a normal turn with the original selection'
 });
 
 test('a steer the Codex runtime folds leaves the queue and marks the row as inserted', async ({ page }) => {
-  await startCodexTurn(page);
+  await startNativeTurn(page);
   await queueMessage(page, 'Use B');
 
   const request = await steerRow(page, 'Use B');
@@ -225,7 +286,7 @@ test('a steer the Codex runtime folds leaves the queue and marks the row as inse
 });
 
 test('a steer the Codex runtime rejects returns the row to the queue so it can be sent again', async ({ page }) => {
-  await startCodexTurn(page);
+  await startNativeTurn(page);
   await queueMessage(page, 'Rejected steer');
 
   const request = await steerRow(page, 'Rejected steer');
@@ -248,7 +309,7 @@ test('a steer the Codex runtime rejects returns the row to the queue so it can b
 });
 
 test('a turn that fails leaves the steered row undelivered and requeueable', async ({ page }) => {
-  await startCodexTurn(page);
+  await startNativeTurn(page);
   await queueMessage(page, 'Doomed steer');
 
   const request = await steerRow(page, 'Doomed steer');
@@ -275,7 +336,7 @@ test('a turn that fails leaves the steered row undelivered and requeueable', asy
 });
 
 test('a cancelled turn leaves the steered row undelivered as well', async ({ page }) => {
-  await startCodexTurn(page);
+  await startNativeTurn(page);
   await queueMessage(page, 'Cancelled steer');
 
   const request = await steerRow(page, 'Cancelled steer');
@@ -295,7 +356,7 @@ for (const outcome of [
   { status: 'undelivered', reason: 'delivery_unknown' },
 ]) {
   test(`${outcome.status} without proof stays paused through idle and replay until explicit retry`, async ({ page }) => {
-    await startCodexTurn(page);
+    await startNativeTurn(page);
     await queueMessage(page, 'Only once');
     const request = await steerRow(page, 'Only once');
     await page.evaluate(({ request, outcome }) => {
@@ -315,7 +376,7 @@ for (const outcome of [
 }
 
 test('several queued messages are steered one after another and settle independently', async ({ page }) => {
-  await startCodexTurn(page);
+  await startNativeTurn(page);
   await queueMessage(page, 'First steer');
   await queueMessage(page, 'Second steer');
   await queueMessage(page, 'Third steer');
@@ -359,7 +420,7 @@ test('several queued messages are steered one after another and settle independe
 test('every steered row shows its own state in the queue', async ({ page }) => {
   // The reported bug: only the first steered row showed "Inserting into this
   // turn…" and the rest showed nothing. Each row must carry its own state.
-  await startCodexTurn(page);
+  await startNativeTurn(page);
   await queueMessage(page, 'Alpha');
   await queueMessage(page, 'Beta');
   await queueMessage(page, 'Gamma');

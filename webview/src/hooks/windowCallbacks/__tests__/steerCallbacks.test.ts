@@ -639,6 +639,86 @@ describe('steerCallbacks state machine', () => {
     expect(harness.addToast).toHaveBeenCalledWith('chat.steer.rejected.codex_runtime_closed', 'warning');
   });
 
+  it('validates PI receipts by epoch and keeps unconfirmed rows visible', () => {
+    const { harness, hook } = renderSteer({ provider: 'pi' });
+    let id = '';
+    act(() => { id = hook.result.current.queue.enqueue('pi steer'); });
+    act(() => { harness.steer.handleSteerFromQueue(id); });
+    const first = harness.sender.steerMessage.mock.calls[0][1];
+    expect(first).toMatchObject({ sessionId: 'session-a', runtimeSessionEpoch: 'epoch' });
+
+    receipt({ ...first, status: 'folded', turnId: 'another-turn' });
+    expect(statusOf(hook.result.current.queue, id)).toBe('steering');
+
+    // A receipt for another runtime epoch cannot settle this attempt.
+    receipt({ ...first, status: 'rejected', runtimeSessionEpoch: 'other-epoch' });
+    expect(statusOf(hook.result.current.queue, id)).toBe('steering');
+
+    receipt({ ...first, status: 'accepted' });
+    expect(statusOf(hook.result.current.queue, id)).toBe('steering');
+
+    act(() => { vi.advanceTimersByTime(STEER_TTL_MS); });
+    expect(statusOf(hook.result.current.queue, id)).toBe('steered-unconfirmed');
+
+    receipt({ ...first, status: 'folded' });
+    expect(statusOf(hook.result.current.queue, id)).toBeUndefined();
+    expect(hook.result.current.messages[0].steerUnconfirmed).toBe(false);
+  });
+
+  it('uses the originating PI provider to explain a closed runtime', () => {
+    const { harness, hook } = renderSteer({ provider: 'pi', translate: ((key: string) => key) as TFunction });
+    let id = '';
+    act(() => { id = hook.result.current.queue.enqueue('correction'); });
+    act(() => { harness.steer.handleSteerFromQueue(id); });
+    harness.providerRef.current = 'claude';
+    receipt({ ...harness.sender.steerMessage.mock.calls[0][1], status: 'rejected', reason: 'runtime_closed' });
+    expect(hook.result.current.queue.queue[0].status).toBe('steered-failed');
+    expect(hook.result.current.queue.queue[0].steerReason).toBe('pi_runtime_closed');
+    expect(harness.addToast).toHaveBeenCalledWith('chat.steer.rejected.pi_runtime_closed', 'warning');
+  });
+
+  it('keeps a PI steer rejected after Stop out of automatic dispatch', () => {
+    const { harness, hook } = renderSteer({ provider: 'pi' });
+    let id = '';
+    act(() => { id = hook.result.current.queue.enqueue('B-follow'); });
+    act(() => { harness.steer.handleSteerFromQueue(id); });
+    const steerId = harness.sender.steerMessage.mock.calls[0][1].steerId as string;
+
+    receipt({ steerId, sessionId: 'session-a', status: 'rejected', reason: 'no_active_turn' });
+
+    expect(hook.result.current.queue.queue).toMatchObject([
+      { id, content: 'B-follow', status: 'steered-failed', steerReason: 'no_active_turn' },
+    ]);
+    expect(harness.steer.handleSteerFromQueue(id)).toBe('blocked');
+    expect(harness.sender.steerMessage).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps a rejected PI attachment editable and out of automatic dispatch', () => {
+    const { harness, hook } = renderSteer({ provider: 'pi' });
+    const attachment = {
+      id: 'attachment-1',
+      fileName: 'oversized.png',
+      mediaType: 'image/png',
+      data: 'AA==',
+    };
+    let id = '';
+    act(() => { id = hook.result.current.queue.enqueue('keep draft', [attachment]); });
+    act(() => { harness.steer.handleSteerFromQueue(id); });
+    const steerId = harness.sender.steerMessage.mock.calls[0][1].steerId as string;
+
+    receipt({ steerId, sessionId: 'session-a', status: 'rejected', reason: 'attachment_failed' });
+
+    expect(hook.result.current.queue.queue).toMatchObject([{
+      id,
+      content: 'keep draft',
+      attachments: [attachment],
+      status: 'steered-failed',
+      steerReason: 'attachment_failed',
+    }]);
+    expect(harness.steer.handleSteerFromQueue(id)).toBe('blocked');
+    expect(harness.sender.steerMessage).toHaveBeenCalledTimes(1);
+  });
+
   it('names the reason a steer was refused on the row', () => {
     // The toast alone disappears with the next action; the row names it.
     const { harness, hook } = renderSteer({ provider: 'codex' });

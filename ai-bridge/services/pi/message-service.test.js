@@ -5,7 +5,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { buildPiArgs, createPiEventProcessor } from './message-service.js';
+import { buildPiArgs, buildPiRpcArgs, preparePiPrompt, createPiEventProcessor } from './message-service.js';
+import { cleanupMaterializedImagePaths } from '../../utils/cli-image-input.js';
 import { ompPrintToolPolicy } from '../omp/print-tool-policy.js';
 
 const CHANNEL_MANAGER_PATH = fileURLToPath(new URL('../../channel-manager.js', import.meta.url));
@@ -1035,4 +1036,51 @@ setTimeout(() => process.kill(process.pid, 'SIGHUP'), 40);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('preparePiPrompt accepts the image size limit and rejects oversized or non-image attachments', async () => {
+  const maxImage = Buffer.alloc(2 * 1024 * 1024).toString('base64');
+  const prepared = await preparePiPrompt('inspect', [{
+    fileName: 'limit.png', mediaType: 'image/png', data: maxImage,
+  }]);
+  try {
+    assert.equal(prepared.imagePaths.length, 1);
+    assert.match(prepared.promptText, /limit.png/);
+  } finally {
+    await cleanupMaterializedImagePaths(prepared.imagePaths);
+  }
+
+  await assert.rejects(preparePiPrompt('keep draft', [{
+    fileName: 'too-large.png', mediaType: 'image/png', data: Buffer.alloc(2 * 1024 * 1024 + 1).toString('base64'),
+  }]));
+  await assert.rejects(preparePiPrompt('keep draft', [{
+    fileName: 'notes.txt', mediaType: 'text/plain', data: 'aGk=',
+  }]));
+});
+
+test('buildPiRpcArgs starts long-lived RPC mode without a positional prompt', () => {
+  const args = buildPiRpcArgs({
+    sessionId: 'abc-123',
+    model: 'openai/gpt-5',
+    reasoningEffort: 'high',
+  });
+  assert.deepEqual(args, [
+    '--mode',
+    'rpc',
+    '--model',
+    'openai/gpt-5',
+    '--session',
+    'abc-123',
+    '--thinking',
+    'high',
+  ]);
+});
+
+test('buildPiRpcArgs omits unsafe session ids and default aliases', () => {
+  const args = buildPiRpcArgs({
+    sessionId: '../other',
+    model: 'auto',
+    reasoningEffort: 'ludicrous',
+  });
+  assert.deepEqual(args, ['--mode', 'rpc']);
 });

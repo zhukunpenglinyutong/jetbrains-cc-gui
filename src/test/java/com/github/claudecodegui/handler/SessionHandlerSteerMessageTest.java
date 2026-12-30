@@ -188,6 +188,24 @@ public class SessionHandlerSteerMessageTest {
         assertEquals("epoch-bound", request.epoch);
     }
 
+    /** PI requires the webview's captured identity; the host must not fill it in. */
+    @Test
+    public void piPayloadWithoutIdentityIsRejectedAtTheHost() {
+        Fixture fixture = new Fixture("pi");
+        JsonObject payload = new JsonObject();
+        payload.addProperty("steerId", "steer-pi-no-identity");
+        payload.addProperty("text", "hello");
+        payload.addProperty("provider", "pi");
+
+        fixture.handler.handle("steer_message", payload.toString());
+
+        JsonObject receipt = fixture.singleReceipt();
+        assertEquals("steer-pi-no-identity", receipt.get("steerId").getAsString());
+        assertEquals("rejected", receipt.get("status").getAsString());
+        assertEquals("no_active_turn", receipt.get("reason").getAsString());
+        assertNull("PI identity must not fall back to the bound session", fixture.dispatched.get());
+    }
+
     /** A valid request reaches the session with its text and attachments. */
     @Test
     public void validPayloadIsHandedToSession() throws Exception {
@@ -480,6 +498,10 @@ public class SessionHandlerSteerMessageTest {
         private final CountDownLatch capabilitiesLatch = new CountDownLatch(1);
 
         Fixture() {
+            this("claude");
+        }
+
+        Fixture(String provider) {
             context = new HandlerContext(null, null, null, null, new HandlerContext.JsCallback() {
                 @Override
                 public void callJavaScript(String functionName, String... args) {
@@ -524,7 +546,7 @@ public class SessionHandlerSteerMessageTest {
                     return CompletableFuture.completedFuture(null);
                 }
             };
-            session.getState().setProvider("claude");
+            session.getState().setProvider(provider);
             session.getState().setSessionId(SESSION_ID);
             session.getState().setRuntimeSessionEpoch("epoch-bound");
             // Host-side rejections and capability answers travel the bound

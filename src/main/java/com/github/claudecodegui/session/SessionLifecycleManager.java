@@ -9,6 +9,7 @@ import com.github.claudecodegui.handler.core.HandlerContext;
 import com.github.claudecodegui.provider.claude.ClaudeSDKBridge;
 import com.github.claudecodegui.provider.codex.CodexSDKBridge;
 import com.github.claudecodegui.provider.common.MarkerCliBridge;
+import com.github.claudecodegui.provider.pi.PiCliBridge;
 import com.github.claudecodegui.skill.OmpSlashCommandService;
 import com.github.claudecodegui.skill.SlashCommandRegistry;
 import com.github.claudecodegui.util.JsUtils;
@@ -663,6 +664,11 @@ public class SessionLifecycleManager {
             MarkerCliBridge geminiBridge = cliBridges.get("gemini");
             if (geminiBridge instanceof com.github.claudecodegui.provider.gemini.GeminiCliBridge persistentGemini) {
                 persistentGemini.shutdownDaemon();
+            }
+            MarkerCliBridge piBridge = cliBridges.get("pi");
+            if (piBridge instanceof PiCliBridge persistentPi) {
+                persistentPi.resetPersistentRuntime(oldEpoch, oldSession.getChannelId());
+                persistentPi.shutdownDaemon();
             }
         }
 

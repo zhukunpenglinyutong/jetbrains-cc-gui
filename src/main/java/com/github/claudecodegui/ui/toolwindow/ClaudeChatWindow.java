@@ -193,6 +193,7 @@ public class ClaudeChatWindow {
     // Daemon event listener for AI title forwarding. Held so it can be removed on dispose.
     private DaemonBridge.DaemonEventListener titleEventListener;
     private DaemonBridge.DaemonEventListener codexSteerEventListener;
+    private DaemonBridge.DaemonEventListener piSteerEventListener;
     private volatile int fetchedSlashCommandsCount = 0;
 
     // Theme-change callback handle for updating Swing component backgrounds (mainPanel, browser).
@@ -435,6 +436,10 @@ public class ClaudeChatWindow {
         this.codexSDKBridge.setSteerSessionIdResolver(() -> this.session != null ? this.session.getSessionId() : null);
         this.codexSDKBridge.setSteerChannelIdResolver(() -> this.session != null ? this.session.getChannelId() : null);
         this.codexSDKBridge.setSteerEpochResolver(() -> this.session != null
+                ? this.session.getState().getRuntimeSessionEpoch() : null);
+        this.piCliBridge.setSteerSessionIdResolver(() -> this.session != null ? this.session.getSessionId() : null);
+        this.piCliBridge.setSteerChannelIdResolver(() -> this.session != null ? this.session.getChannelId() : null);
+        this.piCliBridge.setSteerEpochResolver(() -> this.session != null
                 ? this.session.getState().getRuntimeSessionEpoch() : null);
 
         this.chatWindowDelegate = new ChatWindowDelegate(createDelegateHost());
@@ -2834,7 +2839,7 @@ public class ClaudeChatWindow {
                             settled.onSteerTerminalReceipt(data.get("steerId").getAsString());
                         }
                     }
-                    this.callJavaScript("onSteerReceipt", JsUtils.escapeJs(data.toString()));
+                    this.forwardSteerReceipt(data);
                 }
             };
             this.claudeSDKBridge.addDaemonEventListener(this.titleEventListener);
@@ -2848,14 +2853,43 @@ public class ClaudeChatWindow {
                 }
                 ApplicationManager.getApplication().invokeLater(() -> {
                     if (!disposed && this.session == target && isSteerResultForSession(target, data)) {
-                        callJavaScript("onSteerReceipt", JsUtils.escapeJs(data.toString()));
+                        forwardSteerReceipt(data);
                     }
                 });
             };
             this.codexSDKBridge.addSteerEventListener(this.codexSteerEventListener);
         }
+        if (this.piSteerEventListener == null && this.piCliBridge != null) {
+            this.piSteerEventListener = (event, data) -> {
+                ClaudeSession target = this.session;
+                if (!"steer_result".equals(event) || !isSteerResultForSession(target, data)
+                        || !isTerminalSteerStatus(data) || !target.settlePiSteer(data)) {
+                    return;
+                }
+                ApplicationManager.getApplication().invokeLater(() -> {
+                    if (!disposed && this.session == target && isSteerResultForSession(target, data)) {
+                        forwardSteerReceipt(data);
+                    }
+                });
+            };
+            this.piCliBridge.addSteerEventListener(this.piSteerEventListener);
+        }
 
         persistTabSessionState();
+    }
+
+    /**
+     * Forward a steer receipt after draining the adapter's throttled deltas.
+     * Keeping this path on the adapter preserves the order of assistant text
+     * and terminal receipt events in the webview queue.
+     */
+    private void forwardSteerReceipt(JsonObject receipt) {
+        SessionCallbackAdapter adapter = this.sessionCallbackAdapter;
+        if (adapter != null) {
+            adapter.onSteerReceipt(receipt);
+        } else {
+            this.callJavaScript("onSteerReceipt", JsUtils.escapeJs(receipt.toString()));
+        }
     }
 
     /**
@@ -2997,7 +3031,7 @@ public class ClaudeChatWindow {
             return false;
         }
         String provider = current.getProvider();
-        if (!"claude".equals(provider) && !"codex".equals(provider)) {
+        if (!"claude".equals(provider) && !"codex".equals(provider) && !"pi".equals(provider)) {
             return false;
         }
         JsonElement sessionId = data.get("sessionId");
@@ -3628,6 +3662,10 @@ public class ClaudeChatWindow {
         if (codexSteerEventListener != null && codexSDKBridge != null) {
             codexSDKBridge.removeSteerEventListener(codexSteerEventListener);
             codexSteerEventListener = null;
+        }
+        if (piSteerEventListener != null && piCliBridge != null) {
+            piCliBridge.removeSteerEventListener(piSteerEventListener);
+            piSteerEventListener = null;
         }
         if (titleEventListener != null && claudeSDKBridge != null) {
             try {

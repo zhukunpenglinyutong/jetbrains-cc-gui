@@ -398,7 +398,8 @@
         "duplicate_steer_id": "Este mensaje ya se insertó en el turno en curso, no lo repita.",
         "attachment_failed": "No se pudieron preparar los archivos adjuntos, por lo que este mensaje no se insertó en el turno en curso.",
         "skill_requires_turn": "Habilidad para el próximo turno",
-        "codex_runtime_closed": "El entorno de ejecución de Codex se cerró antes de que se pudiera insertar este mensaje en el turno en curso."
+        "codex_runtime_closed": "El entorno de ejecución de Codex se cerró antes de que se pudiera insertar este mensaje en el turno en curso.",
+        "pi_runtime_closed": "El entorno de ejecución de PI se cerró antes de que se pudiera insertar este mensaje en el turno en curso."
       }
     },
     "closePreview": "Cerrar vista previa",

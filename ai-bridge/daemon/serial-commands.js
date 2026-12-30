@@ -23,6 +23,7 @@ import {
   getContextUsagePersistent as zcodeGetContextUsagePersistent,
   getUsagePersistent as zcodeGetUsagePersistent,
 } from '../services/zcode/persistent-zcode-service.js';
+import { sendMessagePersistent as piSendPersistent } from '../services/pi/persistent-pi-service.js';
 import { sendMessagePersistent as geminiSendPersistent } from '../services/gemini/persistent-agy-service.js';
 import {
   codexSendPersistent,
@@ -36,6 +37,7 @@ import {
 // Other commands report through stdout and a plain done envelope, even if
 // their handler returns a value.
 const resultHandlers = new Map([
+  ['pi.send', piSendPersistent],
   ['claude.send', sendMessagePersistent],
   ['claude.sendWithAttachments', sendMessageWithAttachmentsPersistent],
   ['codex.send', codexSendPersistent],

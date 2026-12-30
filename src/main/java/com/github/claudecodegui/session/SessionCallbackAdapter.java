@@ -113,9 +113,13 @@ public class SessionCallbackAdapter implements ClaudeSession.SessionCallback {
         if (this.isInactive()) {
             return false;
         }
+        this.flushPendingDeltas();
+        return this.awaitingBlockDelta;
+    }
+
+    private void flushPendingDeltas() {
         safeRun("contentDeltaThrottler.flushNow", this.contentDeltaThrottler::flushNow);
         safeRun("thinkingDeltaThrottler.flushNow", this.thinkingDeltaThrottler::flushNow);
-        return this.awaitingBlockDelta;
     }
 
     /** Return the current thinking status for a newly attached frontend. */
@@ -625,6 +629,10 @@ public class SessionCallbackAdapter implements ClaudeSession.SessionCallback {
             LOG.debug("[Steer] Dropping receipt for a session this adapter no longer owns");
             return;
         }
+        // A terminal receipt can overtake the throttled tail of the assistant's
+        // output. Queue those deltas first so the webview never applies the
+        // receipt to a transcript that has not received the preceding text yet.
+        this.flushPendingDeltas();
         jsTarget.callJavaScript("onSteerReceipt", JsUtils.escapeJs(receipt.toString()));
     }
 

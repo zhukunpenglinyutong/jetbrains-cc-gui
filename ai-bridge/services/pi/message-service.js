@@ -86,7 +86,7 @@ function resolveModelFlag(model) {
   return trimmed;
 }
 
-function isSafePiSessionId(value) {
+export function isSafePiSessionId(value) {
   if (!isNonEmptySessionId(value)) return false;
   const trimmed = value.trim();
   return !/[\r\n]/.test(trimmed) && !trimmed.startsWith('-');
@@ -288,7 +288,7 @@ export function createPiEventProcessor(emit = {}, {
     }
   };
 
-  return {
+  const processor = {
     processLine(line) {
       if (abortScope === 'run' || !line || !line.trim()) return;
       let event;
@@ -297,7 +297,11 @@ export function createPiEventProcessor(emit = {}, {
       } catch {
         return;
       }
-      if (!event || typeof event !== 'object') return;
+      processor.processEvent(event);
+    },
+
+    processEvent(event) {
+      if (abortScope === 'run' || !event || typeof event !== 'object') return;
       // An aborted assistant can be superseded by a queued turn. Ignore
       // trailing deltas and summaries until that turn or a final run abort.
       if (abortScope === 'attempt' && event.type !== 'turn_start' && event.type !== 'agent_settled') return;
@@ -473,10 +477,11 @@ export function createPiEventProcessor(emit = {}, {
       return error ? emitErrorOnce(error) : false;
     },
   };
+  return processor;
 }
 
-export function buildPiArgs({ message, sessionId, model, reasoningEffort }) {
-  const args = ['--print', '--mode', 'json'];
+function buildPiOptions({ sessionId, model, reasoningEffort }) {
+  const args = [];
   const modelFlag = resolveModelFlag(model);
   if (modelFlag) {
     args.push('--model', modelFlag);
@@ -491,9 +496,39 @@ export function buildPiArgs({ message, sessionId, model, reasoningEffort }) {
   if (thinkingFlag) {
     args.push('--thinking', thinkingFlag);
   }
-  // Prompt is a positional message argument (pi has no --prompt flag).
-  args.push(safePromptArg(message));
   return args;
+}
+
+export function buildPiArgs(options) {
+  return ['--print', '--mode', 'json', ...buildPiOptions(options), safePromptArg(options.message)];
+}
+
+export function buildPiRpcArgs(options) {
+  return ['--mode', 'rpc', ...buildPiOptions(options)];
+}
+
+export async function preparePiPrompt(message, attachments = []) {
+  let promptText = message || '';
+  const imagePaths = await materializeImageAttachments(attachments);
+  if (Array.isArray(attachments) && imagePaths.length !== attachments.length) {
+    await cleanupMaterializedImagePaths(imagePaths);
+    throw new Error('PI could not prepare all image attachments');
+  }
+  if (imagePaths.length) promptText = buildReadPathPromptWithImages(promptText, imagePaths);
+  promptText = reformatFileLineReferences(promptText);
+  return { promptText, imagePaths };
+}
+
+export function createPiMarkerProcessor() {
+  return createPiEventProcessor({
+    sessionId: emitSessionId,
+    contentDelta: (delta) => emitJsonStringMarker('[CONTENT_DELTA]', delta),
+    thinkingDelta: (delta) => emitJsonStringMarker('[THINKING_DELTA]', delta),
+    toolUse: emitToolUseMessage,
+    toolResult: emitToolResultMessage,
+    usage: emitUsage,
+    sendError: (errorMessage) => emitSendError(errorMessage, 'PI'),
+  });
 }
 
 /**
@@ -520,21 +555,22 @@ export async function sendMessage(
     return;
   }
 
-  // PI headless has no dedicated multimodal flag; inject absolute paths and
-  // ask the agent to Read the images (best-effort, same as non-vision Claude path).
-  let promptText = message || '';
-  let imagePaths = [];
+  let prepared;
   try {
-    imagePaths = await materializeImageAttachments(attachments);
-    if (imagePaths.length > 0) {
-      promptText = buildReadPathPromptWithImages(promptText, imagePaths);
-      logDebug('image attachments', imagePaths.length, imagePaths);
-    }
-  } catch (err) {
-    console.error('[PI] failed to materialize image attachments:', err?.message || err);
+    prepared = await preparePiPrompt(message, attachments);
+  } catch (error) {
+    emitSendError(error.message, 'PI');
+    endStream();
+    return { outcome: 'error', error: error.message };
   }
-  promptText = reformatFileLineReferences(promptText);
+  try {
+    return await sendPreparedPiPrint(prepared.promptText, { sessionId, cwd, model, reasoningEffort });
+  } finally {
+    await cleanupMaterializedImagePaths(prepared.imagePaths);
+  }
+}
 
+export async function sendPreparedPiPrint(promptText, { sessionId, cwd, model, reasoningEffort }, onSpawn) {
   const bin = resolvePiCliPath();
   const args = buildPiArgs({ message: promptText, sessionId, model, reasoningEffort });
 
@@ -545,15 +581,9 @@ export async function sendMessage(
   const env = buildCliSpawnEnv(bin, home);
 
   const workCwd = cwd && cwd !== 'undefined' && cwd !== 'null' ? cwd : process.cwd();
-  const processor = createPiEventProcessor({
-    sessionId: emitSessionId,
-    contentDelta: (delta) => emitJsonStringMarker('[CONTENT_DELTA]', delta),
-    thinkingDelta: (delta) => emitJsonStringMarker('[THINKING_DELTA]', delta),
-    toolUse: emitToolUseMessage,
-    toolResult: emitToolResultMessage,
-    usage: emitUsage,
-    sendError: (errorMessage) => emitSendError(errorMessage, 'PI'),
-  });
+  const processor = createPiMarkerProcessor();
+  // Persistent daemons own their signals and must survive a cancelled print fallback.
+  const signals = onSpawn ? [] : SHUTDOWN_SIGNALS;
 
   // Track plugin-initiated turn cancellation so a SIGTERM/SIGINT/SIGHUP during
   // a retry backoff or PI's own exit(143)/exit(129) does not emit a false
@@ -566,13 +596,14 @@ export async function sendMessage(
     interruptExitCode = SIGNAL_EXIT_CODES[signal] ?? 143;
     onInterruptWake?.();
   };
-  for (const signal of SHUTDOWN_SIGNALS) {
+  for (const signal of signals) {
     process.once(signal, onShutdownSignal);
   }
 
   let cliError = '';
   try {
     const result = await runCliStreaming({
+      onSpawn,
       bin,
       args,
       cwd: workCwd,
@@ -631,22 +662,25 @@ export async function sendMessage(
       }
     }
 
-    if (!interrupted) {
+    if (interrupted) return { outcome: 'cancelled', error: 'User interrupted' };
+    const error = processor.resolveError(cliError || result.errorMessage, result.stderrTail);
+    if (error || result.hadError) {
       if (result.hadError || cliError) {
         processor.reportCliError(cliError || result.errorMessage, result.stderrTail);
       } else {
         processor.flush(result.stderrTail);
       }
+      return { outcome: 'error', error: error || 'PI request failed' };
     }
+    return { outcome: 'completed' };
   } finally {
     onInterruptWake = null;
-    for (const signal of SHUTDOWN_SIGNALS) {
+    for (const signal of signals) {
       process.off(signal, onShutdownSignal);
     }
     endStream();
-    if (interrupted && !process.exitCode) {
+    if (!onSpawn && interrupted && !process.exitCode) {
       process.exitCode = interruptExitCode;
     }
-    await cleanupMaterializedImagePaths(imagePaths);
   }
 }

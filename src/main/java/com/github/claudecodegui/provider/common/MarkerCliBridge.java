@@ -376,6 +376,14 @@ public abstract class MarkerCliBridge extends BaseSDKBridge {
             String channelId, String cwd, JsonObject stdinPayload,
             List<ClaudeSession.Attachment> attachments, MessageCallback callback
     ) {
+        return sendCliPayload(channelId, cwd, stdinPayload, attachments, callback, () -> false);
+    }
+
+    protected CompletableFuture<SDKResult> sendCliPayload(
+            String channelId, String cwd, JsonObject stdinPayload,
+            List<ClaudeSession.Attachment> attachments, MessageCallback callback,
+            BooleanSupplier cancellation
+    ) {
         String stdinJson = gson.toJson(stdinPayload);
         List<String> command = buildBaseCommand("send");
         if (command.isEmpty()) {
@@ -397,7 +405,7 @@ public abstract class MarkerCliBridge extends BaseSDKBridge {
                 + " thinking=" + stdinPayload.get("thinking").getAsBoolean()
                 + " attachments=" + attachmentCount);
 
-        return executeStreamingCommand(channelId, command, stdinJson, cwd, callback);
+        return executeStreamingCommand(channelId, command, stdinJson, cwd, callback, cancellation);
     }
 
     /**

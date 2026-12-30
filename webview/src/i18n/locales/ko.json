@@ -396,7 +396,8 @@
         "duplicate_steer_id": "이 메시지는 이미 진행 중인 턴에 삽입되었습니다, 중복하지 마세요.",
         "attachment_failed": "첨부 파일을 준비하지 못해 이 메시지가 진행 중인 턴에 삽입되지 않았습니다.",
         "skill_requires_turn": "스킬은 다음 턴에 전송",
-        "codex_runtime_closed": "이 메시지를 삽입하기 전에 Codex 런타임이 종료되었습니다."
+        "codex_runtime_closed": "이 메시지를 삽입하기 전에 Codex 런타임이 종료되었습니다.",
+        "pi_runtime_closed": "이 메시지를 삽입하기 전에 PI 런타임이 종료되었습니다."
       }
     },
     "closePreview": "미리보기 닫기",

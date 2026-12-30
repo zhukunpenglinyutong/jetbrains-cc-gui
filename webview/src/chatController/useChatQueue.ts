@@ -41,6 +41,7 @@ function bindSteerActions(
     markSteering: queue.markSteering,
     markSteeredUnconfirmed: queue.markSteeredUnconfirmed,
     markSteeredFailed: queue.markSteeredFailed,
+    restoreSteeredFailed: queue.restoreSteeredFailed,
     markSteeredRejected: queue.markSteeredRejected,
     removeSteeredRow: queue.removeSteeredRow,
     restore: queue.restore,
@@ -163,7 +164,9 @@ export function useChatQueue(options: ChatQueueOptions) {
   // The steer action is only offered during a live turn the runtime can accept
   // it into (design §2.1: the daemon owns the capability, nothing is cached).
   const canSteer = !queueRecovery.paused && !queueRecovery.busy
-    && (currentProvider === 'claude' || (currentProvider === 'codex' && !!steerTurnRef.current.runtimeSessionEpoch))
+    && (currentProvider === 'claude' || ((currentProvider === 'codex' || currentProvider === 'pi')
+      && steerTurnRef.current.provider === currentProvider
+      && !!steerTurnRef.current.turnId && !!steerTurnRef.current.runtimeSessionEpoch))
     && loading && !claudeFollowUpActive && !sessionTransitionPending && steerCapabilities.steer;
   const handleSteerFromQueue = useCallback(
     (id: string) => canSteer ? steerCallbacksRef.current?.handleSteerFromQueue(id) ?? 'blocked' : 'blocked',

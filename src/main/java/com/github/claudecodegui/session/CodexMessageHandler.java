@@ -210,6 +210,18 @@ public class CodexMessageHandler implements MessageCallback {
         }
     }
 
+    @Override
+    public void onStopFailure(String error) {
+        synchronized (state.getMessageStateLock()) {
+            if (ownsBindingAndTurn()) {
+                onError(error);
+            } else if (turnGuard.ownsRuntimeSession()) {
+                // A late Stop failure must not end the successor's stream.
+                callbackHandler.notifyStatusMessage(error);
+            }
+        }
+    }
+
     /**
      * Handle an error from the SDK.
      *

@@ -5,6 +5,7 @@ import com.github.claudecodegui.provider.codex.CodexSDKBridge;
 import com.github.claudecodegui.provider.common.DaemonBridge;
 import com.github.claudecodegui.provider.gemini.GeminiCliBridge;
 import com.github.claudecodegui.provider.grok.GrokSDKBridge;
+import com.github.claudecodegui.provider.pi.PiCliBridge;
 import com.github.claudecodegui.provider.zcode.ZcodeSDKBridge;
 import com.github.claudecodegui.ui.toolwindow.ClaudeChatWindow;
 import com.github.claudecodegui.ui.toolwindow.ClaudeSDKToolWindow;
@@ -33,11 +34,12 @@ import java.util.regex.Pattern;
  *
  * <p>Three data sources are unified:
  * <ol>
- *   <li><b>Daemon processes</b>: Claude, Grok, ZCode and Codex each own a long-lived {@code daemon.js}
+ *   <li><b>Daemon processes</b>: Claude, Grok, ZCode, Codex, Gemini and PI each own a long-lived {@code daemon.js}
  *       via {@link ClaudeSDKBridge#getCurrentDaemonBridgeForInspection()} /
  *       {@link GrokSDKBridge#getCurrentDaemonBridgeForInspection()} /
  *       {@link ZcodeSDKBridge#getCurrentDaemonBridgeForInspection()} /
- *       {@link CodexSDKBridge#getCurrentDaemonBridgeForInspection()}.</li>
+ *       {@link CodexSDKBridge#getCurrentDaemonBridgeForInspection()} /
+ *       {@link PiCliBridge#getCurrentDaemonBridgeForInspection()}.</li>
  *   <li><b>Per-channel processes</b>: tracked in each bridge's {@code ProcessManager}.</li>
  *   <li><b>Orphan processes</b>: discovered by scanning {@link ProcessHandle#allProcesses()}
  *       for {@code daemon.js} / {@code channel-manager.js} command lines that don't match
@@ -231,6 +233,29 @@ public final class NodeProcessRegistry implements Disposable {
                         now
                 );
             }
+
+            // PI persistent RPC daemon (`pi --mode rpc` under daemon.js).
+            PiCliBridge piBridge = safePiBridge(window);
+            if (piBridge != null) {
+                collectDaemonEntry(
+                        result,
+                        knownPids,
+                        piBridge.getCurrentDaemonBridgeForInspection(),
+                        tabProvider,
+                        sessionId,
+                        tabName,
+                        now
+                );
+                collectChannelEntries(
+                        result,
+                        knownPids,
+                        piBridge.getProcessManager().getActiveChannelSnapshot(),
+                        tabProvider,
+                        sessionId,
+                        tabName,
+                        now
+                );
+            }
         }
 
         // -- ORPHAN scan --
@@ -411,6 +436,11 @@ public final class NodeProcessRegistry implements Disposable {
                     geminiBridge != null ? geminiBridge::shutdownDaemon : null, pid)) {
                 return true;
             }
+            PiCliBridge piBridge = safePiBridge(window);
+            if (tryRestartDaemon(piBridge != null ? piBridge.getCurrentDaemonBridgeForInspection() : null,
+                    piBridge != null ? piBridge::shutdownDaemon : null, pid)) {
+                return true;
+            }
         }
         // PID didn't match any tracked daemon — fall back to plain kill
         return killByPid(pid);
@@ -475,6 +505,7 @@ public final class NodeProcessRegistry implements Disposable {
     // else, so "grok-agent" and ".antig-grok" still match while "grokky" does not.
     private static final Pattern GROK_WORD = Pattern.compile("\\bgrok\\b");
     private static final Pattern GEMINI_WORD = Pattern.compile("\\bgemini\\b");
+    private static final Pattern PI_WORD = Pattern.compile("\\bpi\\b");
     private static final Pattern ZCODE_WORD = Pattern.compile("\\bzcode\\b");
 
     static @Nullable String detectProviderFromCmd(String cmd) {
@@ -491,6 +522,7 @@ public final class NodeProcessRegistry implements Disposable {
         }
         boolean hasGrok = GROK_WORD.matcher(lower).find();
         boolean hasGemini = GEMINI_WORD.matcher(lower).find();
+        boolean hasPi = PI_WORD.matcher(lower).find();
         boolean hasZcode = ZCODE_WORD.matcher(lower).find();
         // Shared daemon.js is used by Claude and Grok; channel-manager fingerprints are clearer.
         if (lower.contains("channel-manager") && hasGrok) {
@@ -504,6 +536,9 @@ public final class NodeProcessRegistry implements Disposable {
         }
         if (lower.contains("channel-manager") && lower.contains("codex")) {
             return "codex";
+        }
+        if (lower.contains("channel-manager") && hasPi) {
+            return "pi";
         }
         if (lower.contains("daemon.js")) {
             // Cannot distinguish Claude vs Grok daemon from cmd alone.
@@ -520,6 +555,9 @@ public final class NodeProcessRegistry implements Disposable {
         }
         if (hasGemini) {
             return "gemini";
+        }
+        if (hasPi) {
+            return "pi";
         }
         if (lower.contains("claude")) {
             return "claude";
@@ -667,6 +705,14 @@ public final class NodeProcessRegistry implements Disposable {
     private static @Nullable GeminiCliBridge safeGeminiBridge(ClaudeChatWindow window) {
         try {
             return window != null ? window.getGeminiCliBridge() : null;
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    private static @Nullable PiCliBridge safePiBridge(ClaudeChatWindow window) {
+        try {
+            return window != null ? window.getPiCliBridge() : null;
         } catch (Exception e) {
             return null;
         }

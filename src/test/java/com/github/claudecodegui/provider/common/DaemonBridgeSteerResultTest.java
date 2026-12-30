@@ -29,13 +29,15 @@ public class DaemonBridgeSteerResultTest {
         try {
             harness.bridge.start();
             harness.process.emitLine("""
-                    {"type":"daemon","event":"steer_result","sessionId":"session-1","runtimeSessionEpoch":"epoch-1","steerId":"steer-1","steerUuid":"uuid-1","rowUuid":"row-1","status":"folded","atResult":true}
+                    {"type":"daemon","event":"steer_result","sessionId":"session-1","channelId":"channel-1","turnId":"turn-1","runtimeSessionEpoch":"epoch-1","steerId":"steer-1","steerUuid":"uuid-1","rowUuid":"row-1","status":"folded","atResult":true}
                     """.strip());
 
             JsonObject receipt = harness.awaitReceipt();
             assertEquals("steer_result", harness.events.get(0));
             assertEquals("steer-1", receipt.get("steerId").getAsString());
             assertEquals("session-1", receipt.get("sessionId").getAsString());
+            assertEquals("channel-1", receipt.get("channelId").getAsString());
+            assertEquals("turn-1", receipt.get("turnId").getAsString());
             assertEquals("epoch-1", receipt.get("runtimeSessionEpoch").getAsString());
             assertEquals("uuid-1", receipt.get("steerUuid").getAsString());
             assertEquals("row-1", receipt.get("rowUuid").getAsString());

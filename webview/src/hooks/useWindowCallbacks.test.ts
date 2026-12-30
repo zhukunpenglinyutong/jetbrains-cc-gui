@@ -4,6 +4,7 @@ import { useWindowCallbacks } from './useWindowCallbacks.js';
 import type { UseWindowCallbacksOptions } from './useWindowCallbacks.js';
 import { useStreamingMessages } from './useStreamingMessages.js';
 import type { ClaudeContentOrResultBlock, ClaudeMessage, CodexHistoryPageInfo } from '../types/index.js';
+import type { SteerTurn } from './windowCallbacks/registerCallbacks/steerCallbacks.js';
 import { finishSessionTransition, prepareSessionTransition } from '../utils/sessionTransitionState';
 import { clearPendingStreamStart, markPendingStreamStart } from '../utils/streamLifecycle';
 import { forceWebviewRepaint } from '../utils/forceWebviewRepaint.js';
@@ -4324,6 +4325,48 @@ describe('useWindowCallbacks integration', () => {
       act(() => window.onStreamStart?.());
       expect(steerTurnRef.current).toMatchObject({ threadId: '', turnId: '', requestId: expect.any(String) });
       expect(applySteerCapabilities).toHaveBeenLastCalledWith({ steer: false });
+    });
+
+    it('binds PI capabilities to one turn and resets them on stream end', () => {
+      const resetSteerCapabilities = vi.fn();
+      const steerTurnRef: { current: SteerTurn } = { current: { threadId: '', turnId: '' } };
+      const applySteerCapabilities = vi.fn();
+      renderHook(() => useWindowCallbacks(steerOptions({
+        currentProviderRef: { current: 'pi' },
+        currentSessionIdRef: { current: 'pi-session' },
+        resetSteerCapabilities,
+        steerTurnRef,
+        applySteerCapabilities,
+      })));
+
+      act(() => window.onStreamStart?.());
+      const requestId = steerTurnRef.current.requestId as string;
+      expect(requestId).toEqual(expect.any(String));
+      expect(steerTurnRef.current).toMatchObject({ provider: 'pi', sessionId: 'pi-session', requestId });
+      expect(applySteerCapabilities).toHaveBeenLastCalledWith({ steer: false });
+
+      act(() => {
+        window.onSteerCapabilities?.(JSON.stringify({
+          provider: 'pi', requestId, sessionId: 'other-session', steer: true, runtimeSessionEpoch: 'epoch-1',
+        }));
+      });
+      expect(applySteerCapabilities).toHaveBeenLastCalledWith({ steer: false });
+
+      act(() => {
+        window.onSteerCapabilities?.(JSON.stringify({
+          provider: 'pi', requestId, sessionId: 'pi-session', steer: true, runtimeSessionEpoch: 'epoch-1', turnId: 'pi-turn',
+        }));
+      });
+      expect(applySteerCapabilities).toHaveBeenLastCalledWith({ steer: true });
+      expect(steerTurnRef.current).toMatchObject({
+        provider: 'pi',
+        runtimeSessionEpoch: 'epoch-1',
+        turnId: 'pi-turn',
+        sessionId: 'pi-session',
+      });
+      resetSteerCapabilities.mockClear();
+      act(() => window.onStreamEnd?.());
+      expect(resetSteerCapabilities).toHaveBeenCalled();
     });
 
     it('keeps the optimistic steer button until the probe answers (capability is not gated on a fresh answer)', () => {

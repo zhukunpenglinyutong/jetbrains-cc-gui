@@ -750,7 +750,8 @@
         "duplicate_steer_id": "This message was already steered into the running turn.",
         "attachment_failed": "The attachments could not be prepared, so this message was not inserted into the running turn.",
         "skill_requires_turn": "Skill queued for the next turn",
-        "codex_runtime_closed": "The Codex runtime closed before this message could be inserted into the running turn."
+        "codex_runtime_closed": "The Codex runtime closed before this message could be inserted into the running turn.",
+        "pi_runtime_closed": "The PI runtime closed before this message could be inserted into the running turn."
       }
     },
     "closePreview": "Close preview",

@@ -1,7 +1,8 @@
 import test from 'node:test';
+import { installFakePi } from './services/pi/testing/fake-pi-cli.mjs';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -176,7 +177,11 @@ function spawnSteerTestDaemon() {
     }
   `);
   const child = spawn(process.execPath, [daemonPath], {
-    cwd: fixtureHome, env: { ...process.env, HOME: fixtureHome, USERPROFILE: fixtureHome },
+    cwd: fixtureHome,
+    env: {
+      ...process.env, PI_CLI_PATH: installFakePi(fixtureHome), HOME: fixtureHome, USERPROFILE: fixtureHome,
+      FAKE_PI_MODEL_LOG: join(fixtureHome, 'model.jsonl'),
+    },
     stdio: ['pipe', 'pipe', 'pipe'],
   });
   const exited = once(child, 'exit');
@@ -215,9 +220,10 @@ function spawnSteerTestDaemon() {
     lines.close();
     child.kill('SIGTERM');
     await exited;
-    rmSync(fixtureHome, { recursive: true, force: true });
+    rmSync(fixtureHome, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   };
-  return { write, waitFor, messages, stderr: () => stderr, cleanup };
+  const modelInputs = () => readFileSync(join(fixtureHome, 'model.jsonl'), 'utf8').trim().split('\n').map(line => JSON.parse(line));
+  return { write, waitFor, messages, modelInputs, stderr: () => stderr, cleanup };
 }
 
 test('claude.getCapabilities and claude.steer bypass return clean done lines with no runtime', { timeout: 10_000 }, async () => {
@@ -267,6 +273,113 @@ test('codex.getCapabilities and codex.steer bypass return clean done lines with 
     assert.ok(steer.result.reason, 'a rejected steer carries a machine-readable reason');
     assert.equal(steer.line, undefined, 'steer done must not pollute stdout with a line tag');
     assert.equal(steer.type, undefined, 'done line is not a daemon event');
+  } finally {
+    await d.cleanup();
+  }
+});
+
+test('two PI turns stream to their own daemon requests and queued Stop suppresses the prompt', { timeout: 15000 }, async () => {
+  const daemon = spawnSteerTestDaemon();
+  try {
+    await daemon.waitFor(message => message.event === 'ready');
+    const params = { channelId: 'channel', runtimeSessionEpoch: 'epoch', sessionId: 'fake-session-1' };
+    const send = (id) => ({ id, method: 'pi.send', params: { ...params, turnId: id, message: id } });
+    daemon.write(send('one'), send('cancel'), {
+      id: 'stop', method: 'pi.abortTurn', params: { ...params, turnId: 'cancel' },
+    }, send('two'));
+    assert.equal((await daemon.waitFor(message => message.id === 'stop' && message.done)).result.stopped, true);
+    await daemon.waitFor(message => message.id === 'two' && message.done);
+    assert.deepEqual(daemon.modelInputs(), ['one', 'two']);
+    assert.equal(daemon.messages.find(message => message.id === 'cancel' && message.done).aborted, true);
+    for (const id of ['one', 'two']) {
+      const output = daemon.messages.filter(message => message.id === id).map(message => message.line).join('\n');
+      for (const marker of ['[STREAM_START]', '[CONTENT_DELTA] "done"', '[USAGE]', '[STREAM_END]']) {
+        assert.ok(output.includes(marker), id + ' missing ' + marker);
+      }
+    }
+    assert.equal(daemon.messages.some(message => message.id === 'cancel' && message.line?.includes('[CONTENT_DELTA]')), false);
+    // Let the daemon reap the persistent peer before removing its working directory.
+    daemon.write({ id: 'close', method: 'shutdown' });
+    await daemon.waitFor(message => message.id === 'close' && message.done);
+  } finally {
+    await daemon.cleanup();
+  }
+});
+
+test('shutdown cancels active and queued PI sends before their prompts can run', { timeout: 15000 }, async () => {
+  const daemon = spawnSteerTestDaemon();
+  try {
+    await daemon.waitFor(message => message.event === 'ready');
+    const params = { channelId: 'shutdown-channel', runtimeSessionEpoch: 'epoch', sessionId: 'fake-session-1' };
+    daemon.write(
+      { id: 'active', method: 'pi.send', params: { ...params, turnId: 'active', message: 'WAIT_FOR_STEER' } },
+    );
+    await daemon.waitFor(message => message.id === 'active' && message.line?.includes('[CONTENT_DELTA]'));
+    daemon.write(
+      { id: 'queued', method: 'pi.send', params: { ...params, turnId: 'queued', message: 'must-not-run' } },
+      { id: 'shutdown', method: 'shutdown' },
+      { id: 'late', method: 'pi.send', params: { ...params, turnId: 'late', message: 'too-late' } },
+    );
+
+    const active = await daemon.waitFor(message => message.id === 'active' && message.done);
+    const queued = await daemon.waitFor(message => message.id === 'queued' && message.done);
+    const shutdown = await daemon.waitFor(message => message.id === 'shutdown' && message.done);
+    assert.equal(active.aborted, true);
+    assert.equal(queued.aborted, true);
+    assert.equal(shutdown.success, true);
+    const late = await daemon.waitFor(message => message.id === 'late' && message.done);
+    assert.equal(late.error, 'daemon_shutting_down');
+    assert.equal(daemon.messages.filter(message => message.id === 'late' && message.done).length, 1);
+    assert.deepEqual(daemon.modelInputs(), ['WAIT_FOR_STEER']);
+    assert.equal(daemon.messages.filter(message => message.id === 'active' && message.done).length, 1);
+    assert.equal(daemon.messages.filter(message => message.id === 'queued' && message.done).length, 1);
+  } finally {
+    await daemon.cleanup();
+  }
+});
+
+test('pi control commands bypass return clean done lines with no runtime', { timeout: 10_000 }, async () => {
+  const d = spawnSteerTestDaemon();
+  try {
+    await d.waitFor(m => m.type === 'daemon' && m.event === 'ready');
+    d.write(
+      { id: 'pi-caps', method: 'pi.getCapabilities', params: {
+        channelId: 'no-runtime', runtimeSessionEpoch: 'epoch-1', sessionId: 'session-1',
+      } },
+      { id: 'pi-steer', method: 'pi.steer', params: {
+        steerId: 'attempt-1', message: 'Use B', channelId: 'no-runtime',
+        runtimeSessionEpoch: 'epoch-1', sessionId: 'session-1',
+      } },
+      { id: 'pi-abort', method: 'pi.abortTurn', params: {
+        channelId: 'no-runtime', runtimeSessionEpoch: 'epoch-1', sessionId: 'session-1',
+      } },
+      { id: 'pi-reset', method: 'pi.resetRuntime', params: {
+        channelId: 'no-runtime', runtimeSessionEpoch: 'epoch-1',
+      } },
+    );
+    const caps = await d.waitFor(m => m.id === 'pi-caps' && m.done);
+    const steer = await d.waitFor(m => m.id === 'pi-steer' && m.done);
+    const abort = await d.waitFor(m => m.id === 'pi-abort' && m.done);
+    const reset = await d.waitFor(m => m.id === 'pi-reset' && m.done);
+
+    assert.equal(caps.success, true);
+    assert.equal(caps.result.steer, false, 'no runtime -> steer:false');
+    assert.equal(caps.line, undefined, 'capability done must not pollute stdout with a line tag');
+
+    assert.equal(steer.success, true);
+    assert.equal(steer.result.accepted, false);
+    assert.equal(steer.result.steerId, 'attempt-1');
+    assert.equal(steer.result.reason, 'runtime_closed');
+    assert.equal(steer.line, undefined, 'steer done must not pollute stdout with a line tag');
+    assert.equal(steer.type, undefined, 'done line is not a daemon event');
+
+    assert.equal(abort.success, true);
+    assert.equal(abort.result.stopped, false);
+    assert.equal(abort.line, undefined, 'abort done must not pollute stdout with a line tag');
+
+    assert.equal(reset.success, true);
+    assert.equal(reset.result.reset, 0);
+    assert.equal(reset.line, undefined, 'reset done must not pollute stdout with a line tag');
   } finally {
     await d.cleanup();
   }

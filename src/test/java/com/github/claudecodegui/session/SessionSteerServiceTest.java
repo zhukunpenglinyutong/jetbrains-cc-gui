@@ -2,6 +2,7 @@ package com.github.claudecodegui.session;
 
 import com.github.claudecodegui.provider.claude.ClaudeSDKBridge;
 import com.github.claudecodegui.provider.codex.CodexSDKBridge;
+import com.github.claudecodegui.provider.pi.PiCliBridge;
 import com.github.claudecodegui.settings.CodemossSettingsService;
 import com.google.gson.JsonObject;
 import org.junit.Test;
@@ -249,6 +250,80 @@ public class SessionSteerServiceTest {
         assertEquals(0, service.pendingCount());
     }
 
+    /** PI needs the epoch the webview captured; without it there is no turn to steer. */
+    @Test
+    public void piRequiresRuntimeSessionEpoch() throws Exception {
+        RecordingPiBridge bridge = new RecordingPiBridge();
+        List<JsonObject> receipts = new ArrayList<>();
+        SessionSteerService service = new SessionSteerService(null, null, bridge, receipts::add);
+
+        service.steer("pi", SESSION_ID, "  ", "pi-steer-0", "hello", null)
+                .get(5, TimeUnit.SECONDS);
+
+        assertEquals(0, bridge.dispatchCount);
+        assertEquals(SteerReceiptMapper.REJECTED, receipts.get(0).get("status").getAsString());
+        assertEquals("no_active_turn", receipts.get(0).get("reason").getAsString());
+        assertTrue("PI receipts are scoped by runtime epoch",
+                receipts.get(0).has("runtimeSessionEpoch"));
+    }
+
+    /** PI uses its own bridge while preserving the session identity contract. */
+    @Test
+    public void piDispatchUsesPiBridgeAndPublishesAcceptedReceipt() throws Exception {
+        RecordingPiBridge bridge = new RecordingPiBridge();
+        bridge.answer = accepted("pi-steer-1", "pi-uuid-1");
+        List<JsonObject> receipts = new ArrayList<>();
+        SessionSteerService service = new SessionSteerService(null, null, bridge, receipts::add);
+
+        List<ClaudeSession.Attachment> attachments = List.of(
+                new ClaudeSession.Attachment("diagram.png", "image/png", "AAAA"));
+        service.steer("pi", SESSION_ID, "pi-epoch-1", "pi-steer-1", "Use the diagram", attachments, null, "turn-1")
+                .get(5, TimeUnit.SECONDS);
+
+        assertEquals(1, bridge.dispatchCount);
+        assertEquals("pi-steer-1", bridge.steerId);
+        assertEquals("Use the diagram", bridge.text);
+        assertEquals(SESSION_ID, bridge.sessionId);
+        assertEquals("pi-epoch-1", bridge.epoch);
+        assertEquals(1, bridge.attachments.size());
+        assertEquals(SteerReceiptMapper.ACCEPTED, receipts.get(0).get("status").getAsString());
+        assertEquals("pi-uuid-1", receipts.get(0).get("steerUuid").getAsString());
+        assertEquals("pi-epoch-1", receipts.get(0).get("runtimeSessionEpoch").getAsString());
+        assertEquals(1, service.pendingCount());
+
+        JsonObject terminal = receipts.get(0).deepCopy();
+        assertEquals("turn-1", terminal.get("turnId").getAsString());
+        terminal.addProperty("turnId", "other-turn");
+        assertFalse(service.settlePiSteer(terminal));
+        terminal.addProperty("turnId", "turn-1");
+        assertTrue(service.settlePiSteer(terminal));
+        assertEquals("a terminal PI receipt releases the attempt", 0, service.pendingCount());
+    }
+
+    /** A PI reject releases the attempt; an unconfirmed timeout keeps it pending. */
+    @Test
+    public void piRejectReleasesAndTimeoutStaysPending() throws Exception {
+        RecordingPiBridge bridge = new RecordingPiBridge();
+        List<JsonObject> receipts = new ArrayList<>();
+        SessionSteerService service = new SessionSteerService(null, null, bridge, receipts::add);
+
+        bridge.answer = rejectedWith("pi-steer-2", "no_active_turn");
+        service.steer("pi", SESSION_ID, "pi-epoch-1", "pi-steer-2", "hello", null, null, "turn-1")
+                .get(5, TimeUnit.SECONDS);
+
+        assertEquals(SteerReceiptMapper.REJECTED, receipts.get(0).get("status").getAsString());
+        assertEquals("no_active_turn", receipts.get(0).get("reason").getAsString());
+        assertEquals(0, service.pendingCount());
+
+        bridge.answer = null; // timeout: delivery unknown
+        service.steer("pi", SESSION_ID, "pi-epoch-1", "pi-steer-3", "hello", null, null, "turn-1")
+                .get(5, TimeUnit.SECONDS);
+
+        assertEquals(SteerReceiptMapper.ACCEPTED, receipts.get(1).get("status").getAsString());
+        assertTrue(receipts.get(1).get("deliveryUnconfirmed").getAsBoolean());
+        assertEquals("an unconfirmed PI accept stays pending", 1, service.pendingCount());
+    }
+
     /** Without a session id there is nothing to steer into. */
     @Test
     public void missingSessionIsRejected() throws Exception {
@@ -487,6 +562,35 @@ public class SessionSteerServiceTest {
             this.attachments = attachments;
             this.lastThreadId = threadId;
             this.lastTurnId = turnId;
+            return CompletableFuture.completedFuture(answer);
+        }
+    }
+
+    /** Records a PI request without starting a daemon. */
+    private static final class RecordingPiBridge extends PiCliBridge {
+        volatile JsonObject answer;
+        int dispatchCount;
+        String steerId;
+        String text;
+        String sessionId;
+        String epoch;
+        List<ClaudeSession.Attachment> attachments;
+
+        @Override
+        public CompletableFuture<JsonObject> steerLive(
+                String steerId,
+                String text,
+                List<ClaudeSession.Attachment> attachments,
+                String sessionEpoch,
+                String sessionId,
+                String turnId
+        ) {
+            dispatchCount++;
+            this.steerId = steerId;
+            this.text = text;
+            this.epoch = sessionEpoch;
+            this.sessionId = sessionId;
+            this.attachments = attachments;
             return CompletableFuture.completedFuture(answer);
         }
     }

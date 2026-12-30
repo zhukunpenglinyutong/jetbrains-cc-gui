@@ -396,7 +396,8 @@
         "duplicate_steer_id": "このメッセージはすでに実行中のターンに挿入されています、重複しないでください。",
         "attachment_failed": "添付ファイルの準備に失敗したため、このメッセージは実行中のターンに挿入されませんでした。",
         "skill_requires_turn": "スキルは次のターンで送信",
-        "codex_runtime_closed": "このメッセージを挿入する前に Codex ランタイムが閉じました。"
+        "codex_runtime_closed": "このメッセージを挿入する前に Codex ランタイムが閉じました。",
+        "pi_runtime_closed": "このメッセージを挿入する前に PI ランタイムが閉じました。"
       }
     },
     "closePreview": "プレビューを閉じる",
