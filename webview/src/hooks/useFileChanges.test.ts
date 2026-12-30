@@ -550,9 +550,9 @@ describe('useFileChanges', () => {
     const created = `File created successfully at: ${filePath}`;
     const notice = ' (file state is current in your context — no need to Read it back)';
 
-    function changeForReceipt(receipt: string) {
+    function changeForReceipt(receipt: string, requestedPath = filePath) {
       const messages = [
-        assistantWithTools([{ id: 'write', name: 'Write', input: { file_path: filePath, content: 'one\ntwo\n' } }]),
+        assistantWithTools([{ id: 'write', name: 'Write', input: { file_path: requestedPath, content: 'one\ntwo\n' } }]),
         userWithResults([{ toolUseId: 'write', content: receipt }]),
       ];
       const { result } = renderHook(useFileChanges, {
@@ -561,12 +561,24 @@ describe('useFileChanges', () => {
       return result.current[0];
     }
 
-    it.each(['', ' \r\n'])('records a new file with trailing whitespace %j', (ending) => {
-      const file = changeForReceipt(created + notice + ending);
+    it.each(['', '\n', '\r\n', notice, notice + ' \r\n'])('records a new file with receipt suffix %j', (suffix) => {
+      const file = changeForReceipt(created + suffix);
       expect(file).toMatchObject({
         status: 'A', additions: 2, deletions: 0, operations: [{ fileChangeKind: 'add', creationPath: filePath }],
       });
       expect(file.operations[0].oldStringKnown).toBeUndefined();
+    });
+
+    it.each([' ', '\t', '\u00a0', ' \r\n', '\n\n', ' ' + notice])('rejects extra path whitespace %j', (extra) => {
+      const file = changeForReceipt(`File created successfully at: /project/a${extra}`, '/project/a');
+      expect(file).toMatchObject({ status: 'M', operations: [{ fileChangeKind: 'update', oldStringKnown: false }] });
+      expect(file.operations[0].creationPath).toBeUndefined();
+    });
+
+    it.each(['', notice])('preserves a trailing space in the requested path with suffix %j', (suffix) => {
+      const path = '/project/a ';
+      const file = changeForReceipt(`File created successfully at: ${path}${suffix}`, path);
+      expect(file).toMatchObject({ status: 'A', operations: [{ fileChangeKind: 'add', creationPath: path }] });
     });
 
     it.each([

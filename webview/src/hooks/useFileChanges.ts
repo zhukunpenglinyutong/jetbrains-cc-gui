@@ -206,8 +206,10 @@ function isSuccessfulResult(result?: ToolResultBlock | null): boolean {
 function isClaudeCreateReceipt(receipt: string | undefined, filePath: string): boolean {
   const prefix = `File created successfully at: ${filePath}`;
   if (!receipt?.startsWith(prefix)) return false;
-  const suffix = receipt.slice(prefix.length).trimEnd();
-  return suffix === '' || suffix === ' (file state is current in your context — no need to Read it back)';
+  const suffix = receipt.slice(prefix.length);
+  // Without the notice, trailing spaces can be part of a different POSIX filename.
+  return suffix === '' || suffix === '\n' || suffix === '\r\n'
+    || suffix.trimEnd() === ' (file state is current in your context — no need to Read it back)';
 }
 
 interface FileTouchBadges {

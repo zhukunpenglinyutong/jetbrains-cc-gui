@@ -243,6 +243,7 @@ public class UndoFileHandler extends BaseMessageHandler {
     }
 
     private void reverseEdits(String filePath, JsonArray operations) throws Exception {
+        FileChangeUndoPlan.requireUnambiguousVfsPath(filePath);
         Path path = Path.of(filePath);
         byte[] diskSnapshot = readDiskSnapshot(path);
         VirtualFile file = LocalFileSystem.getInstance().refreshAndFindFileByPath(WslPathUtil.toVfsPath(filePath));
@@ -379,12 +380,14 @@ public class UndoFileHandler extends BaseMessageHandler {
             JsonObject op = element.getAsJsonObject();
             if (op.has("moveFrom") && !op.get("moveFrom").isJsonNull()) {
                 String source = op.get("moveFrom").getAsString();
+                FileChangeUndoPlan.requireUnambiguousVfsPath(source);
                 if (!this.isValidFilePath(source)) {
                     throw new IllegalArgumentException("Rename source is outside the project directory");
                 }
             }
         }
         Path currentPath = Path.of(this.resolveFilePath(filePath));
+        FileChangeUndoPlan.requireUnambiguousVfsPath(currentPath.toString());
         byte[] diskSnapshot = readDiskSnapshot(currentPath);
         VirtualFile file = diskSnapshot == null ? null : LocalFileSystem.getInstance().refreshAndFindFileByPath(WslPathUtil.toVfsPath(currentPath.toString()));
         if (file != null) {
