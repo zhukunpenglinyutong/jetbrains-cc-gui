@@ -6,6 +6,7 @@
 import { spawn } from 'child_process';
 import { MCP_TOOLS_TIMEOUT, createSafeEnv, STDIO_TOOLS_MAX_LINE_LENGTH } from './config.js';
 import { log } from './logger.js';
+import { errorFields } from './mcp-errors.js';
 import { validateCommand } from './command-validator.js';
 import { safeKillProcess } from './process-manager.js';
 import { MCP_PROTOCOL_VERSION, MCP_CLIENT_INFO } from './mcp-protocol.js';
@@ -24,7 +25,6 @@ export async function getStdioServerTools(serverName, serverConfig) {
   return new Promise((resolve) => {
     let resolved = false;
     let child = null;
-    let stderrBuffer = '';
 
     const result = {
       name: serverName,
@@ -36,7 +36,7 @@ export async function getStdioServerTools(serverName, serverConfig) {
     const args = serverConfig.args || [];
 
     if (!command) {
-      result.error = 'No command specified';
+      Object.assign(result, errorFields('invalid_config'));
       resolve(result);
       return;
     }
@@ -49,7 +49,7 @@ export async function getStdioServerTools(serverName, serverConfig) {
     }
 
     log('info', '[MCP Tools] Getting tools for STDIO server:', serverName);
-    log('debug', '[MCP Tools] Command:', command, 'Args:', args.length ? args.join(' ') : '(none)');
+    log('debug', '[MCP Tools] Command:', command, 'Args:', args.length);
 
     // State machine: 0=uninitialized, 1=awaiting initialize response, 2=initialized, 3=awaiting tools/list response
     const state = {
@@ -57,17 +57,17 @@ export async function getStdioServerTools(serverName, serverConfig) {
       buffer: ''
     };
 
-    const finalize = (tools = null, error = null) => {
+    const finalize = (tools = null, errorCode = null) => {
       if (resolved) return;
       resolved = true;
       clearTimeout(timeoutId);
       if (tools) result.tools = tools;
-      result.error = error;
+      if (errorCode) Object.assign(result, errorFields(errorCode));
       if (child) {
         safeKillProcess(child, serverName);
       }
-      if (error) {
-        log('error', '[MCP Tools] ' + serverName + ' failed:', error);
+      if (errorCode) {
+        log('error', '[MCP Tools] ' + serverName + ' failed:', errorCode);
       } else {
         log('info', '[MCP Tools] ' + serverName + ' completed:', (tools ? tools.length : 0) + ' tools');
       }
@@ -76,7 +76,7 @@ export async function getStdioServerTools(serverName, serverConfig) {
 
     // Apply the configured timeout
     const timeoutId = setTimeout(() => {
-      finalize(null, `Timeout after ${MCP_TOOLS_TIMEOUT / 1000}s`);
+      finalize(null, 'timeout');
     }, MCP_TOOLS_TIMEOUT);
 
     try {
@@ -99,7 +99,8 @@ export async function getStdioServerTools(serverName, serverConfig) {
       child = spawn(prepared.command, prepared.args, spawnOptions);
       log('info', '[MCP Tools] Spawned process PID:', child.pid);
     } catch (spawnError) {
-      finalize(null, 'Failed to spawn process: ' + spawnError.message);
+      log('error', '[MCP Tools] ' + serverName + ' spawn error:', spawnError.code || spawnError.name);
+      finalize(null, 'process_failed');
       return;
     }
 
@@ -113,7 +114,7 @@ export async function getStdioServerTools(serverName, serverConfig) {
       for (const line of lines) {
         if (!line.trim() || line.length > STDIO_TOOLS_MAX_LINE_LENGTH) continue;
 
-        log('debug', '[MCP Tools] ' + serverName + ' stdout:', line.substring(0, 100));
+        log('debug', '[MCP Tools] ' + serverName + ' stdout line length:', line.length);
 
         try {
           const response = JSON.parse(line);
@@ -121,7 +122,7 @@ export async function getStdioServerTools(serverName, serverConfig) {
           // Phase 1: Received initialize response (id=1)
           if (state.step === 1 && response.id === 1) {
             if (response.error) {
-              finalize(null, 'Initialize error: ' + (response.error.message || JSON.stringify(response.error)));
+              finalize(null, 'server_error');
               return;
             }
             if (response.result) {
@@ -152,7 +153,7 @@ export async function getStdioServerTools(serverName, serverConfig) {
           // Phase 3: Received tools/list response (id=2)
           else if (state.step === 3 && response.id === 2) {
             if (response.error) {
-              finalize(null, 'Tools/list error: ' + (response.error.message || JSON.stringify(response.error)));
+              finalize(null, 'server_error');
               return;
             }
             if (response.result) {
@@ -168,7 +169,7 @@ export async function getStdioServerTools(serverName, serverConfig) {
           }
           // Handle other error responses
           else if (response.error) {
-            finalize(null, 'Server error: ' + (response.error.message || JSON.stringify(response.error)));
+            finalize(null, 'server_error');
             return;
           }
         } catch (parseError) {
@@ -177,28 +178,17 @@ export async function getStdioServerTools(serverName, serverConfig) {
       }
     });
 
-    // Handle stderr - used for debugging
-    child.stderr.on('data', (data) => {
-      stderrBuffer += data.toString();
-      // Keep only the last 500 characters of error output
-      if (stderrBuffer.length > 500) {
-        stderrBuffer = stderrBuffer.substring(stderrBuffer.length - 500);
-      }
-    });
+    // Drain stderr so that a full pipe cannot block the server
+    child.stderr.resume();
 
     child.on('error', (error) => {
-      log('error', '[MCP Tools] ' + serverName + ' process error:', error.message);
-      finalize(null, 'Process error: ' + error.message);
+      log('error', '[MCP Tools] ' + serverName + ' process error:', error.code || error.name);
+      finalize(null, 'process_failed');
     });
 
     child.on('close', (code) => {
       log('debug', '[MCP Tools] ' + serverName + ' process closed with code:', code);
-      if (!resolved) {
-        const errorMsg = code !== 0
-          ? 'Process exited with code ' + code + (stderrBuffer ? '. stderr: ' + stderrBuffer.substring(0, 200) : '')
-          : 'Process closed without response';
-        finalize(null, errorMsg);
-      }
+      finalize(null, 'process_failed');
     });
 
     // Send the initialize request
@@ -219,10 +209,11 @@ export async function getStdioServerTools(serverName, serverConfig) {
           child.stdin.write(initRequest);
           state.step = 1;
         } catch (writeError) {
-          finalize(null, 'Failed to write initialize request: ' + writeError.message);
+          log('error', '[MCP Tools] ' + serverName + ' write error:', writeError.code || writeError.name);
+          finalize(null, 'process_failed');
         }
       } else {
-        finalize(null, 'Failed to initialize stdin');
+        finalize(null, 'process_failed');
       }
     });
   });

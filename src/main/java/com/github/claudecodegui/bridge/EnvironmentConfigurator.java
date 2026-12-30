@@ -295,6 +295,7 @@ public class EnvironmentConfigurator {
             CLAUDE_SESSION_ID_ENV,
             CLAUDE_PERMISSION_SAFETY_NET_ENV,
             CODEX_INHERIT_PROXY_ENV,
+            "CLAUDE_USE_STDIN",
             ClaudeConfigDir.ENV_VAR
     };
 

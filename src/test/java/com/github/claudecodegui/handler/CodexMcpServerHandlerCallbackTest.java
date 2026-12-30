@@ -103,6 +103,15 @@ public class CodexMcpServerHandlerCallbackTest {
     }
 
     @Test
+    public void toolsKeepTheErrorCodeOfTheCatalog() throws Exception {
+        try (var fixture = new CatalogFixture()) {
+            fixture.pending.complete(JsonParser.parseString("{\"error\":\"late\",\"errorCode\":\"timeout\"}").getAsJsonObject());
+            JsonObject result = fixture.bridge.getMcpServerTools("example", null, "/project", null).get(5, TimeUnit.SECONDS);
+            assertEquals("timeout", result.get("errorCode").getAsString());
+        }
+    }
+
+    @Test
     public void currentCatalogErrorsStillSurface() {
         JsonObject failure = JsonParser.parseString("{\"error\":\"access denied\"}").getAsJsonObject();
         assertEquals("access denied", assertThrows(IllegalStateException.class,

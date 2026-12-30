@@ -6,7 +6,7 @@
 
 import type { McpServer, McpServerStatusInfo } from '../../types/mcp';
 import type { ServerToolsState, McpTool } from './types';
-import { getStatusIcon, getStatusText } from './utils';
+import { getMcpErrorText, getStatusIcon, getStatusText } from './utils';
 import { ServerToolsPanel } from './ServerToolsPanel';
 
 export interface ServerCardDetailsProps {
@@ -53,6 +53,16 @@ export function ServerCardDetails({
             {' '}{getStatusText(server, effectiveStatus, isCodexMode, t)}
           </span>
         </div>
+        {effectiveStatus === 'needs-auth' && !isCodexMode && (
+          <div className="info-row">
+            <span className="info-value">{t('mcp.needsAuthHint')}</span>
+          </div>
+        )}
+        {effectiveStatus === 'failed' && statusInfo?.error && (
+          <div className="info-row error-row">
+            <span className="info-value error-value">{getMcpErrorText(statusInfo.errorCode, t)}</span>
+          </div>
+        )}
         {statusInfo?.serverInfo && (
           <div className="info-row">
             <span className="info-label">{t('mcp.serverVersion')}:</span>

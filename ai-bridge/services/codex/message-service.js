@@ -76,7 +76,8 @@ export async function getMcpServerTools(serverId, rawServerConfig) {
       serverId,
       serverName: toolsResult?.name || serverId,
       tools,
-      error: toolsResult?.error || null
+      error: toolsResult?.error || null,
+      errorCode: toolsResult?.errorCode
     };
 
     const resultJson = JSON.stringify(result);

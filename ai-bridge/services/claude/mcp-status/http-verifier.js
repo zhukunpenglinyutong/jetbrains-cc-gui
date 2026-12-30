@@ -5,7 +5,8 @@
 
 import { MCP_HTTP_VERIFY_TIMEOUT } from './config.js';
 import { log } from './logger.js';
-import { parseSSE, MCP_PROTOCOL_VERSION, MCP_CLIENT_INFO, buildSseRequestContext } from './mcp-protocol.js';
+import { McpError, errorFields, getErrorCode } from './mcp-errors.js';
+import { parseSSE, MCP_PROTOCOL_VERSION, MCP_CLIENT_INFO, buildSseRequestContext, sanitizeUrlForLogging } from './mcp-protocol.js';
 
 /**
  * Verify the connection status of an HTTP/SSE-based MCP server
@@ -24,11 +25,10 @@ export async function verifyHttpServerStatus(serverName, serverConfig) {
   const url = serverConfig.url;
   if (!url) {
     result.status = 'failed';
-    result.error = 'No URL specified for HTTP/SSE server';
-    return result;
+    return Object.assign(result, errorFields('invalid_config'));
   }
 
-  log('info', '[MCP Verify] Verifying HTTP/SSE server:', serverName, 'URL:', url);
+  log('info', '[MCP Verify] Verifying HTTP/SSE server:', serverName, 'URL:', sanitizeUrlForLogging(url));
 
   // Create an abort controller with timeout
   const controller = new AbortController();
@@ -58,11 +58,7 @@ export async function verifyHttpServerStatus(serverName, serverConfig) {
       signal: controller.signal
     });
 
-    clearTimeout(timeoutId);
-
-    if (!response.ok) {
-      throw new Error('HTTP ' + response.status + ': ' + response.statusText);
-    }
+    if (!response.ok) throw new McpError(`http_${response.status}`);
 
     const responseText = await response.text();
 
@@ -73,16 +69,10 @@ export async function verifyHttpServerStatus(serverName, serverConfig) {
       data = events[0].data;
     } else {
       // Fall back to JSON parsing
-      try {
-        data = JSON.parse(responseText);
-      } catch (parseError) {
-        throw new Error('Failed to parse response: ' + parseError.message);
-      }
+      data = JSON.parse(responseText);
     }
 
-    if (data.error) {
-      throw new Error('Server error: ' + (data.error.message || JSON.stringify(data.error)));
-    }
+    if (data.error) throw new McpError('server_error');
 
     // Check for serverInfo (some servers include it)
     if (data.result && data.result.serverInfo) {
@@ -98,16 +88,12 @@ export async function verifyHttpServerStatus(serverName, serverConfig) {
     }
 
   } catch (error) {
+    result.status = 'failed';
+    Object.assign(result, errorFields(getErrorCode(error)));
+    log('debug', `[MCP Verify] HTTP/SSE server failed: ${serverName}`, result.errorCode, error.cause?.code ?? '');
+  } finally {
     clearTimeout(timeoutId);
-    if (error.name === 'AbortError') {
-      result.status = 'pending';
-      result.error = 'Connection timeout';
-      log('debug', `[MCP Verify] HTTP/SSE server timeout: ${serverName}`);
-    } else {
-      result.status = 'failed';
-      result.error = error.message;
-      log('debug', `[MCP Verify] HTTP/SSE server failed: ${serverName}`, error.message);
-    }
+    controller.abort();
   }
 
   return result;

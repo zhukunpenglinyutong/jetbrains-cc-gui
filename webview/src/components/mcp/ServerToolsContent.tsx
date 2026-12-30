@@ -4,6 +4,7 @@
  */
 
 import type { ServerToolsState, McpTool } from './types';
+import { getMcpErrorText } from './utils';
 import { ServerToolList } from './ServerToolList';
 
 const WARNING_HEADER_STYLE: React.CSSProperties = { color: 'var(--color-warning)' };
@@ -39,7 +40,7 @@ export function ServerToolsContent({
           <div className="sidebar-section-header" style={WARNING_HEADER_STYLE}>
             {t('mcp.loadFailed')}
           </div>
-          <div className="mcp-load-error-detail">{visibleToolsInfo.error}</div>
+          <div className="mcp-load-error-detail">{getMcpErrorText(visibleToolsInfo.error, t)}</div>
         </>
       )}
 

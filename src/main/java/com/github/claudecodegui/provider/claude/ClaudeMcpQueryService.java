@@ -61,28 +61,41 @@ class ClaudeMcpQueryService {
      * The caller decides {@code projectTrusted} on the IDE's form of {@code cwd}, which is
      * already in the form Node runs in.
      */
-    static JsonObject buildStatusInput(String cwd, boolean projectTrusted) {
+    static JsonObject buildStatusInput(String cwd, boolean projectTrusted, JsonArray sessionStatuses) {
         JsonObject stdinInput = new JsonObject();
         stdinInput.addProperty("cwd", cwd != null ? cwd : "");
         stdinInput.addProperty("projectTrusted", projectTrusted);
+        stdinInput.add("sessionStatuses", sessionStatuses);
         return stdinInput;
     }
 
-    static JsonObject buildToolsInput(String serverId, String cwd, boolean projectTrusted) {
+    static JsonObject buildToolsInput(
+            String serverId, String cwd, boolean projectTrusted, JsonArray sessionStatuses) {
         JsonObject stdinInput = new JsonObject();
         stdinInput.addProperty("serverId", serverId != null ? serverId : "");
         if (cwd != null && !cwd.isEmpty()) {
             stdinInput.addProperty("cwd", cwd);
         }
         stdinInput.addProperty("projectTrusted", projectTrusted);
+        stdinInput.add("sessionStatuses", sessionStatuses);
         return stdinInput;
     }
 
-    CompletableFuture<List<JsonObject>> getMcpServerStatus(String cwd, boolean projectTrusted) {
+    /** Read the list out of the daemon's answer; empty when the daemon does not know the command. */
+    static JsonArray readSessionStatuses(JsonObject response) {
+        if (response.get("result") instanceof JsonObject result
+                && result.get("statuses") instanceof JsonArray statuses) {
+            return statuses;
+        }
+        return new JsonArray();
+    }
+
+    CompletableFuture<List<JsonObject>> getMcpServerStatus(
+            String cwd, boolean projectTrusted, JsonArray sessionStatuses) {
         return CompletableFuture.supplyAsync(() -> {
             log.info("[McpStatus] Starting getMcpServerStatus, cwd=" + cwd);
 
-            JsonObject stdinInput = buildStatusInput(cwd, projectTrusted);
+            JsonObject stdinInput = buildStatusInput(cwd, projectTrusted, sessionStatuses);
 
             MarkerResult result = executeMarkerQuery(
                     MCP_STATUS_CHANNEL_ID,
@@ -144,11 +157,12 @@ class ClaudeMcpQueryService {
         });
     }
 
-    CompletableFuture<JsonObject> getMcpServerTools(String serverId, String cwd, boolean projectTrusted) {
+    CompletableFuture<JsonObject> getMcpServerTools(
+            String serverId, String cwd, boolean projectTrusted, JsonArray sessionStatuses) {
         return CompletableFuture.supplyAsync(() -> {
             log.info("[McpTools] Starting getMcpServerTools, serverId=" + serverId + ", cwd=" + cwd);
 
-            JsonObject stdinInput = buildToolsInput(serverId, cwd, projectTrusted);
+            JsonObject stdinInput = buildToolsInput(serverId, cwd, projectTrusted, sessionStatuses);
 
             MarkerResult result = executeMarkerQuery(
                     MCP_TOOLS_CHANNEL_ID,

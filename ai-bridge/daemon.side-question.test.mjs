@@ -16,11 +16,14 @@ test('daemon answers claude.askSideQuestion while a claude.send turn is still ac
   const packageDir = join(fixtureHome, '.codemoss/dependencies/claude-sdk/node_modules/@anthropic-ai/claude-agent-sdk');
   mkdirSync(packageDir, { recursive: true });
   writeFileSync(join(fixtureHome, '.codemoss/config.json'), JSON.stringify({ claude: { current: '__cli_login__', providers: {} } }));
+  const docs = { type: 'http', url: 'https://mcp.example.test/mcp' };
+  writeFileSync(join(fixtureHome, '.claude.json'), JSON.stringify({ mcpServers: { docs } }));
   writeFileSync(join(packageDir, 'package.json'), JSON.stringify({ type: 'module', main: 'sdk.mjs', version: '0.3.347' }));
   writeFileSync(join(packageDir, 'sdk.mjs'), `
     import { createScriptedQuery } from ${JSON.stringify(fakeQueryUrl)};
     export function query(args) {
       const query = createScriptedQuery(args);
+      query.mcpServerStatus = async () => [{ name: 'docs', status: 'connected', config: ${JSON.stringify(docs)} }];
       query.askSideQuestion = async (question, options) => {
         if (question === 'wait') {
           console.log('[TEST_SIDE_WAITING]');
@@ -106,6 +109,12 @@ test('daemon answers claude.askSideQuestion while a claude.send turn is still ac
     });
     assert.equal(messages.some((message) => message.id === 'send' && message.done), false,
       'answering a side question must not finish or disturb the main turn');
+
+    write({ id: 'mcp', method: 'claude.getSessionMcpStatuses', params: { cwd: fixtureHome, projectTrusted: true } });
+    const mcp = await waitFor((message) => message.id === 'mcp' && message.done);
+    assert.deepEqual(mcp.result, { statuses: [{ name: 'docs', status: 'connected' }] });
+    assert.equal(messages.some((message) => message.id === 'send' && message.done), false,
+      'reading the MCP state must not wait for the main turn');
 
     write({
       id: 'waiting', method: 'claude.askSideQuestion',

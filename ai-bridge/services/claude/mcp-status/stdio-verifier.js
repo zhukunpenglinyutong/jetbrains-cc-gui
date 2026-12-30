@@ -6,6 +6,7 @@
 import { spawn } from 'child_process';
 import { MCP_STDIO_VERIFY_TIMEOUT, createSafeEnv } from './config.js';
 import { log } from './logger.js';
+import { errorFields } from './mcp-errors.js';
 import { validateCommand } from './command-validator.js';
 import { safeKillProcess, createProcessHandlers, sendInitializeRequest } from './process-manager.js';
 import { prepareStdioLaunch, resolveWindowsCommand } from './process-launcher.js';
@@ -35,7 +36,7 @@ export async function verifyStdioServerStatus(serverName, serverConfig) {
     // Check if a command is specified
     if (!command) {
       result.status = 'failed';
-      result.error = 'No command specified';
+      Object.assign(result, errorFields('invalid_config'));
       resolve(result);
       return;
     }
@@ -51,14 +52,14 @@ export async function verifyStdioServerStatus(serverName, serverConfig) {
     log('debug', 'Full command args:', args.length, 'arguments');
 
     // Finalization handler
-    const finalize = (status, serverInfo = null, error = null) => {
+    const finalize = (status, serverInfo = null, errorCode = null) => {
       if (resolved) return;
       resolved = true;
       clearTimeout(timeoutId);
       result.status = status;
       result.serverInfo = serverInfo;
-      if (error) {
-        result.error = error;
+      if (errorCode) {
+        Object.assign(result, errorFields(errorCode));
       }
       safeKillProcess(child, serverName);
       resolve(result);
@@ -67,7 +68,7 @@ export async function verifyStdioServerStatus(serverName, serverConfig) {
     // Set timeout - use the STDIO-specific timeout
     const timeoutId = setTimeout(() => {
       log('debug', `Timeout for ${serverName} after ${MCP_STDIO_VERIFY_TIMEOUT}ms`);
-      finalize('pending');
+      finalize('failed', null, 'timeout');
     }, MCP_STDIO_VERIFY_TIMEOUT);
 
     // Attempt to spawn the process
@@ -90,10 +91,10 @@ export async function verifyStdioServerStatus(serverName, serverConfig) {
 
       child = spawn(prepared.command, prepared.args, spawnOptions);
     } catch (spawnError) {
-      log('debug', `Failed to spawn process for ${serverName}:`, spawnError.message);
+      log('debug', `Failed to spawn process for ${serverName}:`, spawnError.code || spawnError.name);
       clearTimeout(timeoutId);
       result.status = 'failed';
-      result.error = spawnError.message;
+      Object.assign(result, errorFields('process_failed'));
       resolve(result);
       return;
     }
@@ -107,7 +108,8 @@ export async function verifyStdioServerStatus(serverName, serverConfig) {
 
     // Bind event listeners
     child.stdout.on('data', handlers.stdout.onData);
-    child.stderr.on('data', handlers.stderr.onData);
+    // Drain stderr so that a full pipe cannot block the server
+    child.stderr.resume();
     child.on('error', handlers.onError);
     child.on('close', (code) => {
       if (!resolved) {

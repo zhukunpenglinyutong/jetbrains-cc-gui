@@ -146,6 +146,8 @@ export interface McpServerStatusInfo {
   };
   /** Error message (available on connection failure) */
   error?: string;
+  /** Stable failure code; the UI shows the localized text for it */
+  errorCode?: string;
 }
 
 /**

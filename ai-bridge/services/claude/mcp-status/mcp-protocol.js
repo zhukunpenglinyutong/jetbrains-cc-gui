@@ -107,22 +107,15 @@ export function resolveSseEndpointUrl(endpointUrl, sseUrl) {
 }
 
 /**
- * Sanitize a URL for safe logging by redacting sensitive query parameters.
+ * Reduce a URL to its origin for logging; user info, path and query may all carry credentials.
  * @param {string} url - Original URL
  * @returns {string} URL safe for logging
  */
 export function sanitizeUrlForLogging(url) {
   try {
-    const urlObj = new URL(url);
-    const sensitiveKeys = new Set(['authorization', 'token', 'key', 'secret', 'api_key', 'apikey', 'password']);
-    for (const [key] of urlObj.searchParams) {
-      if (sensitiveKeys.has(key.toLowerCase())) {
-        urlObj.searchParams.set(key, '[REDACTED]');
-      }
-    }
-    return urlObj.toString();
+    return new URL(url).origin;
   } catch {
-    return url;
+    return '[invalid URL]';
   }
 }
 
@@ -172,6 +165,16 @@ export function buildSseRequestContext(url, serverConfig) {
   }
 
   return { fetchUrl, headers };
+}
+
+/**
+ * Whether the user configured the server's Authorization header or URL parameter.
+ * @param {Object} serverConfig - Server configuration
+ * @returns {boolean}
+ */
+export function hasExplicitAuthorization(serverConfig) {
+  const { headers } = buildSseRequestContext(serverConfig.url, serverConfig);
+  return Object.keys(headers).some((key) => key.toLowerCase() === 'authorization');
 }
 
 /**
@@ -262,6 +265,7 @@ export async function waitForSseEvent(reader, decoder, bufferRef, predicate, sig
     }
   }
 
+  signal.throwIfAborted();
   throw new Error('Stream ended without matching event');
 }
 
@@ -278,9 +282,7 @@ export function extractJsonRpcData(event, context = 'SSE response') {
   try {
     return JSON.parse(event.data);
   } catch {
-    throw new Error(
-      'Failed to parse ' + context + ': ' + String(event.data).slice(0, 200)
-    );
+    throw new Error('Failed to parse ' + context);
   }
 }
 

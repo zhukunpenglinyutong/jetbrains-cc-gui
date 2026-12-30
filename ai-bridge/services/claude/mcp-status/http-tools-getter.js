@@ -4,6 +4,7 @@
  */
 
 import { log } from './logger.js';
+import { McpError, errorFields, getErrorCode } from './mcp-errors.js';
 import { parseSSE } from './mcp-protocol.js';
 
 /**
@@ -23,8 +24,7 @@ export async function getHttpServerTools(serverName, serverConfig) {
 
   const url = serverConfig.url;
   if (!url) {
-    result.error = 'No URL specified for HTTP/SSE server';
-    return result;
+    return Object.assign(result, errorFields('invalid_config'));
   }
 
   log('info', '[MCP Tools] Starting tools fetch for HTTP/SSE server:', serverName);
@@ -74,7 +74,6 @@ export async function getHttpServerTools(serverName, serverConfig) {
     const headers = { ...baseHeaders };
     if (sessionId) {
       headers['Mcp-Session-Id'] = sessionId;
-      log('debug', '[MCP Tools] Including session ID:', sessionId);
     }
 
     log('info', '[MCP Tools] ' + serverName + ' sending ' + method + ' request (id: ' + id + ')');
@@ -92,78 +91,51 @@ export async function getHttpServerTools(serverName, serverConfig) {
         signal: controller.signal
       });
 
-      clearTimeout(timeoutId);
-
       if (!response.ok) {
         // 404 or 405 may indicate a legacy SSE transport that needs special handling
         if (response.status === 404 || response.status === 405) {
           log('warn', '[MCP Tools] Server returned ' + response.status + ', may be using legacy SSE transport');
         }
-        throw new Error('HTTP ' + response.status + ': ' + response.statusText);
+        throw new McpError(`http_${response.status}`);
       }
 
       // Extract session ID from response headers
       const responseSessionId = response.headers.get('Mcp-Session-Id');
       if (responseSessionId && !sessionId) {
         sessionId = responseSessionId;
-        log('info', '[MCP Tools] Received session ID:', sessionId);
+        log('info', '[MCP Tools] Received session ID');
       }
 
       const responseText = await response.text();
 
-      // Try to parse as SSE first
+      // Try to parse as SSE first, then fall back to JSON
       const events = parseSSE(responseText);
-      if (events.length > 0 && events[0].data) {
-        const data = events[0].data;
+      const data = events[0]?.data || JSON.parse(responseText);
 
-        if (data.error) {
-          // Retry on session-related errors
-          if (data.error.code === -32600 || data.error.message?.includes('session')) {
-            if (retryCount < 2) {
-              log('warn', '[MCP Tools] Session error, retrying...');
-              await new Promise(resolve => setTimeout(resolve, 500 * (retryCount + 1)));
-              return sendRequest(method, params, retryCount + 1);
-            }
+      if (data.error) {
+        // Retry on session-related errors
+        if (data.error.code === -32600 || data.error.message?.includes('session')) {
+          if (retryCount < 2) {
+            log('warn', '[MCP Tools] Session error, retrying...');
+            await new Promise(resolve => setTimeout(resolve, 500 * (retryCount + 1)));
+            return sendRequest(method, params, retryCount + 1);
           }
-          throw new Error('Server error: ' + (data.error.message || JSON.stringify(data.error)));
         }
-
-        return data;
+        throw new McpError('server_error');
       }
 
-      // Fall back to JSON parsing
-      try {
-        const data = JSON.parse(responseText);
-
-        if (data.error) {
-          // Retry on session-related errors
-          if (data.error.code === -32600 || data.error.message?.includes('session')) {
-            if (retryCount < 2) {
-              log('warn', '[MCP Tools] Session error, retrying...');
-              await new Promise(resolve => setTimeout(resolve, 500 * (retryCount + 1)));
-              return sendRequest(method, params, retryCount + 1);
-            }
-          }
-          throw new Error('Server error: ' + (data.error.message || JSON.stringify(data.error)));
-        }
-
-        return data;
-      } catch (parseError) {
-        throw new Error('Failed to parse response: ' + parseError.message);
-      }
+      return data;
     } catch (error) {
-      clearTimeout(timeoutId);
-      if (error.name === 'AbortError') {
-        throw new Error('Request timeout after ' + timeoutMs + 'ms');
-      }
       // Retry on network errors
-      if ((error.message.includes('ECONNREFUSED') || error.message.includes('fetch failed')) && retryCount < 2) {
-        log('warn', '[MCP Tools] Network error, retrying...', error.message);
+      if (error.message.includes('fetch failed') && retryCount < 2) {
+        log('warn', '[MCP Tools] Network error, retrying...', error.cause?.code ?? '');
         await new Promise(resolve => setTimeout(resolve, 1000 * (retryCount + 1)));
         return sendRequest(method, params, retryCount + 1);
       }
-      log('error', '[MCP Tools] ' + serverName + ' request failed:', error.message);
       throw error;
+    } finally {
+      clearTimeout(timeoutId);
+      controller.abort();
     }
   };
 
@@ -175,31 +147,20 @@ export async function getHttpServerTools(serverName, serverConfig) {
       clientInfo: { name: 'codemoss-ide', version: '1.0.0' }
     });
 
-    if (!initResponse.result) {
-      throw new Error('Invalid initialize response: missing result');
-    }
+    if (!initResponse.result) throw new McpError('invalid_response');
 
     log('info', '[MCP Tools] ' + serverName + ' initialized successfully');
-
-    // If we have a session ID, the session is now established and subsequent requests will reuse it
-    if (sessionId) {
-      log('info', '[MCP Tools] Using session:', sessionId);
-    }
 
     // Send the tools/list request (now includes the session ID)
     const toolsResponse = await sendRequest('tools/list', {});
 
-    if (toolsResponse.result && toolsResponse.result.tools) {
-      const tools = toolsResponse.result.tools;
-      log('info', '[MCP Tools] ' + serverName + ' received tools/list response: ' + tools.length + ' tools');
-      result.tools = tools;
-    } else {
-      result.tools = [];
-    }
+    if (!Array.isArray(toolsResponse.result?.tools)) throw new McpError('invalid_response');
+    result.tools = toolsResponse.result.tools;
+    log('info', '[MCP Tools] ' + serverName + ' received tools/list response: ' + result.tools.length + ' tools');
 
   } catch (error) {
-    log('error', '[MCP Tools] ' + serverName + ' failed:', error.message);
-    result.error = error.message;
+    Object.assign(result, errorFields(getErrorCode(error)));
+    log('error', '[MCP Tools] ' + serverName + ' failed:', result.errorCode, error.cause?.code ?? '');
   }
 
   return result;

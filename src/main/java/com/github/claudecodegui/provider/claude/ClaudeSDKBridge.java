@@ -565,14 +565,15 @@ public class ClaudeSDKBridge extends BaseSDKBridge {
      */
     public CompletableFuture<List<JsonObject>> getMcpServerStatus(String cwd) {
         ClaudeRequestParamsBuilder.RequestCwd requestCwd = resolveRequestCwd(cwd);
-        return mcpQueryService.getMcpServerStatus(requestCwd.nodeCwd(), requestCwd.projectTrusted());
+        return getSessionMcpStatuses(requestCwd).thenCompose(sessionStatuses -> mcpQueryService.getMcpServerStatus(
+                requestCwd.nodeCwd(), requestCwd.projectTrusted(), sessionStatuses));
     }
 
     /**
      * Get MCP server tools list.
      */
     public CompletableFuture<JsonObject> getMcpServerTools(String serverId) {
-        return mcpQueryService.getMcpServerTools(serverId, null, false);
+        return mcpQueryService.getMcpServerTools(serverId, null, false, new JsonArray());
     }
 
     /**
@@ -580,7 +581,48 @@ public class ClaudeSDKBridge extends BaseSDKBridge {
      */
     public CompletableFuture<JsonObject> getMcpServerTools(String serverId, String cwd) {
         ClaudeRequestParamsBuilder.RequestCwd requestCwd = resolveRequestCwd(cwd);
-        return mcpQueryService.getMcpServerTools(serverId, requestCwd.nodeCwd(), requestCwd.projectTrusted());
+        return getSessionMcpStatuses(requestCwd).thenCompose(sessionStatuses -> mcpQueryService.getMcpServerTools(
+                serverId, requestCwd.nodeCwd(), requestCwd.projectTrusted(), sessionStatuses));
+    }
+
+    /**
+     * MCP state that the project's running chat sessions already have, or an empty list.
+     * Starts neither the daemon nor a session, so a refresh connects to nothing new.
+     */
+    private CompletableFuture<JsonArray> getSessionMcpStatuses(ClaudeRequestParamsBuilder.RequestCwd requestCwd) {
+        DaemonBridge db = this.daemonCoordinator.getCurrentDaemonBridge();
+        if (db == null || !db.isAlive()) {
+            return CompletableFuture.completedFuture(new JsonArray());
+        }
+
+        JsonObject params = new JsonObject();
+        params.addProperty("cwd", requestCwd.nodeCwd());
+        params.addProperty("projectTrusted", requestCwd.projectTrusted());
+
+        CompletableFuture<JsonArray> statuses = new CompletableFuture<>();
+        DaemonBridge.DaemonOutputCallback callback = new DaemonBridge.DaemonOutputCallback() {
+            @Override
+            public void onLine(String line) { }
+            @Override
+            public void onStderr(String text) { }
+            @Override
+            public void onResult(JsonObject response) {
+                statuses.complete(ClaudeMcpQueryService.readSessionStatuses(response));
+            }
+            @Override
+            public void onError(String error) {
+                statuses.complete(new JsonArray());
+            }
+            @Override
+            public void onComplete(boolean success) {
+                statuses.complete(new JsonArray());
+            }
+        };
+        db.sendCommandToRunning("claude.getSessionMcpStatuses", params, callback).exceptionally(ex -> {
+            statuses.complete(new JsonArray());
+            return false;
+        });
+        return statuses.completeOnTimeout(new JsonArray(), 5, TimeUnit.SECONDS);
     }
 
     // ============================================================================

@@ -7,6 +7,7 @@ import {
 } from '../services/claude/persistent-query-service.js';
 import { isSteerCapable } from '../services/claude/steer-service.js';
 import { getRuntimeForSession, getActiveTurnRuntime } from '../services/claude/runtime-registry.js';
+import { getSessionMcpStatuses } from '../services/claude/mcp-status/session-status.js';
 import { regenerateSessionTitle } from '../services/session-title-service.js';
 
 // Dispatch synchronously. In particular, queued sends must be marked as
@@ -32,9 +33,20 @@ export function dispatchClaudeControl(request, context) {
     case 'claude.askSideQuestion':
       askSideQuestion(request, context);
       return true;
+    case 'claude.getSessionMcpStatuses':
+      sessionMcpStatuses(request, context);
+      return true;
     default:
       return false;
   }
+}
+
+// Read-only and bypasses the queue, so the settings page does not wait for a running turn.
+function sessionMcpStatuses(request, { writeRawLine }) {
+  const { cwd, projectTrusted } = request.params || {};
+  getSessionMcpStatuses(cwd, projectTrusted === true)
+    .then((statuses) => writeRawLine({ id: request.id || '0', done: true, success: true, result: { statuses } }))
+    .catch((error) => writeRawLine({ id: request.id || '0', done: true, success: false, error: error.name }));
 }
 
 // Native workflows can outlive the send request. Stop must still reach the

@@ -11,6 +11,7 @@
 
 import { MCP_SSE_TOOLS_TIMEOUT } from './config.js';
 import { log } from './logger.js';
+import { McpError, errorFields, getErrorCode } from './mcp-errors.js';
 import {
   MCP_PROTOCOL_VERSION,
   MCP_CLIENT_INFO,
@@ -38,7 +39,7 @@ export async function getSseServerTools(serverName, serverConfig) {
 
   const url = serverConfig.url;
   if (!url) {
-    return { ...result, error: 'No URL specified for SSE server' };
+    return { ...result, ...errorFields('invalid_config') };
   }
 
   log('info', '[MCP Tools] Starting SSE tools fetch for:', serverName,
@@ -59,7 +60,7 @@ export async function getSseServerTools(serverName, serverConfig) {
     });
 
     if (!sseResponse.ok) {
-      throw new Error('SSE connection failed: HTTP ' + sseResponse.status);
+      throw new McpError(`http_${sseResponse.status}`);
     }
     if (!sseResponse.body) {
       throw new Error('SSE response has no readable body');
@@ -79,7 +80,7 @@ export async function getSseServerTools(serverName, serverConfig) {
     const rawEndpoint = typeof endpointEvent.data === 'string'
       ? endpointEvent.data : String(endpointEvent.data);
     const messageEndpoint = resolveSseEndpointUrl(rawEndpoint, url);
-    log('info', '[MCP Tools] SSE endpoint discovered:', messageEndpoint);
+    log('info', '[MCP Tools] SSE endpoint discovered:', serverName);
 
     // Step 3: Send initialize request
     let requestId = 0;
@@ -97,13 +98,8 @@ export async function getSseServerTools(serverName, serverConfig) {
       reader, decoder, bufferRef, controller.signal
     );
 
-    if (initResult?.error) {
-      throw new Error('Initialize error: ' +
-        (initResult.error.message || JSON.stringify(initResult.error)));
-    }
-    if (!initResult?.result) {
-      throw new Error('Invalid initialize response: ' + JSON.stringify(initResult));
-    }
+    if (initResult?.error) throw new McpError('server_error');
+    if (!initResult?.result) throw new McpError('invalid_response');
 
     log('info', '[MCP Tools] SSE server initialized:', serverName);
 
@@ -131,20 +127,14 @@ export async function getSseServerTools(serverName, serverConfig) {
       reader, decoder, bufferRef, controller.signal
     );
 
-    if (toolsResult?.result?.tools) {
-      result.tools = toolsResult.result.tools;
-      log('info', '[MCP Tools] SSE server', serverName,
-        'returned', result.tools.length, 'tools');
-    }
+    if (toolsResult?.error) throw new McpError('server_error');
+    if (!Array.isArray(toolsResult?.result?.tools)) throw new McpError('invalid_response');
+    result.tools = toolsResult.result.tools;
+    log('info', '[MCP Tools] SSE server', serverName,
+      'returned', result.tools.length, 'tools');
   } catch (error) {
-    if (error?.name === 'AbortError') {
-      log('debug', '[MCP Tools] SSE server timeout:', serverName);
-      result.error = 'Connection timeout';
-    } else {
-      const errorMsg = error?.message || String(error);
-      log('error', '[MCP Tools] SSE server', serverName, 'failed:', errorMsg);
-      result.error = errorMsg;
-    }
+    Object.assign(result, errorFields(getErrorCode(error)));
+    log('error', '[MCP Tools] SSE server', serverName, 'failed:', result.errorCode, error.cause?.code ?? '');
   } finally {
     clearTimeout(timeoutId);
     controller.abort();
@@ -176,7 +166,7 @@ async function sendAndReceive(endpoint, baseHeaders, body, reader, decoder, buff
   });
 
   if (!response.ok) {
-    throw new Error(body.method + ' POST failed: HTTP ' + response.status);
+    throw new McpError(`http_${response.status}`);
   }
 
   // Check if server returned JSON directly (some implementations do)

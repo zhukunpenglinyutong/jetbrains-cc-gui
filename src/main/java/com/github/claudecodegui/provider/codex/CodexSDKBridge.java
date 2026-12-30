@@ -2146,6 +2146,9 @@ public class CodexSDKBridge extends BaseSDKBridge {
             JsonArray tools = new JsonArray();
             if (catalog.has("error")) {
                 result.add("error", catalog.get("error").deepCopy());
+                if (catalog.has("errorCode")) {
+                    result.add("errorCode", catalog.get("errorCode").deepCopy());
+                }
             } else if (catalog.has("data")) {
                 boolean found = false;
                 for (JsonElement entry : catalog.getAsJsonArray("data")) {
@@ -2195,7 +2198,9 @@ public class CodexSDKBridge extends BaseSDKBridge {
                         page = this.readCodexNative("codex.getMcpStatus", channelId, cwd, threadId, params)
                                 .get(35_000L, java.util.concurrent.TimeUnit.MILLISECONDS);
                     } catch (java.util.concurrent.TimeoutException timeout) {
-                        return interactionError("Timed out reading the native MCP status");
+                        JsonObject error = interactionError("Timed out reading the native MCP status");
+                        error.addProperty("errorCode", "timeout");
+                        return error;
                     } catch (java.util.concurrent.ExecutionException failed) {
                         return interactionError(String.valueOf(
                                 failed.getCause() == null ? failed : failed.getCause()));

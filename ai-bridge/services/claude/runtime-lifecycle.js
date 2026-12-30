@@ -449,6 +449,7 @@ async function createRuntime(requestContext, callbacks) {
     sessionId: requestContext.requestedSessionId || null,
     runtimeSessionEpoch: requestContext.runtimeSessionEpoch || null,
     runtimeSignature: requestContext.runtimeSignature,
+    cwd: requestContext.options?.cwd || null,
     // Which settings this runtime's CLI loaded at spawn. The /context fast path compares it
     // with the request's trust because it reuses runtimes without building a signature.
     settingSources: [...(requestContext.options?.settingSources || [])],
