@@ -49,7 +49,7 @@ class CodexHistorySessionService {
         List<CodexHistoryReader.CodexMessage> messages = new ArrayList<>();
         Path sessionFile;
         try {
-            sessionFile = findSessionFile(sessionId, () -> false, true);
+            sessionFile = findSessionFile(sessionId, () -> false);
         } catch (IOException e) {
             LOG.error("[CodexHistoryReader] Failed to locate session file: " + e.getMessage(), e);
             return gson.toJson(messages);
@@ -82,15 +82,15 @@ class CodexHistorySessionService {
     int forEachSessionMessage(String sessionId, BooleanSupplier cancellation, boolean strict,
                               Consumer<CodexHistoryReader.CodexMessage> consumer) throws IOException {
         checkCancellation(cancellation);
-        Path sessionFile = findSessionFile(sessionId, cancellation, true);
+        Path sessionFile = findSessionFile(sessionId, cancellation);
         if (sessionFile == null) {
             throw new java.nio.file.NoSuchFileException(sessionId);
         }
         return readSessionFile(sessionFile, cancellation, strict, consumer);
     }
 
-    private int readSessionFile(Path sessionFile, BooleanSupplier cancellation, boolean strict,
-                                Consumer<CodexHistoryReader.CodexMessage> consumer) throws IOException {
+    int readSessionFile(Path sessionFile, BooleanSupplier cancellation, boolean strict,
+                        Consumer<CodexHistoryReader.CodexMessage> consumer) throws IOException {
         int messageCount = 0;
         boolean compressed = CodexRollout.compressed(sessionFile);
         try (BufferedReader reader = CodexRollout.open(sessionFile)) {
@@ -209,12 +209,7 @@ class CodexHistorySessionService {
         }
     }
 
-    Path findSessionFile(String sessionId) throws IOException {
-        // Byte-range readers need a seekable, uncompressed file.
-        return findSessionFile(sessionId, () -> false, false);
-    }
-
-    private Path findSessionFile(String sessionId, BooleanSupplier cancellation, boolean allowCompressed) throws IOException {
+    Path findSessionFile(String sessionId, BooleanSupplier cancellation) throws IOException {
         if (!Files.exists(sessionsDir)) {
             return null;
         }
@@ -222,7 +217,6 @@ class CodexHistorySessionService {
         try (Stream<Path> paths = Files.walk(sessionsDir)) {
             return paths
                     .peek(path -> checkCancellation(cancellation))
-                    .filter(path -> allowCompressed || !CodexRollout.compressed(path))
                     .filter(path -> {
                         String name = CodexRollout.plainName(path);
                         return name.equals(sessionId + ".jsonl") || name.endsWith("-" + sessionId + ".jsonl");

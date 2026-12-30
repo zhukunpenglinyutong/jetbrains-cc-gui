@@ -326,7 +326,8 @@ class CodexHistoryIndexService {
             futures.add(CompletableFuture.supplyAsync(() -> {
                 try {
                     CodexSessionLiteReader.CodexLiteSessionInfo liteInfo = this.liteReader.readSessionLite(path);
-                    if (liteInfo != null) {
+                    // The title can fit in the head while the first response_item falls just outside it.
+                    if (liteInfo != null && liteInfo.messageCount > 0) {
                         return new ReadResult(CodexHistoryMetadata.convertToSessionInfo(liteInfo), path, liteInfo.lastModified);
                     }
                     CodexHistoryReader.SessionInfo info = fallbackFullScan(path);

@@ -253,15 +253,26 @@ public class CodexHistoryReader {
     private int streamSession(String sessionId, BooleanSupplier cancellation, boolean strict,
                               Consumer<JsonObject> consumer) throws IOException {
         logSessionAccessWithoutLocalConfigAuthorization();
+        return this.sessionService().forEachSessionMessage(sessionId, cancellation, strict, protectedConsumer(sessionId, consumer));
+    }
+
+    /** A compressed rollout must be streamed from its beginning, never addressed by byte offsets. */
+    public int streamRollout(String sessionId, Path source, BooleanSupplier cancellation,
+                             Consumer<JsonObject> consumer) throws IOException {
+        return sessionService().readSessionFile(source, cancellation, false, protectedConsumer(sessionId, consumer));
+    }
+
+    private Consumer<CodexMessage> protectedConsumer(String sessionId, Consumer<JsonObject> consumer) {
         CodexHistoryPrivacy privacy = new CodexHistoryPrivacy(sessionId);
-        return this.sessionService().forEachSessionMessage(sessionId, cancellation, strict, message -> {
-            JsonObject raw = this.gson.toJsonTree(message).getAsJsonObject();
-            consumer.accept(privacy.protect(raw));
-        });
+        return message -> consumer.accept(privacy.protect(gson.toJsonTree(message).getAsJsonObject()));
     }
 
     public Path resolveSessionFile(String sessionId) throws IOException {
-        Path file = sessionService().findSessionFile(sessionId);
+        return resolveSessionFile(sessionId, () -> false);
+    }
+
+    public Path resolveSessionFile(String sessionId, BooleanSupplier cancellation) throws IOException {
+        Path file = sessionService().findSessionFile(sessionId, cancellation);
         if (file == null) {
             throw new IOException("Codex session file not found: " + sessionId);
         }

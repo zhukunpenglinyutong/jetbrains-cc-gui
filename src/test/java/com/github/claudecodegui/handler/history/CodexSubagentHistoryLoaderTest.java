@@ -1,5 +1,6 @@
 package com.github.claudecodegui.handler.history;
 
+import com.github.luben.zstd.Zstd;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 import org.junit.Assume;
@@ -34,6 +35,36 @@ public class CodexSubagentHistoryLoaderTest {
                 new CodexSubagentHistoryLoader.StatusRequest("ok", null, null)));
         assertEquals("error", rows.get(0).status());
         assertEquals("completed", rows.get(1).status());
+    }
+
+    @Test public void statusAndDetailsSurviveChildCompressionAndPlainCopyRecreation() throws Exception {
+        Path dir = temporaryFolder.newFolder().toPath();
+        Path parent = dir.resolve("rollout-parent.jsonl");
+        Path child = dir.resolve("rollout-child.jsonl");
+        writeRollout(parent, event("sub_agent_activity", "event_id", "call-1",
+                "agent_thread_id", "child", "agent_path", "/root/audit"));
+        writeRollout(child, sessionMeta("child", "parent", "/root/audit"),
+                event("task_started", "turn_id", "turn"), turnContext("turn"),
+                responseMessage("assistant", "saved reply"), event("task_complete", "turn_id", "turn"));
+        var loader = new CodexSubagentHistoryLoader(dir);
+        var requests = List.of(new CodexSubagentHistoryLoader.StatusRequest("call-1", null, null));
+        assertEquals("completed", loader.loadStatuses("parent", requests).get(0).status());
+        String transcript = Files.readString(child);
+        Files.write(dir.resolve("rollout-child.jsonl.zst"), Zstd.compress(Files.readAllBytes(child)));
+        Files.delete(child);
+        var row = loader.loadStatuses("parent", requests).get(0);
+        assertTrue(row.success());
+        assertEquals("completed", row.status());
+        assertTrue(loader.load("parent", "call-1", "audit").messages().toString().contains("saved reply"));
+
+        Files.write(dir.resolve("rollout-parent.jsonl.zst"), Zstd.compress(Files.readAllBytes(parent)));
+        Files.delete(parent);
+        var cold = new CodexSubagentHistoryLoader(dir);
+        assertEquals("completed", cold.loadStatuses("parent", requests).get(0).status());
+        assertTrue(cold.load("parent", null, "audit").completed());
+        assertTrue(cold.load("parent", "call-1", "audit").completed());
+        Files.writeString(child, transcript.replace("saved reply", "latest reply"));
+        assertTrue(cold.load("parent", "call-1", "audit").messages().toString().contains("latest reply"));
     }
 
     @Test public void failedScanDoesNotFailCachedChildren() throws Exception {

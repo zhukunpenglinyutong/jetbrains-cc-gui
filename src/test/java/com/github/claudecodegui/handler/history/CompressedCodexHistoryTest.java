@@ -2,6 +2,7 @@ package com.github.claudecodegui.handler.history;
 
 import com.github.claudecodegui.cache.SessionIndexCache;
 import com.github.claudecodegui.cache.SessionIndexManager;
+import com.github.claudecodegui.handler.core.HandlerContext;
 import com.github.claudecodegui.handler.file.FileExportHandler;
 import com.github.claudecodegui.provider.codex.CodexHistoryReader;
 import com.github.claudecodegui.provider.codex.CodexSDKBridge;
@@ -9,6 +10,7 @@ import com.github.claudecodegui.provider.codex.IsolatedCodexHistoryReader;
 import com.github.claudecodegui.util.CodexHomeResolver;
 import com.github.luben.zstd.Zstd;
 import com.google.gson.JsonElement;
+import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import org.junit.After;
 import org.junit.Before;
@@ -22,7 +24,10 @@ import java.nio.file.Path;
 import java.util.Arrays;
 import java.util.Collection;
 import java.util.List;
+import java.util.concurrent.CancellationException;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.Assert.*;
 
@@ -160,6 +165,76 @@ public class CompressedCodexHistoryTest {
         assertTrue(exporter.loadMessagesForExport("codex", SAVED, "/fixture").toString().contains("resumed answer"));
         Files.writeString(plain, "");
         assertThrows(IOException.class, () -> exporter.loadMessagesForExport("codex", SAVED, "/fixture"));
+    }
+
+    @Test public void compressedPagesMatchPlainTurnsAndCancelWithoutIndexingCompressedBytes() throws Exception {
+        Path plain = rollout(SAVED, null);
+        var reader = readers.codex();
+        try (var pages = new CodexHistoryPageIndex()) {
+            var latest = pages.read(reader, SAVED, null, 1, () -> true);
+            var earliest = pages.read(reader, SAVED, latest.fromTurn, 1, () -> true);
+            assertEquals(2, latest.totalTurns);
+            assertEquals(1, latest.fromTurn);
+            compress(plain, false);
+            try (var archived = new CodexHistoryPageIndex()) {
+                AtomicInteger checks = new AtomicInteger();
+                assertThrows(CancellationException.class, () -> archived.read(reader, SAVED, null, 1,
+                        () -> checks.incrementAndGet() < 10));
+                var last = archived.read(reader, SAVED, null, 1, () -> true);
+                var first = archived.read(reader, SAVED, last.fromTurn, 1, () -> true);
+                assertEquals(latest.messages, last.messages);
+                assertEquals(earliest.messages, first.messages);
+                assertEquals(0, first.fromTurn);
+                assertEquals(2, first.totalTurns);
+                assertFalse(first.messages.toString().contains("synthetic-secret"));
+                assertTrue(archived.spoolFiles().isEmpty());
+            }
+        }
+        assertFalse(Files.exists(plain));
+    }
+
+    @Test public void inactiveRuntimeAndMissingNativeTurnsBothRecoverFromTheArchive() throws Exception {
+        Path plain = rollout(SAVED, null);
+        compress(plain, false);
+        for (boolean inactive : List.of(true, false)) {
+            var bridge = new CodexSDKBridge() {
+                @Override public CompletableFuture<JsonObject> readCodexNative(String method, String channel,
+                        String cwd, String thread, JsonObject params) {
+                    JsonObject response = JsonParser.parseString("""
+                            {"thread":{},"messages":[],"partial":false}
+                            """).getAsJsonObject();
+                    response.getAsJsonObject("thread").addProperty("id", thread);
+                    if (inactive) response.addProperty("error", "Codex runtime access is inactive");
+                    return CompletableFuture.completedFuture(response);
+                }
+            };
+            var injector = new HistoryMessageInjector(new HandlerContext(null, null, bridge, null, null));
+            try {
+                var page = injector.readInitialCodexHistory(readers.codex(), SAVED, 0);
+                assertEquals("legacy", page.source);
+                assertEquals(2, page.totalTurns);
+                assertTrue(page.messages.toString().contains("final answer"));
+            } finally {
+                injector.invalidateCodexHistory();
+                bridge.cleanupAllProcesses();
+            }
+        }
+        assertFalse(Files.exists(plain));
+    }
+
+    @Test public void titleInHeadStillScansForResponseStartingAtTheLimit() throws Exception {
+        Path plain = rollout(SAVED, null);
+        String data = Files.readString(plain);
+        int start = data.indexOf("{\"type\":\"response_item\"");
+        String head = data.substring(0, start);
+        String padding = "{\"type\":\"padding\",\"payload\":{\"data\":\"%s\"}}\n";
+        head += padding.formatted("x".repeat(65_536 - head.length() - padding.formatted("").length()));
+        assertEquals(65_536, head.length());
+        Files.writeString(plain, head + data.substring(start));
+        compress(plain, false);
+        reloadFromDisk();
+        assertEquals(List.of(SAVED), sessionIds());
+        assertEquals(2, readers.codex().readAllSessions().get(0).messageCount);
     }
 
     @Test public void indexCanFindPromptBeyondTheCompressedHead() throws Exception {

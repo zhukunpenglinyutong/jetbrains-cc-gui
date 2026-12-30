@@ -1,6 +1,7 @@
 package com.github.claudecodegui.handler.history;
 
 import com.github.claudecodegui.provider.codex.CodexHistoryReader;
+import com.github.claudecodegui.provider.codex.CodexRollout;
 import com.github.claudecodegui.session.HistoryPrompt;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
@@ -55,8 +56,11 @@ final class CodexHistoryPageIndex implements AutoCloseable {
             throw new IllegalArgumentException("Invalid Codex history page cursor or size");
         }
         expire();
-        Path source = reader.resolveSessionFile(sessionId);
+        Path source = reader.resolveSessionFile(sessionId, () -> !active.getAsBoolean());
         Snapshot snapshot = Snapshot.read(source);
+        if (CodexRollout.compressed(source)) {
+            return readUncached(reader, sessionId, beforeTurn, pageSize, active, source, snapshot);
+        }
         Entry entry = this.entries.get(source);
         // Rebuild only if a changed ledger could reclassify a row already in the spool.
         String threadId = entry != null && entry.metadata.threadId != null ? entry.metadata.threadId : sessionId;
@@ -119,14 +123,7 @@ final class CodexHistoryPageIndex implements AutoCloseable {
             return page;
         } catch (IndexLimitException exception) {
             remove(source);
-            Snapshot beforeFallback = Snapshot.read(source);
-            HistoryMessageInjector.CodexHistoryPage page =
-                    HistoryMessageInjector.scanCodexHistoryPageUncached(reader, sessionId, beforeTurn, pageSize, active);
-            checkActive(active);
-            if (!beforeFallback.equals(Snapshot.read(source))) {
-                throw new IOException("Codex history changed while reading; retry the page");
-            }
-            return page;
+            return readUncached(reader, sessionId, beforeTurn, pageSize, active, source, Snapshot.read(source));
         } catch (IOException | RuntimeException exception) {
             // A cancelled stale request only proves its own observer went away.
             // Evict solely when indexing was interrupted mid-capture (the entry
@@ -138,6 +135,17 @@ final class CodexHistoryPageIndex implements AutoCloseable {
             }
             throw exception;
         }
+    }
+
+    private static HistoryMessageInjector.CodexHistoryPage readUncached(
+            CodexHistoryReader reader, String sessionId, Integer beforeTurn, int pageSize,
+            BooleanSupplier active, Path source, Snapshot before) throws IOException {
+        var page = HistoryMessageInjector.scanCodexHistoryPageUncached(reader, sessionId, beforeTurn, pageSize, active, source);
+        checkActive(active);
+        if (!CodexRollout.isPreferredFile(source) || !before.equals(Snapshot.read(source))) {
+            throw new IOException("Codex history changed while reading; retry the page");
+        }
+        return page;
     }
 
     private void expire() throws IOException {
