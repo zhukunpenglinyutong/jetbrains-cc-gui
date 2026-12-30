@@ -4146,6 +4146,13 @@ public class ClaudeChatWindow {
             }
 
             @Override
+            public void onActivationFrameStalled(String content) {
+                if (webviewInitializer != null) {
+                    webviewInitializer.onActivationFrameStalled(content);
+                }
+            }
+
+            @Override
             public void setSlashCommandsFetched(boolean fetched) {
                 slashCommandsFetched = fetched;
             }

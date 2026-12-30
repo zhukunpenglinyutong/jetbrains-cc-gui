@@ -159,6 +159,11 @@ public class ChatWindowDelegate {
         void setFrontendReady(boolean ready);
         void onHistoryRenderComplete(long commitEpoch);
         void onSurfaceDamageApplied(String token, String phase, boolean applied);
+        /**
+         * Frontend reports a visible tab produced no animation frame after activation.
+         */
+        default void onActivationFrameStalled(String content) {
+        }
         void setSlashCommandsFetched(boolean fetched);
         void setFetchedSlashCommandsCount(int count);
         void persistTabSessionState();
@@ -766,6 +771,9 @@ public class ChatWindowDelegate {
 
         messageDispatcher.registerHandler(new WindowEventHandler(handlerContext, new WindowEventHandler.Callback() {
             @Override public void onHeartbeat(String content) { handleHeartbeat(content); }
+            @Override public void onActivationFrameStalled(String content) {
+                host.onActivationFrameStalled(content);
+            }
             @Override public void onTabLoadingChanged(boolean loading) { updateTabLoadingState(loading); }
             @Override public void onTabStatusChanged(String statusStr) {
                 TabAnswerStatus status;

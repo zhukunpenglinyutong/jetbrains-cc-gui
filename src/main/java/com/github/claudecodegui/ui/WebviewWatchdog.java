@@ -439,6 +439,69 @@ public class WebviewWatchdog {
         return "visible".equals(lastVisibility) && lastRafAtMs > rafTrustedSinceMs;
     }
 
+    /**
+     * Next non-destructive recovery stage for a local windowed surface, or null when the
+     * replacement budget is spent.
+     */
+    FrameRecovery nextFrameRecovery() {
+        return frames.next();
+    }
+
+    /**
+     * Records a page-confirmed activation stall: the page reports itself visible and its JS
+     * thread ran the activation probe, yet no animation frame was produced since the tab
+     * became active (or since the recovery page reached readiness).
+     *
+     * @return true when the current host may act on the stall
+     */
+    boolean noteActivationFrameStalled(String content) {
+        String visibility = null;
+        try {
+            JsonObject json = new Gson().fromJson(content, JsonObject.class);
+            if (json != null && json.has("visibility") && json.get("visibility").isJsonPrimitive()) {
+                visibility = json.get("visibility").getAsString();
+            }
+        } catch (RuntimeException ignored) {
+            return false;
+        }
+        if (!"visible".equals(visibility)) {
+            return false;
+        }
+        long now = currentTimeMillis.getAsLong();
+        // The page ran the probe on its timer thread, so transport is alive even though
+        // rendering is frozen. Refresh heartbeat age so the slow watchdog does not double-recover.
+        lastReceivedHeartbeatAtMs = now;
+        lastHeartbeatAtMs = now;
+        lastVisibility = visibility;
+        boolean eligible = readyCheck.isFrontendReady()
+                && shouldMonitor(true, mainPanel.isShowing(), true)
+                && observeWindowActivation(now);
+        if (eligible) {
+            LOG.warn("[WebviewWatchdog] Page produced no frame after tab activation, "
+                    + describeHealth() + ", payload=" + content);
+        }
+        return eligible;
+    }
+
+    /**
+     * Commits one recovery stage for an activation-confirmed stall. The page already proved
+     * the stall with its own probe, so the 45-second windowed render-age rule is bypassed.
+     */
+    boolean commitActivationFrameRecovery(FrameRecovery action) {
+        long now = currentTimeMillis.getAsLong();
+        if (disposedCheck.isDisposed() || !readyCheck.isFrontendReady() || !mainPanel.isShowing()
+                || !observeWindowActivation(now) || !"visible".equals(lastVisibility)
+                || terminatedPage.get() != null || !frames.commit(action)) {
+            return false;
+        }
+        LOG.warn("[WebviewWatchdog] Recovering stalled surface after activation. action=" + action
+                + ", " + describeHealth());
+        stallCount = action == FrameRecovery.RELOAD ? 1 : 0;
+        lastRecoveryAtMs = now;
+        resetTimestamps();
+        return true;
+    }
+
     void rendererTerminated(BooleanSupplier stillCurrent) {
         // Unready pages already have a short, bounded startup recovery policy.
         if (disposedCheck.isDisposed() || !readyCheck.isFrontendReady()) { return; }
