@@ -1,32 +1,21 @@
 import type { ClaudeMessage } from '../../types';
+import { getToolBlocks } from '../../utils/rawMessage';
 import { findLatestConversationTurnStart, isCompactionRow } from '../../utils/turnScope';
 
-/**
- * Pour every tool_use_id carried by tool_result blocks inside one message's raw
- * into the supplied accumulator.
- *
- * Writing into a caller-provided Set (instead of returning a fresh one) lets
- * {@link findUnresolvedToolUseIds} fold every message into a single pass
- * without per-message intermediate allocations. A no-op when the message has
- * no usable raw or no tool_result blocks.
- */
-const harvestToolResultIdsInto = (
-  message: ClaudeMessage | undefined,
+/** A live use also protects a reused ID from being denied by an older history page. */
+export function collectToolResultIds(
+  message: Pick<ClaudeMessage, 'raw'>,
   target: Set<string>,
   protectLiveUses = false,
-): void => {
-  if (!message?.raw) return;
-  const rawObj = typeof message.raw === 'string' ? JSON.parse(message.raw) : message.raw;
-  const content = rawObj?.content ?? rawObj?.message?.content;
-  if (!Array.isArray(content)) return;
-  for (const block of content as Array<{ type?: string; tool_use_id?: string; id?: string }>) {
+): void {
+  for (const block of getToolBlocks(message.raw)) {
     if (block?.type === 'tool_result' && block.tool_use_id) {
       target.add(block.tool_use_id);
     } else if (protectLiveUses && block?.type === 'tool_use' && block.id) {
       target.add(block.id);
     }
   }
-};
+}
 
 /** Results from any row can settle a call, but only calls before limit can be interrupted. */
 function appendUnresolvedFromHistory(
@@ -37,15 +26,12 @@ function appendUnresolvedFromHistory(
 ): void {
   const resolvedIds = new Set<string>();
   for (let index = 0; index < rows.length; index++) {
-    harvestToolResultIdsInto(rows[index], resolvedIds, index >= limit);
+    collectToolResultIds(rows[index], resolvedIds, index >= limit);
   }
   for (let index = 0; index < limit; index++) {
     const msg = rows[index];
     if (msg.type !== 'assistant' || !msg.raw) continue;
-    const rawObj = typeof msg.raw === 'string' ? JSON.parse(msg.raw) : msg.raw;
-    const content = rawObj?.content ?? rawObj?.message?.content;
-    if (!Array.isArray(content)) continue;
-    for (const block of content as Array<{ type?: string; id?: string; name?: string }>) {
+    for (const block of getToolBlocks(msg.raw)) {
       if (block?.type === 'tool_use' && block.id
           && block.name !== 'codex_user_input'
           && !resolvedIds.has(block.id)
@@ -65,14 +51,7 @@ function appendUnresolvedFromPartialWindow(
   for (let i = messages.length - 1; i >= 0; i--) {
     const msg = messages[i];
     if (msg.type !== 'assistant' || !msg.raw) continue;
-    const rawObj = typeof msg.raw === 'string' ? JSON.parse(msg.raw) : msg.raw;
-    const content = rawObj.content || rawObj.message?.content;
-    if (!Array.isArray(content)) continue;
-
-    const toolUses = content.filter(
-      (block: { type?: string; id?: string }) =>
-        block.type === 'tool_use' && block.id,
-    ) as Array<{ type: string; id: string; name?: string }>;
+    const toolUses = getToolBlocks(msg.raw).filter(block => block?.type === 'tool_use');
     if (toolUses.length === 0) continue;
 
     // Java emits a separate user row for each parallel result.
@@ -80,11 +59,11 @@ function appendUnresolvedFromPartialWindow(
     for (let j = i + 1; j < messages.length; j++) {
       const follower = messages[j];
       if (follower?.type !== 'user') break;
-      harvestToolResultIdsInto(follower, existingResultIds);
+      collectToolResultIds(follower, existingResultIds);
     }
 
     for (const tu of toolUses) {
-      if (tu.name !== 'codex_user_input' && !existingResultIds.has(tu.id) && !deniedIds?.has(tu.id)) {
+      if (tu.id && tu.name !== 'codex_user_input' && !existingResultIds.has(tu.id) && !deniedIds?.has(tu.id)) {
         idsToAdd.push(tu.id);
       }
     }

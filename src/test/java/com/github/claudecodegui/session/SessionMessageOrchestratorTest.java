@@ -1255,30 +1255,7 @@ public class SessionMessageOrchestratorTest {
         return new ClaudeSession.Message(type, content, raw);
     }
 
-    /**
-     * The live [TOOL_RESULT] bubble ClaudeMessageHandler.handleToolResult builds:
-     * a synthesized raw without the uuid the JSONL row carries.
-     */
-    private static ClaudeSession.Message liveSynthesizedToolResult(String toolUseId) {
-        JsonObject block = new JsonObject();
-        block.addProperty("type", "tool_result");
-        block.addProperty("tool_use_id", toolUseId);
-        block.addProperty("content", "background output");
-
-        JsonArray content = new JsonArray();
-        content.add(block);
-        JsonObject message = new JsonObject();
-        message.add("content", content);
-        JsonObject raw = new JsonObject();
-        raw.addProperty("type", "user");
-        raw.add("message", message);
-        return new ClaudeSession.Message(ClaudeSession.Message.Type.USER, "[tool_result]", raw);
-    }
-
-    /**
-     * The live assistant row a streaming text-only turn synthesizes from deltas:
-     * no [MESSAGE] ever carried it, so the raw has no uuid.
-     */
+    /** A text-only reply synthesized from deltas has no SDK UUID. */
     private static ClaudeSession.Message liveSynthesizedAssistant(String text) {
         JsonObject block = new JsonObject();
         block.addProperty("type", "text");
@@ -1296,7 +1273,7 @@ public class SessionMessageOrchestratorTest {
 
     /**
      * The JSONL user row carrying a tool_result, the shape the history page
-     * returns for what the live side also renders as the [TOOL_RESULT] bubble.
+     * returns for what the live side also stores as the [MESSAGE] bubble.
      */
     private static JsonObject providerToolResultMessage(String uuid, String toolUseId) {
         JsonObject block = new JsonObject();
@@ -1315,7 +1292,7 @@ public class SessionMessageOrchestratorTest {
         return serverMessage;
     }
 
-    /** Reconcile uuid-less duplicates only once their persisted counterparts are available. */
+    /** Use the persisted tool result as an anchor before a UUID-less assistant. */
     @Test
     public void loadFromServerAnchorsTheMergePastUuidlessLiveSyntheticRows() {
         SessionState state = new SessionState();
@@ -1323,18 +1300,15 @@ public class SessionMessageOrchestratorTest {
         state.setSessionId("session-synthetic-tail");
         state.setCwd("/workspace");
 
-        // Live tail of a background-command turn: the [TOOL_RESULT] bubble is
-        // added twice (once by the [MESSAGE] path with the SDK uuid, once by the
-        // [TOOL_RESULT] path without one) and a streaming text-only turn ends
-        // with an assistant row synthesized from deltas, also without a uuid.
-        // Anchoring on the tail must skip the uuid-less rows and align on the
-        // newest uuid-carrying one instead, or every paginated reload of a long
-        // session is rejected by the staleness guards.
+        // Live tail of a background-command turn: the tool result arrives once on the
+        // [MESSAGE] path with its SDK uuid, plus a streaming text-only assistant
+        // synthesized from deltas without a uuid. Anchoring on the tail must skip the
+        // uuid-less assistant and align on the newest uuid-carrying row instead, or
+        // every paginated reload of a long session is rejected by the staleness guards.
         state.addMessage(liveMessage(ClaudeSession.Message.Type.USER, "prompt 1", 1));
         state.addMessage(liveMessage(ClaudeSession.Message.Type.ASSISTANT, "answer 1", 1));
         state.addMessage(liveMessage(ClaudeSession.Message.Type.USER, "prompt 2", 2));
         state.addMessage(liveUuidBackedToolResult("uuid-2-tr", "tool-2"));
-        state.addMessage(liveSynthesizedToolResult("tool-2"));
         state.addMessage(liveSynthesizedAssistant("answer 2"));
 
         // The page carries the same turns with the uuids the JSONL rows hold,
@@ -1850,7 +1824,6 @@ public class SessionMessageOrchestratorTest {
             state.setSessionId("session-first-anchor");
             state.setCwd("/workspace");
             state.addMessage(liveUuidBackedToolResult("uuid-tr", "tool"));
-            state.addMessage(liveSynthesizedToolResult("tool"));
             state.addMessage(liveSynthesizedAssistant("answer"));
             RecordingHistoryAccess historyAccess = new RecordingHistoryAccess();
             List<JsonObject> pageMessages = new ArrayList<>();
@@ -1923,20 +1896,7 @@ public class SessionMessageOrchestratorTest {
      * uuid the JSONL row holds.
      */
     private static ClaudeSession.Message liveUuidBackedToolResult(String uuid, String toolUseId) {
-        JsonObject block = new JsonObject();
-        block.addProperty("type", "tool_result");
-        block.addProperty("tool_use_id", toolUseId);
-        block.addProperty("content", "background output");
-
-        JsonArray content = new JsonArray();
-        content.add(block);
-        JsonObject message = new JsonObject();
-        message.add("content", content);
-        JsonObject raw = new JsonObject();
-        raw.addProperty("type", "user");
-        raw.addProperty("uuid", uuid);
-        raw.add("message", message);
-        return new ClaudeSession.Message(ClaudeSession.Message.Type.USER, "[tool_result]", raw);
+        return new ClaudeSession.Message(ClaudeSession.Message.Type.USER, "[tool_result]", providerToolResultMessage(uuid, toolUseId));
     }
 
     @Test
@@ -2216,13 +2176,12 @@ public class SessionMessageOrchestratorTest {
         use.add("input", new JsonObject());
         toolBlocks.add(use);
         handler.onMessage("assistant", tool.toString());
-        state.addMessage(liveSynthesizedToolResult("lookup"));
+        JsonObject result = providerToolResultMessage("result-row-uuid", "lookup");
+        handler.onMessage("user", result.toString());
         handler.onMessage("block_reset", "");
         handler.onMessage("content_delta", "After the tool.");
         handler.onMessage("stream_end", "");
         assertEquals("tool-row-uuid", state.getMessages().get(1).raw.get("uuid").getAsString());
-        JsonObject result = liveSynthesizedToolResult("lookup").raw.deepCopy();
-        result.addProperty("uuid", "result-row-uuid");
         List<JsonObject> page = List.of(user,
                 this.createProviderMessage("assistant", "Before the tool.", "opening-row-uuid"), tool, result,
                 this.createProviderMessage("assistant", "After the tool.", "ending-row-uuid"),

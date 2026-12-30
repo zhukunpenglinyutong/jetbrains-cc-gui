@@ -1,5 +1,20 @@
 import type { ClaudeMessage, ClaudeRawMessage } from '../types';
 
+/** Match MessageStructure.findContentArray before falling back to a plain string. */
+export function getDisplayContent(raw: ClaudeRawMessage | null | undefined) {
+  const nested = raw?.message?.content;
+  if (Array.isArray(nested)) return nested;
+  return Array.isArray(raw?.content) ? raw.content : nested ?? raw?.content;
+}
+
+/** Normalized display blocks can omit receipts kept in the outer array. */
+export function getToolBlocks(value: ClaudeMessage['raw']) {
+  const raw = typeof value === 'string' ? parseRawMessage(value) as ClaudeRawMessage | null : value;
+  if (Array.isArray(raw?.content)) return raw.content;
+  const nested = raw?.message?.content;
+  return Array.isArray(nested) ? nested : [];
+}
+
 /**
  * Normalize a raw message that may arrive as an object or as a JSON string.
  * Returns null when it is neither, or when the string does not parse to an object.
@@ -25,7 +40,7 @@ export function assistantRaw(raw: ClaudeMessage['raw']): ClaudeMessage['raw'] {
   if (typeof raw !== 'string' || !raw.trimStart().startsWith('{')) return raw;
   const parsed = parseRawMessage(raw) as ClaudeRawMessage | null;
   if (!parsed) return raw;
-  const content = parsed.message?.content ?? parsed.content;
+  const content = getDisplayContent(parsed);
   if (Array.isArray(content)) return parsed;
   if (typeof content === 'string' && (parsed.message || parsed.type === 'assistant')) return parsed;
   return raw;

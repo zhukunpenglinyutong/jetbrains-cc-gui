@@ -82,6 +82,26 @@ public class ClaudeIncrementalMaterializationTest {
         handler.onMessage("stream_end", "");
     }
 
+    /** A parallel tool can complete while another response is still emitting thoughts. */
+    @Test
+    public void toolReceiptResumesRunningWithoutTreatingPromptEchoesAsActivity() {
+        SessionState state = new SessionState();
+        state.beginTurn();
+        ClaudeMessageHandler handler = handler(state, new CallbackHandler());
+        handler.onMessage("stream_start", "");
+        handler.onMessage("thinking_delta", "pending");
+        handler.onMessage("user", """
+                {"type":"user","message":{"content":"prompt"}}
+                """);
+        assertEquals(SessionExecutionState.Phase.THINKING, state.getExecutionSnapshot().phase());
+        handler.onMessage("user", """
+                {"type":"user","uuid":"receipt","message":{"content":[{"type":"tool_result","tool_use_id":"tool","content":"ok"}]}}
+                """);
+        assertEquals(SessionExecutionState.Phase.RUNNING, state.getExecutionSnapshot().phase());
+        assertEquals("receipt", state.getMessages().get(1).raw.get("uuid").getAsString());
+        handler.onMessage("stream_end", "");
+    }
+
     @Test
     public void thinkingBatchesPreserveTransitionsToolBoundariesAndLateDeltas() {
         SessionState state = new SessionState();
@@ -95,7 +115,7 @@ public class ClaudeIncrementalMaterializationTest {
             assertEquals("t", block(live, 0, "thinking"));
             handler.onMessage("content_delta", "A");
             handler.onMessage("content_delta", "B");
-            handler.onMessage("tool_result", "{\"type\":\"tool_result\",\"tool_use_id\":\"tool\",\"content\":\"ok\"}");
+            handler.onMessage("user", "{\"type\":\"user\",\"uuid\":\"u1\",\"message\":{\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"tool\",\"content\":\"ok\"}]}}");
             assertEquals("t".repeat(30), block(live, 0, "thinking"));
             assertEquals("AB", live.content);
             handler.onMessage("block_reset", "");

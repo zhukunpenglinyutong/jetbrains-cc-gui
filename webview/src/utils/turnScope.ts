@@ -1,20 +1,12 @@
-import type { ClaudeMessage, ClaudeRawMessage, TodoItem, SubagentInfo } from '../types';
-import { parseRawMessage } from './rawMessage';
+import type { ClaudeMessage, TodoItem, SubagentInfo } from '../types';
+import { getToolBlocks } from './rawMessage';
 import { isCompactBoundaryMessage } from './messageUtils';
 
 export function isToolResultOnlyUserMessage(message: ClaudeMessage): boolean {
   if (message.type !== 'user') return false;
   if ((message.content ?? '').trim() === '[tool_result]') return true;
 
-  const raw = parseRawMessage(message.raw) as ClaudeRawMessage | null;
-  if (!raw) return false;
-
-  const content = raw.content ?? raw.message?.content;
-  if (!Array.isArray(content)) return false;
-
-  return content.some((block) =>
-    block && typeof block === 'object' && (block as { type?: string }).type === 'tool_result',
-  );
+  return getToolBlocks(message.raw).some(block => block?.type === 'tool_result');
 }
 
 /**

@@ -18,8 +18,10 @@ export function createSnapshotContext(
     options,
     refreshRestoredHistoryIfPending,
     nativeStreamingIndexes,
-    fullSnapshotVersion: 0,
-    pendingReplayTranscript: null as string | null,
+    // Live deltas can already have extended the rendered blocks. Keep the
+    // exact backend row used for the next prefix, independent of React timing.
+    claudeAssistant: null as { index: number; row: ClaudeMessage } | null,
+    tailBatch: { count: 0, replay: null as { transcript: string; from: number } | null },
     setMessages: options.setMessages,
     isStreamingRef: options.isStreamingRef,
     streamingTurnIdRef: options.streamingTurnIdRef,

@@ -13,7 +13,7 @@ import type { RestoredSessionTitle } from '../contexts/SessionContext';
 import type { RewindableMessage } from '../components/RewindSelectDialog';
 import { displayTimestampMs } from '../utils/chatTimestamp';
 import { displayToolResults, keepDisplayedLookup, type DisplayedLookup } from '../utils/displayToolResults';
-import { parseRawMessage } from '../utils/rawMessage';
+import { getToolBlocks, parseRawMessage } from '../utils/rawMessage';
 import { hasSameMessagePrefix } from '../utils/messageTail';
 import {
   containsAnyTag,
@@ -271,13 +271,10 @@ export function useChatComputations({
       if (!extracted) {
         const raw = parseRawMessage(message.raw) as ClaudeRawMessage | null;
         if (!raw) continue;
-        const content = raw.content ?? raw.message?.content;
         extracted = { results: [], ids: [] };
-        if (Array.isArray(content)) {
-          for (const block of content) {
-            if (block?.type === 'tool_result') extracted.results.push({ result: block, raw });
-            if (block?.type === 'tool_use' && block.id) extracted.ids.push(block.id);
-          }
+        for (const block of getToolBlocks(raw)) {
+          if (block?.type === 'tool_result') extracted.results.push({ result: block, raw });
+          if (block?.type === 'tool_use' && block.id) extracted.ids.push(block.id);
         }
         rawResults.set(key, extracted);
       }
@@ -391,17 +388,10 @@ export function useChatComputations({
       if (userMessageIndex < 0 || userMessageIndex >= visibleToolMessages.length) return false;
       const current = visibleToolMessages[userMessageIndex];
       if (current.type !== 'user') return false;
-      if ((current.content || '').trim() === '[tool_result]') return false;
+      if (isToolResultOnlyUserMessage(current)) return false;
       // A steered row is an insert into the running turn, not a turn start:
       // rewinding from it would cut the turn at the remark, not the question.
       if (isSteeredUserMessage(current)) return false;
-      const raw = current.raw;
-      if (raw && typeof raw !== 'string') {
-        const content = raw.content ?? raw.message?.content;
-        if (Array.isArray(content) && content.some((block) => block && block.type === 'tool_result')) {
-          return false;
-        }
-      }
       for (let i = userMessageIndex + 1; i < visibleToolMessages.length; i += 1) {
         const msg = visibleToolMessages[i];
         // A steered row does not end the turn: the tool calls after it still

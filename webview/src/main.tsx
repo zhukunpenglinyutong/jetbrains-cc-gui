@@ -80,7 +80,9 @@ function createBridgeHeartbeatStarter() {
         visibility: document.visibilityState,
         focus: document.hasFocus(),
         seq: sequence,
+        ...window.__snapshotTiming,
       });
+      window.__snapshotTiming = undefined;
       sendBridgeEvent('heartbeat', payload);
     }, intervalMs);
 

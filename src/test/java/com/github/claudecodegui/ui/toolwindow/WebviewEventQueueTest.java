@@ -546,6 +546,29 @@ public class WebviewEventQueueTest {
         }
     }
 
+    /** Equal tail positions cannot supersede a block update or the snapshot it extends. */
+    @Test
+    public void preservesClaudeBlockDependenciesUntilFullReplacement() {
+        for (boolean rebase : List.of(false, true)) {
+            List<Runnable> scheduled = new ArrayList<>();
+            List<String> scripts = new ArrayList<>();
+            WebviewEventQueue<Object> queue = newQueue(new AtomicReference<>(new Object()), new AtomicBoolean(), scheduled, scripts);
+            queue.enqueue("updateMessages", "baseline", "1");
+            queue.enqueue("updateMessageTail", "first-tail", "3", "2");
+            queue.enqueue("updateClaudeBlocks", "first-block", "3", "3", "2", "1", "1", "0");
+            queue.enqueue("updateClaudeBlocks", "second-block", "3", "4", "3", "1", "2", "0");
+            queue.enqueue("updateMessageTail", "second-tail", "3", "5");
+            if (rebase) { queue.enqueue("updateMessages", "replacement", "6"); }
+            while (!scheduled.isEmpty()) { scheduled.remove(0).run(); }
+            String delivered = String.join("\n", scripts);
+            assertEquals(rebase, delivered.contains("replacement"));
+            for (String tag : List.of("baseline", "first-tail", "first-block", "second-block", "second-tail")) {
+                assertEquals(tag, !rebase, delivered.contains(tag));
+            }
+            queue.dispose();
+        }
+    }
+
     @Test
     public void preservesEarlierTailsThatFillTheGapBeforeALaterTail() {
         List<Runnable> scheduled = new ArrayList<>();
@@ -778,6 +801,11 @@ public class WebviewEventQueueTest {
                         WebviewEventQueue.EventClass.SNAPSHOT_TAIL,
                         WebviewEventQueue.EventClass.LIFECYCLE),
                 WebviewEventQueue.EVENT_CLASSES.get("updateMessageTail"));
+        assertEquals(EnumSet.of(WebviewEventQueue.EventClass.SNAPSHOT,
+                        WebviewEventQueue.EventClass.SNAPSHOT_TAIL,
+                        WebviewEventQueue.EventClass.SNAPSHOT_BLOCKS,
+                        WebviewEventQueue.EventClass.LIFECYCLE),
+                WebviewEventQueue.EVENT_CLASSES.get("updateClaudeBlocks"));
 
         // Boundaries split a batch so the snapshot queued before them is delivered
         // first; they are also the recovery points allowed past the soft bound.

@@ -16,7 +16,7 @@ import { canUseTool } from '../../permission-handler.js';
 import { buildContentBlocks, loadAttachments } from './attachment-service.js';
 import { buildIDEContextPrompt } from '../system-prompts.js';
 import { buildQuickFixPrompt } from '../quickfix-prompts.js';
-import { flushPendingStreamDelta, prepareMessageOutput, processStreamEvent } from './stream-event-processor.js';
+import { flushPendingStreamDelta, prepareMessageOutput, processStreamEvent, shouldOutputMessage } from './stream-event-processor.js';
 import {
   buildClaudeChatEnv,
   ensureClaudeSdk,
@@ -27,7 +27,6 @@ import {
   getRetryDelayMs,
   hasClaudeProjectSessionFile,
   waitForClaudeProjectSessionFile,
-  truncateToolResultBlock,
   truncateString,
   truncateErrorContent,
   emitUsageTag,
@@ -35,7 +34,7 @@ import {
   extractResultError,
   normalizeSdkCompactSummary
 } from './message-utils.js';
-import { MAX_SEND_ERROR_LENGTH, prependSdkStderr, redactSecrets } from './message-output-filter.js';
+import { MAX_SEND_ERROR_LENGTH, prependSdkStderr, redactSecrets, truncateToolResultMessage } from './message-output-filter.js';
 import { createPreToolUseHook } from './permission-mode.js';
 import { loadMcpServersConfigAsRecord } from './mcp-status/config-loader.js';
 import { setActiveQueryResult } from './message-session-registry.js';
@@ -208,13 +207,9 @@ function processStreamMessage(msg, state, logPrefix) {
     }
   }
 
-  // Determine whether to output the full [MESSAGE] tag
-  let shouldOutput = true;
-  if (state.streamingEnabled && msg.type === 'assistant') {
-    const c = msg.message?.content;
-    if (!Array.isArray(c) || !c.some(b => b.type === 'tool_use')) shouldOutput = false;
+  if (shouldOutputMessage(outputMessage, state)) {
+    console.log('[MESSAGE]', JSON.stringify(truncateToolResultMessage(outputMessage)));
   }
-  if (shouldOutput) console.log('[MESSAGE]', JSON.stringify(outputMessage));
 
   // Process assistant content blocks
   if (msg.type === 'assistant') {
@@ -241,18 +236,6 @@ function processStreamMessage(msg, state, logPrefix) {
   // In streaming mode, this overwrites any intermediate [USAGE] values sent during streaming.
   // The Java backend (ClaudeMessageHandler.handleAssistantMessage) relies on this for correct totals.
   emitUsageTag(msg);
-
-  // Output tool_result blocks from user messages
-  if (msg.type === 'user') {
-    const content = msg.message?.content ?? msg.content;
-    if (Array.isArray(content)) {
-      for (const block of content) {
-        if (block.type === 'tool_result') {
-          console.log('[TOOL_RESULT]', JSON.stringify(truncateToolResultBlock(block)));
-        }
-      }
-    }
-  }
 
   // Capture session_id
   if (msg.type === 'system' && msg.session_id) {

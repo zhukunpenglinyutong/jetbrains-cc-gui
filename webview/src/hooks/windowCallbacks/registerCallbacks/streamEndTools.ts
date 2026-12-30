@@ -1,6 +1,6 @@
 import type { UseWindowCallbacksOptions } from '../../useWindowCallbacks';
 import type { ClaudeMessage } from '../../../types';
-import { findUnresolvedToolUseIds } from '../unresolvedToolUses';
+import { collectToolResultIds, findUnresolvedToolUseIds } from '../unresolvedToolUses';
 import type { StreamEndSnapshot } from './streamEndSnapshot';
 
 export function collectUnresolvedToolUseIds(
@@ -33,23 +33,6 @@ export function finalizeUnresolvedToolUses(setMessages: UseWindowCallbacksOption
   });
 }
 
-type ResultBlock = Record<string, unknown>;
-
-function resultBlocks(raw: ClaudeMessage['raw']) {
-  if (!raw || typeof raw !== 'object') return undefined;
-  const msg = raw.message as Record<string, unknown> | undefined;
-  const content = (raw.content ?? msg?.content) as ResultBlock[] | undefined;
-  return Array.isArray(content) ? content : undefined;
-}
-
-function rememberToolResults(blocks: ResultBlock[], ids: Set<string>) {
-  for (const block of blocks) {
-    if (block?.type === 'tool_result' && typeof block.tool_use_id === 'string') {
-      ids.add(block.tool_use_id);
-    }
-  }
-}
-
 // A pending snapshot can contain completed tool results even when
 // the streaming assistant was removed before the final delta arrived.
 export function recoverToolResults(
@@ -58,29 +41,18 @@ export function recoverToolResults(
   { pendingToolResultMsgs, toolResultTimestamp }: StreamEndSnapshot,
 ) {
   if (pendingToolResultMsgs.length === 0) return newMessages;
-  // Preserve immutability: lazily clone prev once before the first push so
-  // the updater never mutates the previous state array in place (the
-  // assistant branch above may have left newMessages === prev).
-  const next = newMessages === prev ? [...prev] : newMessages;
-  // Build a set of existing tool_use_ids from the current message list
-  // to avoid adding duplicate tool_result messages.
+  let next = newMessages;
   const existingToolResultIds = new Set<string>();
   for (const message of next) {
-    const blocks = resultBlocks(message?.raw);
-    if (blocks) rememberToolResults(blocks, existingToolResultIds);
+    collectToolResultIds(message, existingToolResultIds);
   }
-  // Append only tool_result messages that aren't already present
+  // A single SDK envelope can settle several tools. Keep it once if any ID is new.
   for (const trMsg of pendingToolResultMsgs) {
-    const content = resultBlocks(trMsg.raw);
-    if (!content) continue;
-    const hasNewToolResult = content.some(
-      (block) => block?.type === 'tool_result' && typeof block.tool_use_id === 'string' && !existingToolResultIds.has(block.tool_use_id),
-    );
-    if (!hasNewToolResult) continue;
-    next.push({ ...trMsg, type: 'user' as const, timestamp: toolResultTimestamp });
-    // Register the freshly-pushed ids so a duplicate tool_result carrying the same
-    // tool_use_id later in this snapshot isn't appended a second time.
-    rememberToolResults(content, existingToolResultIds);
+    const count = existingToolResultIds.size;
+    collectToolResultIds(trMsg, existingToolResultIds);
+    if (existingToolResultIds.size === count) continue;
+    if (next === prev) next = [...prev];
+    next.push({ ...trMsg, type: 'user', timestamp: toolResultTimestamp });
   }
   return next;
 }

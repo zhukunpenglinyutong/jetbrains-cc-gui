@@ -753,6 +753,9 @@ public class WebviewWatchdogTest {
         long frozen = now.get();
         for (int beat = 0; beat < 60 && reloads.get() == 0; beat++) {
             windowActive.set(beat % 4 < 2); // 10 s in the window, 10 s away
+            if (beat % 4 == 0) {
+                watchdog.markWindowActivated();
+            }
             watchdog.handleHeartbeat(heartbeat(now.addAndGet(5_000L), frozen, "visible"));
             watchdog.checkHealth();
         }
@@ -772,6 +775,101 @@ public class WebviewWatchdogTest {
         now.addAndGet(50_000L);
         watchdog.checkHealth();
         assertEquals(1, reloads.get());
+    }
+
+    /** Window activation grants a bounded grace without hiding the transport gap used for replay. */
+    @Test
+    public void windowActivationGrantsOneGraceAndPreservesPendingReplay() {
+        AtomicLong now = new AtomicLong(1_000_000L);
+        AtomicInteger reloads = new AtomicInteger();
+        AtomicBoolean active = new AtomicBoolean(false);
+        WebviewWatchdog watchdog = windowAwareWatchdog(now, reloads, active);
+        long frozen = now.get();
+        watchdog.handleHeartbeat(heartbeat(now.get(), frozen, "visible"));
+        now.addAndGet(60_000L);
+        active.set(true);
+        watchdog.markWindowActivated();
+        assertTrue(watchdog.handleHeartbeat(heartbeat(now.get(), frozen, "visible")));
+        now.addAndGet(45_000L);
+        watchdog.checkHealth();
+        assertEquals(0, reloads.get());
+        watchdog.markWindowActivated();
+        watchdog.handleHeartbeat(heartbeat(now.addAndGet(1L), frozen, "visible"));
+        watchdog.checkHealth();
+        assertEquals(1, reloads.get());
+    }
+
+    /** A new frame rendered after activation restores grace for a later activation. */
+    @Test
+    public void newForegroundFrameRestoresWindowActivationGrace() {
+        AtomicLong now = new AtomicLong(1_000_000L);
+        AtomicInteger reloads = new AtomicInteger();
+        WebviewWatchdog watchdog = windowAwareWatchdog(now, reloads, new AtomicBoolean(true));
+        watchdog.markWindowActivated();
+        now.addAndGet(5_000L);
+        watchdog.handleHeartbeat(heartbeat(now.get(), now.get(), "visible"));
+        now.addAndGet(50_000L);
+        watchdog.markWindowActivated();
+        watchdog.checkHealth();
+        assertEquals(0, reloads.get());
+    }
+
+    /** A reload with no main-frame progress spends one startup attempt and keeps normal recovery. */
+    @Test
+    public void reloadRecreationUsesStartupRecoveryState() {
+        AtomicLong now = new AtomicLong(1_000_000L);
+        AtomicBoolean ready = new AtomicBoolean(false);
+        AtomicInteger reloads = new AtomicInteger();
+        AtomicInteger recreates = new AtomicInteger();
+        WebviewWatchdog watchdog = new WebviewWatchdog(
+                new ShowingPanel(true), () -> true, reloads::incrementAndGet, recreates::incrementAndGet,
+                () -> false, () -> false, ready::get, now::get, Runnable::run);
+        assertTrue(watchdog.tryStartReloadRecreation());
+        now.addAndGet(15_001L);
+        watchdog.checkHealth();
+        assertEquals(1, reloads.get());
+        assertEquals(0, recreates.get());
+    }
+
+    /** A heartbeat without frontend readiness cannot erase the pending startup escalation. */
+    @Test
+    public void startupHeartbeatDoesNotCancelEscalationAfterReload() {
+        AtomicLong now = new AtomicLong(1_000_000L);
+        AtomicInteger reloads = new AtomicInteger();
+        AtomicInteger recreates = new AtomicInteger();
+        WebviewWatchdog watchdog = createWatchdog(new ShowingPanel(true), now, reloads, recreates, Runnable::run);
+        now.addAndGet(20_000L);
+        watchdog.checkHealth();
+        now.addAndGet(10_000L);
+        watchdog.handleHeartbeat(null);
+        now.addAndGet(10_000L);
+        watchdog.checkHealth();
+        now.addAndGet(10_000L);
+        watchdog.checkHealth();
+        assertEquals(1, reloads.get());
+        assertEquals(1, recreates.get());
+    }
+
+    /** Numeric snapshot timings aid diagnosis without carrying message content or changing health. */
+    @Test
+    public void snapshotTimingDiagnosticsAreOptionalAndClearOnReset() {
+        AtomicLong now = new AtomicLong(1_000_000L);
+        AtomicInteger reloads = new AtomicInteger();
+        WebviewWatchdog watchdog = windowAwareWatchdog(now, reloads, new AtomicBoolean(true));
+        watchdog.setWindowId(7);
+        watchdog.setPageGeneration(11);
+        assertFalse(watchdog.describeHealth().contains("snapshotMs="));
+        watchdog.handleHeartbeat("{\"ts\":1000000,\"raf\":1000000,\"visibility\":\"visible\",\"snapshotSequence\":9,\"snapshotMs\":123.5}");
+        String health = watchdog.describeHealth();
+        assertTrue(health.contains("snapshotSequence=9"));
+        assertTrue(health.contains("snapshotMs=123.5"));
+        assertTrue(health.contains("windowId=7"));
+        assertTrue(health.contains("pageGeneration=11"));
+        assertTrue(health.contains("windowActive=true"));
+        watchdog.checkHealth();
+        assertEquals(0, reloads.get());
+        watchdog.resetTimestamps();
+        assertFalse(watchdog.describeHealth().contains("snapshotMs="));
     }
 
     private static WebviewWatchdog windowAwareWatchdog(

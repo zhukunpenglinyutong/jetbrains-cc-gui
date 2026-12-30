@@ -497,7 +497,9 @@ public class WebviewInitializer {
                     message = unwrapBridgeMessage(msg, pageGeneration);
                     dispatch = message != null && !host.isDisposed()
                             && this.bridges == currentBridges
-                            && currentBridges.isCurrentPage(createdBrowser, pageGeneration);
+                            && currentBridges.isCurrentPage(createdBrowser, pageGeneration)
+                            && (!message.startsWith("frontend_ready:")
+                                    || currentBridges.startupProgress.acceptFrontendReady(pageGeneration));
                 }
                 // Dispatch outside bridgeLock: handleJavaScriptMessage serializes on the dispatch
                 // gate (MessageDispatchGate), not the host window, and dispose() runs
@@ -527,6 +529,7 @@ public class WebviewInitializer {
                         logStartupProgress("frontend_ready", currentBridges);
                         runOnEventDispatchThread(() -> {
                             if (isCurrentBrowser(currentBridges) && currentBridges.isCurrentPage(createdBrowser, pageGeneration)) {
+                                currentBridges.cancelReloadStartCheck(pageGeneration);
                                 clearStartupFailureNotice(currentBridges, pageGeneration);
                             }
                         });
@@ -1857,6 +1860,7 @@ public class WebviewInitializer {
                 host.activatePageGeneration(pageGeneration);
                 host.setFrontendReady(false);
                 reloadCurrentPage(browser.getCefBrowser());
+                this.scheduleReloadStartCheck(currentBridges, pageGeneration, reason);
                 scheduleBridgeInjectionRetries(browser, currentBridges, pageGeneration);
                 host.getWebviewWatchdog().resetTimestamps();
                 host.getMainPanel().revalidate();
@@ -1866,6 +1870,27 @@ public class WebviewInitializer {
                 recreateWebview(reason + "_reload_failed");
             }
         });
+    }
+
+    private void scheduleReloadStartCheck(BrowserBridges currentBridges, int pageGeneration, String reason) {
+        synchronized (this.bridgeLock) {
+            // Register while teardown still owns this bridge's cancellation.
+            if (!this.isCurrentBrowser(currentBridges) || this.host.isFrontendReady()) {
+                return;
+            }
+            currentBridges.reloadStartCheck.schedule(
+                    () -> this.isCurrentBrowser(currentBridges)
+                            && currentBridges.isCurrentPage(currentBridges.browser, pageGeneration)
+                            && !this.host.isFrontendReady()
+                            && this.host.getMainPanel().isShowing()
+                            && currentBridges.startupProgress.tryClaimReloadRecreation(
+                                    pageGeneration, this.host.getWebviewWatchdog()::tryStartReloadRecreation),
+                    () -> {
+                        LOG.warn("[WebviewWatchdog] Reload did not start within 5000 ms, "
+                                + this.host.getWebviewWatchdog().describeHealth() + ", " + currentBridges.startupProgress.describe());
+                        this.recreateWebview(reason + "_stalled_reload");
+                    });
+        }
     }
 
     /**
@@ -2044,6 +2069,7 @@ public class WebviewInitializer {
         private final PageConfigurationCache configurationCache = new PageConfigurationCache();
         private final BridgeInjectionTimerLifecycle bridgeRetryLifecycle =
                 new BridgeInjectionTimerLifecycle();
+        private final ReloadStartCheck reloadStartCheck = new ReloadStartCheck();
 
         private BrowserBridges(JBCefBrowser browser) {
             this.browser = browser;
@@ -2067,6 +2093,7 @@ public class WebviewInitializer {
         }
 
         private synchronized void beginPageLoad(int newPageGeneration, PageLoadKind newPageLoadKind) {
+            this.reloadStartCheck.cancel();
             this.pageGeneration = newPageGeneration;
             this.pageLoadKind = newPageLoadKind;
             this.startupProgress.beginPageLoad(newPageGeneration);
@@ -2112,6 +2139,12 @@ public class WebviewInitializer {
             this.bridgeRetryLifecycle.stop();
         }
 
+        private synchronized void cancelReloadStartCheck(int expectedPageGeneration) {
+            if (this.pageGeneration == expectedPageGeneration) {
+                this.reloadStartCheck.cancel();
+            }
+        }
+
         private String getOrCreateConfigurationScript(
                 int expectedPageGeneration,
                 Supplier<String> scriptBuilder
@@ -2120,10 +2153,49 @@ public class WebviewInitializer {
         }
 
         private void dispose() {
+            this.reloadStartCheck.cancel();
             stopBridgeInjectionTimer();
             disposeQueryQuietly(this.hidePanelQuery);
             disposeQueryQuietly(this.clipboardPathQuery);
             disposeQueryQuietly(this.jsQuery);
+        }
+    }
+
+    /** Lets a reload that never starts skip the remaining generic startup wait. */
+    static final class ReloadStartCheck {
+        private static final int RELOAD_START_TIMEOUT_MS = 5_000;
+        private Timer timer;
+
+        synchronized void schedule(BooleanSupplier claimRecreation, Runnable recreate) {
+            this.cancel();
+            Timer candidate = new Timer(RELOAD_START_TIMEOUT_MS, null);
+            candidate.setRepeats(false);
+            candidate.addActionListener(event -> {
+                if (this.take(candidate) && claimRecreation.getAsBoolean()) {
+                    recreate.run();
+                }
+            });
+            this.timer = candidate;
+            candidate.start();
+        }
+
+        private synchronized boolean take(Timer expectedTimer) {
+            if (this.timer != expectedTimer) {
+                return false;
+            }
+            this.cancel();
+            return true;
+        }
+
+        synchronized void cancel() {
+            if (this.timer != null) {
+                this.timer.stop();
+                this.timer = null;
+            }
+        }
+
+        synchronized Timer getTimer() {
+            return this.timer;
         }
     }
 

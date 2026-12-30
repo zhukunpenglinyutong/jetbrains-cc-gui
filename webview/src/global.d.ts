@@ -55,6 +55,14 @@ interface Window {
     baseIndex: string | number,
     sequence?: string | number,
   ) => void;
+  /** The first row replaces an assistant block suffix. Remaining rows extend the transcript. */
+  updateClaudeBlocks?: (
+    json: string, baseIndex: string | number, sequence: string | number,
+    baseSequence: string | number, assistantIndex: string | number,
+    retainedBlocks: string | number, retainedChars: string | number,
+  ) => void;
+  /** Slowest synchronous snapshot dispatch since the previous heartbeat. */
+  __snapshotTiming?: { snapshotSequence: number; snapshotMs: number };
 
   /**
    * Patch a single message UUID without re-sending the full message list.

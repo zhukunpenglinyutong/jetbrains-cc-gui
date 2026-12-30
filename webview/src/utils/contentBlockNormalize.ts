@@ -1,6 +1,7 @@
 import type { TFunction } from 'i18next';
 import type { ClaudeContentBlock, ClaudeRawMessage } from '../types';
 import { stripDesktopAttachmentEnvelope } from './desktopAttachmentEnvelope';
+import { getDisplayContent } from './rawMessage';
 
 // ---------------------------------------------------------------------------
 // Constants - avoid magic strings throughout the codebase
@@ -437,7 +438,7 @@ export function normalizeBlocks(
     return null;
   };
 
-  const contentBlocks = pickContent(raw.message?.content ?? raw.content);
+  const contentBlocks = pickContent(getDisplayContent(raw));
 
   // If unable to parse content, try getting from other fields
   if (!contentBlocks) {

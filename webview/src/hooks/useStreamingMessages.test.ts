@@ -28,6 +28,40 @@ function* deltaBatches(tokens: string[]): Generator<string[]> {
 }
 
 describe('useStreamingMessages', () => {
+  it('reads and extends the same block array as the replay baseline', () => {
+    const { result } = renderHook(() => useStreamingMessages());
+    const stream = result.current;
+    const blocks = [{ type: 'thinking' as const, thinking: 'start' }];
+    const nested = { content: [{ type: 'text' as const, text: 'outer' }], message: { content: blocks } };
+    const outer = { content: blocks, message: { content: 'summary' } };
+    stream.streamingThinkingRef.current = 'start here';
+    for (const raw of [nested, outer]) {
+      const patched = stream.patchAssistantForStreaming({ type: 'assistant', raw });
+      expect(stream.extractRawBlocks(patched.raw)).toMatchObject([{ thinking: 'start here' }]);
+      expect(getRenderedBlocks(patched)).toMatchObject([{ type: 'thinking', thinking: 'start here' }]);
+      expect(stream.extractRawBlocks(raw)).toBe(blocks);
+      expect(stream.patchAssistantForStreaming(patched).raw).toBe(patched.raw);
+    }
+  });
+
+  it('keeps closed thoughts by reference while extending a later thought across a tool', () => {
+    const { result } = renderHook(() => useStreamingMessages());
+    const stream = result.current;
+    const closed = { type: 'thinking' as const, thinking: '思考🧩'.repeat(250_000) };
+    const tool = { type: 'tool_use' as const, id: 'read' };
+    stream.streamingThinkingRef.current = closed.thinking;
+    stream.recordStreamingBlockReset();
+    stream.streamingThinkingRef.current += 'new thought';
+    const row = stream.patchAssistantForStreaming({
+      type: 'assistant', content: '',
+      raw: { message: { content: [closed, tool, { type: 'thinking', thinking: 'new' }] } },
+    });
+    const blocks = stream.extractRawBlocks(row.raw);
+    expect(blocks[0]).toBe(closed);
+    expect(blocks[1]).toBe(tool);
+    expect(blocks[2].thinking).toBe('new thought');
+  });
+
   it('sets .content from streamingContentRef and syncs a single raw text block', () => {
     const { result } = renderHook(() => useStreamingMessages());
 

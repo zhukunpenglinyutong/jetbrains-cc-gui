@@ -421,6 +421,80 @@ public class WebviewInitializerTest {
         Assert.assertEquals(1, reloadCalls.get());
     }
 
+    /** A reload with no main-frame progress uses one five-second check. */
+    @Test
+    public void reloadStartCheckClaimsOneRecreation() {
+        WebviewInitializer.ReloadStartCheck check = new WebviewInitializer.ReloadStartCheck();
+        WebviewStartupProgress progress = new WebviewStartupProgress();
+        progress.beginPageLoad(1);
+        AtomicInteger recreates = new AtomicInteger();
+        try {
+            check.schedule(() -> progress.tryClaimReloadRecreation(1, () -> true), recreates::incrementAndGet);
+            Timer timer = check.getTimer();
+            assertEquals(5_000, timer.getDelay());
+            fireTimer(timer);
+            fireTimer(timer);
+            assertEquals(1, recreates.get());
+            assertNull(check.getTimer());
+        } finally {
+            check.cancel();
+        }
+    }
+
+    /** Starting the main frame leaves the normal startup watchdog responsible for recovery. */
+    @Test
+    public void reloadStartCheckDoesNotReplaceALoadingPage() {
+        WebviewInitializer.ReloadStartCheck check = new WebviewInitializer.ReloadStartCheck();
+        WebviewStartupProgress progress = new WebviewStartupProgress();
+        progress.beginPageLoad(1);
+        AtomicInteger recreates = new AtomicInteger();
+        try {
+            check.schedule(() -> progress.tryClaimReloadRecreation(1, () -> true), recreates::incrementAndGet);
+            progress.mainFrameStarted();
+            fireTimer(check.getTimer());
+            assertEquals(0, recreates.get());
+        } finally {
+            check.cancel();
+        }
+    }
+
+    /** A callback already posted by a cancelled timer cannot claim its replacement's page. */
+    @Test
+    public void cancelledReloadStartCheckCannotRecreate() {
+        WebviewInitializer.ReloadStartCheck check = new WebviewInitializer.ReloadStartCheck();
+        AtomicInteger recreates = new AtomicInteger();
+        try {
+            check.schedule(() -> true, recreates::incrementAndGet);
+            Timer oldTimer = check.getTimer();
+            check.cancel();
+            assertNull(check.getTimer());
+            Assert.assertFalse(oldTimer.isRunning());
+            check.schedule(() -> true, recreates::incrementAndGet);
+            fireTimer(oldTimer);
+            assertEquals(0, recreates.get());
+            fireTimer(check.getTimer());
+            assertEquals(1, recreates.get());
+        } finally {
+            check.cancel();
+        }
+    }
+
+    /** A panel hidden after scheduling cannot spend a recovery attempt. */
+    @Test
+    public void reloadStartCheckRechecksEligibilityAfterScheduling() {
+        WebviewInitializer.ReloadStartCheck check = new WebviewInitializer.ReloadStartCheck();
+        AtomicBoolean eligible = new AtomicBoolean(true);
+        AtomicInteger recreates = new AtomicInteger();
+        try {
+            check.schedule(eligible::get, recreates::incrementAndGet);
+            eligible.set(false);
+            fireTimer(check.getTimer());
+            assertEquals(0, recreates.get());
+        } finally {
+            check.cancel();
+        }
+    }
+
     private static void fireTimer(Timer timer) {
         Assert.assertNotNull(timer);
         timer.stop();

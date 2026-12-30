@@ -223,9 +223,6 @@ public class ClaudeMessageHandler implements MessageCallback {
                 case "session_id":
                     handleSessionId(content);
                     break;
-                case "tool_result":
-                    handleToolResult(content);
-                    break;
                 case "message_end":
                     handleMessageEnd();
                     break;
@@ -367,7 +364,7 @@ public class ClaudeMessageHandler implements MessageCallback {
     private void observeExecution(String type) {
         SessionExecutionState.Phase phase = switch (type) {
             case "thinking", "thinking_delta" -> SessionExecutionState.Phase.THINKING;
-            case "assistant", "content", "content_delta", "tool_result", "stream_start" -> SessionExecutionState.Phase.RUNNING;
+            case "assistant", "content", "content_delta", "stream_start" -> SessionExecutionState.Phase.RUNNING;
             case "stream_end" -> SessionExecutionState.Phase.UNKNOWN;
             default -> null;
         };
@@ -612,13 +609,10 @@ public class ClaudeMessageHandler implements MessageCallback {
         try {
             JsonObject userMsg = gson.fromJson(content, JsonObject.class);
 
-            // Check if the message contains a tool_result
-            if (messageParser.hasToolResult(userMsg)) {
-                // This is a user message with tool_result; add it to the message list
-                Message toolResultMessage = new Message(Message.Type.USER, "[tool_result]", userMsg);
-                state.addMessage(toolResultMessage);
-                LOG.debug("Added tool_result user message to state");
-                callbackHandler.notifyMessageUpdate(state.getMessages());
+            if (this.messageParser.hasToolResult(userMsg)) {
+                this.state.getExecutionState().activity(this.executionTurn, SessionExecutionState.Phase.RUNNING);
+                this.state.addMessage(new Message(Message.Type.USER, "[tool_result]", userMsg));
+                this.callbackHandler.notifyMessageUpdate(this.state.getMessages());
                 return;
             }
 
@@ -721,44 +715,6 @@ public class ClaudeMessageHandler implements MessageCallback {
     private static void copyString(JsonObject source, JsonObject target, String from, String to) {
         if (source.get(from) instanceof JsonPrimitive value && value.isString()) {
             target.add(to, value);
-        }
-    }
-
-    /**
-     * Handle a tool call result.
-     */
-    private void handleToolResult(String content) {
-        if (!content.startsWith("{")) {
-            return;
-        }
-
-        try {
-            JsonObject toolResultBlock = gson.fromJson(content, JsonObject.class);
-            String toolUseId = toolResultBlock.has("tool_use_id")
-                    ? toolResultBlock.get("tool_use_id").getAsString()
-                    : null;
-
-            if (toolUseId != null) {
-                // Build a user message containing the tool_result
-                JsonArray contentArray = new JsonArray();
-                contentArray.add(toolResultBlock);
-
-                JsonObject messageObj = new JsonObject();
-                messageObj.add("content", contentArray);
-
-                JsonObject rawUser = new JsonObject();
-                rawUser.addProperty("type", "user");
-                rawUser.add("message", messageObj);
-
-                // Create the user message and add it to the message list
-                Message toolResultMessage = new Message(Message.Type.USER, "[tool_result]", rawUser);
-                state.addMessage(toolResultMessage);
-
-                LOG.debug("Tool result received for tool_use_id: " + toolUseId);
-                callbackHandler.notifyMessageUpdate(state.getMessages());
-            }
-        } catch (Exception e) {
-            LOG.warn("Failed to parse tool_result JSON: " + e.getMessage());
         }
     }
 

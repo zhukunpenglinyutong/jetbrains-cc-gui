@@ -449,6 +449,8 @@ final class WebviewEventQueue<T> {
         SNAPSHOT,
         /** A tail snapshot: meaningless without the full baseline it extends. */
         SNAPSHOT_TAIL,
+        /** The next block update depends on this exact snapshot sequence. */
+        SNAPSHOT_BLOCKS,
         /** Splits a batch so the snapshot queued before it is delivered first. */
         RESET_BOUNDARY,
         /** A recovery point: the only events allowed past the soft queue bound. */
@@ -482,6 +484,8 @@ final class WebviewEventQueue<T> {
         classes.put("updateMessages", EnumSet.of(EventClass.SNAPSHOT, EventClass.LIFECYCLE));
         classes.put("updateMessageTail", EnumSet.of(
                 EventClass.SNAPSHOT, EventClass.SNAPSHOT_TAIL, EventClass.LIFECYCLE));
+        classes.put("updateClaudeBlocks", EnumSet.of(EventClass.SNAPSHOT, EventClass.SNAPSHOT_TAIL,
+                EventClass.SNAPSHOT_BLOCKS, EventClass.LIFECYCLE));
         classes.put("onStreamStart", EnumSet.of(
                 EventClass.RESET_BOUNDARY, EventClass.CRITICAL, EventClass.LIFECYCLE));
         classes.put("clearMessages", EnumSet.of(
@@ -612,12 +616,14 @@ final class WebviewEventQueue<T> {
     }
 
     private void removeSupersededMessageSnapshots(JsCall<T> incoming) {
+        if (hasClass(incoming, EventClass.SNAPSHOT_BLOCKS)) { return; }
         boolean incomingTail = isTailMessageSnapshot(incoming);
         Iterator<PendingCalls<T>> iterator = pending.descendingIterator();
         while (iterator.hasNext()) {
             JsCall<T> candidate = iterator.next().calls.peekFirst();
             // A lifecycle edge must still observe the snapshot queued before it.
-            if (isLifecycle(candidate) && !isMessageSnapshot(candidate)) {
+            if ((isLifecycle(candidate) && !isMessageSnapshot(candidate))
+                    || (incomingTail && hasClass(candidate, EventClass.SNAPSHOT_BLOCKS))) {
                 break;
             }
             if (!isMessageSnapshot(candidate)) {

@@ -1,4 +1,5 @@
 import type { ClaudeContentBlock, ClaudeMessage, ToolResultBlock } from '../types';
+import { getToolBlocks } from './rawMessage';
 
 export type Lookup = (id?: string, messageIndex?: number, block?: ClaudeContentBlock) => ToolResultBlock | null;
 interface Slot {
@@ -17,12 +18,10 @@ export function indexToolCalls(rawMessages: ClaudeMessage[], repeated?: Set<stri
   const calls = new Map<string, Slot[]>();
   let turn = 0;
   for (const message of rawMessages) {
-    const raw = typeof message.raw === 'object' ? message.raw : undefined;
-    const content = raw?.content ?? raw?.message?.content;
-    if (message.type === 'user' && (Array.isArray(content)
+    const content = getToolBlocks(message.raw);
+    if (message.type === 'user' && (content.length
       ? content.some(block => block?.type === 'text' || block?.type === 'image')
       : message.content !== '[tool_result]')) turn++;
-    if (!Array.isArray(content)) continue;
     for (const block of content) {
       if (block?.type === 'tool_use' && block.id && (!repeated || repeated.has(block.id))) {
         const slots = calls.get(block.id) ?? [];
