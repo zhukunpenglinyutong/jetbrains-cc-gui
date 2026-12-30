@@ -19,6 +19,7 @@ import {
   preserveStreamingAssistantContent,
   reconcileCompactionRows,
   sliceBackendPrefix,
+  sliceBackendWindow,
   stripDuplicateTrailingToolMessages,
   stripUuidFromRaw,
 } from '../messageSync';
@@ -705,6 +706,60 @@ describe('sliceBackendPrefix', () => {
 
   it('rejects a missing prefix even when the bubble fills the apparent gap', () => {
     expect(sliceBackendPrefix([makeUserMsg('q'), steerBubble('s')], 0, 2)).toBeUndefined();
+  });
+});
+
+// ---------------------------------------------------------------------------
+// sliceBackendWindow — unchanged suffix kept by range updates
+// ---------------------------------------------------------------------------
+
+describe('sliceBackendWindow', () => {
+  const steerBubble = (steerId: string): ClaudeMessage => makeUserMsg('steered text', {
+    isOptimistic: true,
+    steered: true,
+    steerId,
+    steerPending: true,
+    raw: { steerId, steered: true } as any,
+  });
+
+  it('collects only the backend rows in the requested window', () => {
+    const rows = ['a', 'b', 'c', 'd', 'e'].map((text, index) =>
+      index % 2 === 0 ? makeUserMsg(text) : makeAssistantMsg(text));
+
+    expect(sliceBackendWindow(rows, 0, 0, 1, 3)).toEqual(rows.slice(1, 4));
+  });
+
+  it('counts only backend rows and keeps adjacent steer bubbles with their row', () => {
+    const a = makeUserMsg('a');
+    const bubble = steerBubble('steer-1');
+    const b = makeAssistantMsg('b');
+    const c = makeUserMsg('c');
+
+    expect(sliceBackendWindow([a, bubble, b, c], 0, 0, 1, 1)).toEqual([b]);
+    expect(sliceBackendWindow([a, b, bubble, c], 0, 0, 2, 1)).toEqual([c]);
+    expect(sliceBackendWindow([a, b, c, bubble], 0, 0, 1, 2)).toEqual([b, c, bubble]);
+  });
+
+  it('skips prepended history and rejects a window the page does not carry', () => {
+    const page = makeUserMsg('paged');
+    const a = makeUserMsg('a');
+    const b = makeAssistantMsg('b');
+
+    expect(sliceBackendWindow([page, a, b], 1, 0, 0, 2)).toEqual([a, b]);
+    expect(sliceBackendWindow([page, a, b], 1, 0, 1, 2)).toBeUndefined();
+    expect(sliceBackendWindow([a, b], 0, 0, 0, 0)).toEqual([]);
+  });
+
+  it('translates indexes relative to a recreated tail window', () => {
+    // A recreated tail holds backend rows 220-222; a range keeping 222 must
+    // find it at local index 2 instead of looking for absolute index 222.
+    const rows = ['220', '221', '222'].map((text, index) =>
+      index === 1 ? makeAssistantMsg(text) : makeUserMsg(text));
+
+    expect(sliceBackendWindow(rows, 0, 220, 222, 1)).toEqual([rows[2]]);
+    expect(sliceBackendWindow(rows, 0, 220, 221, 2)).toEqual([rows[1], rows[2]]);
+    // A range that starts before the window is not on the page.
+    expect(sliceBackendWindow(rows, 0, 220, 219, 1)).toBeUndefined();
   });
 });
 

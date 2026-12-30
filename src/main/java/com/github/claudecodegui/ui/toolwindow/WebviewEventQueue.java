@@ -449,6 +449,12 @@ final class WebviewEventQueue<T> {
         SNAPSHOT,
         /** A tail snapshot: meaningless without the full baseline it extends. */
         SNAPSHOT_TAIL,
+        /**
+         * A range snapshot patches rows already on the page. Dropping any
+         * earlier queued snapshot it was computed against would leave the patch
+         * without the baseline it expects, so it never supersedes them.
+         */
+        SNAPSHOT_PATCH,
         /** Splits a batch so the snapshot queued before it is delivered first. */
         RESET_BOUNDARY,
         /** A recovery point: the only events allowed past the soft queue bound. */
@@ -482,6 +488,8 @@ final class WebviewEventQueue<T> {
         classes.put("updateMessages", EnumSet.of(EventClass.SNAPSHOT, EventClass.LIFECYCLE));
         classes.put("updateMessageTail", EnumSet.of(
                 EventClass.SNAPSHOT, EventClass.SNAPSHOT_TAIL, EventClass.LIFECYCLE));
+        classes.put("updateMessageRange", EnumSet.of(
+                EventClass.SNAPSHOT, EventClass.SNAPSHOT_PATCH, EventClass.LIFECYCLE));
         classes.put("onStreamStart", EnumSet.of(
                 EventClass.RESET_BOUNDARY, EventClass.CRITICAL, EventClass.LIFECYCLE));
         classes.put("clearMessages", EnumSet.of(
@@ -612,6 +620,11 @@ final class WebviewEventQueue<T> {
     }
 
     private void removeSupersededMessageSnapshots(JsCall<T> incoming) {
+        if (isPatchMessageSnapshot(incoming)) {
+            // A range patch splices into rows produced by the preceding queued
+            // snapshots; evicting any of them would drop a baseline it depends on.
+            return;
+        }
         boolean incomingTail = isTailMessageSnapshot(incoming);
         Iterator<PendingCalls<T>> iterator = pending.descendingIterator();
         while (iterator.hasNext()) {
@@ -635,6 +648,10 @@ final class WebviewEventQueue<T> {
 
     private static boolean isTailMessageSnapshot(JsCall<?> call) {
         return hasClass(call, EventClass.SNAPSHOT_TAIL);
+    }
+
+    private static boolean isPatchMessageSnapshot(JsCall<?> call) {
+        return hasClass(call, EventClass.SNAPSHOT_PATCH);
     }
 
     private static boolean isCriticalLifecycle(JsCall<?> call) {

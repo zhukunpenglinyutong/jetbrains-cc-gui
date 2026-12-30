@@ -9,11 +9,13 @@ import {
   hasCompactionInTurn,
   hasOverlappingUserIdentity,
   isCodexMessageSnapshot,
+  isWebviewOnlySteerRow,
   preserveLastAssistantIdentity,
   preserveLatestMessagesOnShrink,
   preserveStreamingAssistantContent,
   reconcileCompactionRows,
   sliceBackendPrefix,
+  sliceBackendWindow,
 } from '../messageSync';
 import { alignSteerRows } from '../steerHistory';
 import {
@@ -55,8 +57,25 @@ function locateTailPrefix(prev: ClaudeMessage[], tail: ClaudeMessage[], baseInde
   // Folding assistant rows can shift the cut past a prompt already in the tail.
   if (fullPrefix && hasOverlappingUserIdentity(fullPrefix, tail)) return;
   const prefix = fullPrefix ?? prev.slice(0, prependedCount);
-  window.__messageBaseIndex = fullPrefix ? 0 : baseIndex;
-  return { prefix, hasFullPrefix: fullPrefix !== undefined };
+  return { prefix, hasFullPrefix: fullPrefix !== undefined, nextBaseIndex: fullPrefix ? 0 : baseIndex };
+}
+
+/**
+ * Record the backend range the page now reflects. The offset and the sequence
+ * move only after a splice succeeded, so a rejected update cannot make the
+ * page claim a baseline it never applied.
+ */
+function commitAppliedBaseline(
+  ctx: SnapshotContext,
+  start: number,
+  end: number,
+  sequence?: number | null,
+) {
+  window.__messageBaseIndex = start;
+  ctx.appliedBaseline = { start, end };
+  if (sequence != null) {
+    window.__minAcceptedUpdateSequence = Math.max(window.__minAcceptedUpdateSequence ?? 0, sequence);
+  }
 }
 
 function mergeTailRows(
@@ -108,7 +127,12 @@ function mergeTailRows(
   return finalizeMessageList(ctx, prev, merged);
 }
 
-export function applyMessageTail(ctx: SnapshotContext, tail: ClaudeMessage[], baseIndex: number) {
+export function applyMessageTail(
+  ctx: SnapshotContext,
+  tail: ClaudeMessage[],
+  baseIndex: number,
+  sequence?: number | null,
+) {
   const { options, setMessages, findLastAssistantIndex } = ctx;
   const dispatch = captureSnapshotDispatch(ctx, tail);
   const { streamingAtDispatch, turnAtDispatch } = dispatch;
@@ -123,7 +147,8 @@ export function applyMessageTail(ctx: SnapshotContext, tail: ClaudeMessage[], ba
       requestTranscriptReplay(ctx, version, transcript);
       return prev;
     }
-    const { prefix, hasFullPrefix } = splice;
+    const { prefix, hasFullPrefix, nextBaseIndex } = splice;
+    commitAppliedBaseline(ctx, nextBaseIndex, baseIndex + tail.length, sequence);
     const active = isActiveDispatch(ctx, dispatch);
     if (options.currentProviderRef.current === 'codex' && hasFullPrefix && active && turnAtDispatch > 0) {
       const revised = reviseMatchingNativeTail(ctx, prev, tail, prefix.length, turnAtDispatch);
@@ -131,6 +156,86 @@ export function applyMessageTail(ctx: SnapshotContext, tail: ClaudeMessage[], ba
     }
 
     const merged = prefix.concat(tail);
+    if (options.currentProviderRef.current === 'codex'
+        && isCodexMessageSnapshot(merged[findLastAssistantIndex(merged)])) {
+      return acceptNativeSnapshots(ctx, prev, merged, streamingAtDispatch, turnAtDispatch);
+    }
+    return mergeTailRows(ctx, prev, tail, merged, dispatch, active);
+  });
+}
+
+/**
+ * Apply a range update: replace the changed middle window, keep the unchanged
+ * suffix on the page, and append any rows that arrived after the old end.
+ *
+ * The page must hold the exact backend baseline the range was computed against
+ * (the suffix extends to the page's last backend row). Any mismatch — a missed
+ * update, or displayed rows that diverged from Java's list — requests a full
+ * replay instead of splicing into the wrong rows.
+ */
+export function applyMessageRange(
+  ctx: SnapshotContext,
+  tail: ClaudeMessage[],
+  baseIndex: number,
+  replacementCount: number,
+  suffixLength: number,
+  sequence?: number | null,
+) {
+  const { options, setMessages, findLastAssistantIndex } = ctx;
+  const dispatch = captureSnapshotDispatch(ctx, tail);
+  const { streamingAtDispatch, turnAtDispatch } = dispatch;
+  const version = ctx.fullSnapshotVersion;
+  const transcript = getTranscriptIdentity();
+  setMessages(prev => {
+    if (version === ctx.fullSnapshotVersion && ctx.pendingReplayTranscript === transcript) return prev;
+    const baseline = ctx.appliedBaseline;
+    const expectedEnd = baseIndex + replacementCount + suffixLength;
+    if (!baseline || baseIndex < baseline.start || baseline.end !== expectedEnd) {
+      requestTranscriptReplay(ctx, version, transcript);
+      return prev;
+    }
+    const prependedCount = getPrependedHistoryMessageCount(prev.length);
+    const fullPrefix = baseline.start === 0
+      ? sliceBackendPrefix(prev, prependedCount, baseIndex, tail)
+      : undefined;
+    if (baseline.start === 0
+        && (!fullPrefix || hasOverlappingUserIdentity(fullPrefix, tail))) {
+      requestTranscriptReplay(ctx, version, transcript);
+      return prev;
+    }
+    const suffixRows = sliceBackendWindow(
+      prev,
+      prependedCount,
+      baseline.start,
+      baseIndex + replacementCount,
+      suffixLength,
+    );
+    if (!suffixRows) {
+      requestTranscriptReplay(ctx, version, transcript);
+      return prev;
+    }
+
+    const persistedSteerIds = new Set<string>();
+    for (const row of tail) {
+      const id = getSteerIdOfMessage(row);
+      if (id) persistedSteerIds.add(id);
+    }
+    const withoutPersistedBubbles = (rows: ClaudeMessage[]) => persistedSteerIds.size === 0
+      ? rows
+      : rows.filter(row => !isWebviewOnlySteerRow(row) || !persistedSteerIds.has(row.steerId));
+    const prefix = fullPrefix
+      ? withoutPersistedBubbles(fullPrefix)
+      : prev.slice(0, prependedCount);
+    const retainedSuffix = withoutPersistedBubbles(suffixRows);
+    const nextBaseIndex = fullPrefix ? 0 : baseIndex;
+    commitAppliedBaseline(ctx, nextBaseIndex, baseIndex + suffixLength + tail.length, sequence);
+
+    const merged = prefix.concat(
+      tail.slice(0, replacementCount),
+      retainedSuffix,
+      tail.slice(replacementCount),
+    );
+    const active = isActiveDispatch(ctx, dispatch);
     if (options.currentProviderRef.current === 'codex'
         && isCodexMessageSnapshot(merged[findLastAssistantIndex(merged)])) {
       return acceptNativeSnapshots(ctx, prev, merged, streamingAtDispatch, turnAtDispatch);

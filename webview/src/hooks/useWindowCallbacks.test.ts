@@ -1471,6 +1471,256 @@ describe('useWindowCallbacks integration', () => {
     expect(window.__messageBaseIndex).toBe(0);
   });
 
+  it('applies a range update over the full prefix and keeps the unchanged suffix', () => {
+    const initial = Array.from({ length: 8 }, (_, index): ClaudeMessage => ({
+      type: index % 2 === 0 ? 'user' : 'assistant',
+      content: `old-${index}`,
+    }));
+    const { opts, buffer } = createOptsWithMessages([]);
+    renderHook(() => useWindowCallbacks(opts));
+    act(() => window.updateMessages!(JSON.stringify(initial), 100));
+
+    act(() => window.updateMessageRange!(JSON.stringify([
+      { type: 'assistant', content: 'new-1' },
+      { type: 'user', content: 'appended-8' },
+      { type: 'assistant', content: 'appended-9' },
+    ]), 1, 1, 6, 101));
+
+    expect(buffer.current.map(message => message.content)).toEqual([
+      'old-0', 'new-1', 'old-2', 'old-3', 'old-4', 'old-5', 'old-6', 'old-7',
+      'appended-8', 'appended-9',
+    ]);
+    expect(window.__minAcceptedUpdateSequence).toBe(101);
+    expect(window.__messageBaseIndex).toBe(0);
+  });
+
+  it('requests one replay when a range arrives without a baseline', async () => {
+    const initial: ClaudeMessage[] = [
+      { type: 'user', content: 'old-0' },
+      { type: 'assistant', content: 'old-1' },
+      { type: 'user', content: 'old-2' },
+      { type: 'assistant', content: 'old-3' },
+    ];
+    const { opts, buffer } = createOptsWithMessages(initial);
+    renderHook(() => useWindowCallbacks(opts));
+
+    act(() => window.updateMessageRange!(JSON.stringify([
+      { type: 'assistant', content: 'new-1' },
+    ]), 1, 1, 2, 101));
+    await Promise.resolve();
+
+    expect(buffer.current).toBe(initial);
+    expect(vi.mocked(window.sendToJava!).mock.calls.filter(
+      ([payload]) => payload === 'request_transcript_replay:',
+    )).toHaveLength(1);
+    expect(window.__minAcceptedUpdateSequence).toBe(0);
+  });
+
+  it('requests a replay when the range baseline has moved on', async () => {
+    const initial: ClaudeMessage[] = [
+      { type: 'user', content: 'q' },
+      { type: 'assistant', content: 'a1' },
+      { type: 'user', content: 't1' },
+      { type: 'user', content: 't2' },
+      { type: 'user', content: 't3' },
+    ];
+    const { opts, buffer } = createOptsWithMessages([]);
+    renderHook(() => useWindowCallbacks(opts));
+    act(() => window.updateMessages!(JSON.stringify(initial), 100));
+    act(() => window.updateMessageRange!(JSON.stringify([
+      { type: 'assistant', content: 'a1-v2' },
+    ]), 1, 1, 3, 101));
+    expect(buffer.current.map(message => message.content)).toEqual(['q', 'a1-v2', 't1', 't2', 't3']);
+
+    // Update 102 (which changed the answer and appended t4) never reached the page.
+    act(() => window.updateMessageRange!(JSON.stringify([
+      { type: 'assistant', content: 'a1-v4' },
+    ]), 1, 1, 4, 103));
+    await Promise.resolve();
+
+    expect(buffer.current.map(message => message.content)).toEqual(['q', 'a1-v2', 't1', 't2', 't3']);
+    expect(vi.mocked(window.sendToJava!).mock.calls.filter(
+      ([payload]) => payload === 'request_transcript_replay:',
+    )).toHaveLength(1);
+    expect(window.__minAcceptedUpdateSequence).toBe(101);
+
+    const restored: ClaudeMessage[] = [
+      { type: 'user', content: 'q' },
+      { type: 'assistant', content: 'a1-v5' },
+      { type: 'user', content: 't1' },
+      { type: 'user', content: 't2' },
+      { type: 'user', content: 't3' },
+      { type: 'user', content: 't4' },
+    ];
+    act(() => window.updateMessages!(JSON.stringify(restored), 104));
+    act(() => window.updateMessageRange!(JSON.stringify([
+      { type: 'assistant', content: 'a1-v6' },
+    ]), 1, 1, 4, 105));
+    expect(buffer.current.map(message => message.content)).toEqual(['q', 'a1-v6', 't1', 't2', 't3', 't4']);
+    expect(window.__minAcceptedUpdateSequence).toBe(105);
+  });
+
+  it('translates range indexes relative to a recreated tail window', () => {
+    const { opts, buffer } = createOptsWithMessages([]);
+    renderHook(() => useWindowCallbacks(opts));
+    act(() => window.updateMessageTail!(JSON.stringify([
+      { type: 'user', content: 'message-220' },
+      { type: 'assistant', content: 'message-221' },
+      { type: 'user', content: 'message-222' },
+    ]), 220, 100));
+    expect(window.__messageBaseIndex).toBe(220);
+
+    act(() => window.updateMessageRange!(JSON.stringify([
+      { type: 'assistant', content: 'message-221-new' },
+    ]), 221, 1, 1, 101));
+
+    expect(buffer.current.map(message => message.content)).toEqual(['message-221-new', 'message-222']);
+    expect(window.__messageBaseIndex).toBe(221);
+    expect(window.__minAcceptedUpdateSequence).toBe(101);
+  });
+
+  it('does not commit the window offset when a range splice fails', async () => {
+    const { opts, buffer } = createOptsWithMessages([]);
+    renderHook(() => useWindowCallbacks(opts));
+    act(() => window.updateMessageTail!(JSON.stringify([
+      { type: 'user', content: 'message-220' },
+      { type: 'assistant', content: 'message-221' },
+      { type: 'user', content: 'message-222' },
+    ]), 220, 100));
+
+    act(() => window.updateMessageRange!(JSON.stringify([
+      { type: 'assistant', content: 'message-221-new' },
+    ]), 221, 1, 2, 101));
+    await Promise.resolve();
+
+    expect(buffer.current.map(message => message.content)).toEqual([
+      'message-220', 'message-221', 'message-222',
+    ]);
+    expect(window.__messageBaseIndex).toBe(220);
+    expect(window.__minAcceptedUpdateSequence).toBe(100);
+    expect(vi.mocked(window.sendToJava!).mock.calls.filter(
+      ([payload]) => payload === 'request_transcript_replay:',
+    )).toHaveLength(1);
+  });
+
+  it('removes a local steer bubble when the incoming range persists it by steerId', () => {
+    const initial: ClaudeMessage[] = [
+      { type: 'user', content: 'question' },
+      { type: 'assistant', content: 'working' },
+      { type: 'user', content: 'tool-1' },
+      { type: 'user', content: 'tool-2' },
+    ];
+    const { opts, buffer } = createOptsWithMessages([]);
+    renderHook(() => useWindowCallbacks(opts));
+    act(() => window.updateMessages!(JSON.stringify(initial), 100));
+    const bubble: ClaudeMessage = {
+      type: 'user',
+      content: 'Use B',
+      isOptimistic: true,
+      steered: true,
+      steerId: 'steer-1',
+      steerPending: true,
+      raw: { steerId: 'steer-1', steered: true } as any,
+    };
+    buffer.current = [...buffer.current.slice(0, 3), bubble, ...buffer.current.slice(3)];
+
+    act(() => window.updateMessageRange!(JSON.stringify([
+      { type: 'assistant', content: 'working-more' },
+      { type: 'user', content: 'Use B', raw: { steerId: 'steer-1', steered: true } },
+    ]), 1, 1, 2, 101));
+
+    expect(buffer.current.map(message => message.content)).toEqual([
+      'question', 'working-more', 'tool-1', 'tool-2', 'Use B',
+    ]);
+    expect(window.__minAcceptedUpdateSequence).toBe(101);
+  });
+
+  it('keeps a distinct steer bubble whose text matches the persisted one', () => {
+    const initial: ClaudeMessage[] = [
+      { type: 'user', content: 'question' },
+      { type: 'assistant', content: 'working' },
+      { type: 'user', content: 'tool-1' },
+      { type: 'user', content: 'tool-2' },
+    ];
+    const { opts, buffer } = createOptsWithMessages([]);
+    renderHook(() => useWindowCallbacks(opts));
+    act(() => window.updateMessages!(JSON.stringify(initial), 100));
+    const bubble = (steerId: string): ClaudeMessage => ({
+      type: 'user',
+      content: 'Use B',
+      isOptimistic: true,
+      steered: true,
+      steerId,
+      steerPending: true,
+      raw: { steerId, steered: true } as any,
+    });
+    // One bubble sits between suffix rows, the other trails them.
+    buffer.current = [
+      ...buffer.current.slice(0, 3), bubble('steer-1'),
+      ...buffer.current.slice(3), bubble('steer-2'),
+    ];
+
+    act(() => window.updateMessageRange!(JSON.stringify([
+      { type: 'assistant', content: 'working-more' },
+      { type: 'user', content: 'Use B', raw: { steerId: 'steer-1', steered: true } },
+    ]), 1, 1, 2, 101));
+
+    const useB = buffer.current.filter(message => message.content === 'Use B');
+    expect(useB).toHaveLength(2);
+    expect(useB.some(message => message.steerId === 'steer-2')).toBe(true);
+    expect(useB.some(message => (message.raw as Record<string, unknown>)?.steerId === 'steer-1')).toBe(true);
+  });
+
+  it('ignores a range whose replacement count exceeds the payload', () => {
+    const initial: ClaudeMessage[] = [
+      { type: 'user', content: 'question' },
+      { type: 'assistant', content: 'answer' },
+      { type: 'user', content: 'next prompt' },
+      { type: 'assistant', content: 'next answer' },
+    ];
+    const { opts, buffer } = createOptsWithMessages([]);
+    renderHook(() => useWindowCallbacks(opts));
+    act(() => window.updateMessages!(JSON.stringify(initial), 100));
+
+    act(() => window.updateMessageRange!(JSON.stringify([
+      { type: 'assistant', content: 'malformed replacement' },
+    ]), 1, 2, 1, 101));
+
+    expect(buffer.current.map(message => message.content)).toEqual([
+      'question', 'answer', 'next prompt', 'next answer',
+    ]);
+    expect(window.__minAcceptedUpdateSequence).toBe(100);
+    expect(window.sendToJava).not.toHaveBeenCalledWith('request_transcript_replay:');
+  });
+
+  it('requests a replay when Codex stripped a duplicate row Java still counts', async () => {
+    const state = createOptsWithMessages([]);
+    state.opts.currentProviderRef.current = 'codex';
+    renderHook(() => useWindowCallbacks(state.opts));
+    const toolRow = (id: string): ClaudeMessage => ({
+      type: 'assistant',
+      content: '',
+      raw: { message: { content: [{ type: 'tool_use', id, name: 'Bash', input: {} }] } },
+    });
+    const snapshot: ClaudeMessage[] = [
+      { type: 'user', content: 'question' },
+      toolRow('tool-1'),
+      toolRow('tool-1'),
+    ];
+    act(() => window.updateMessages!(JSON.stringify(snapshot), 100));
+    expect(state.buffer.current.map(message => message.content)).toEqual(['question', '']);
+
+    act(() => window.updateMessageRange!(JSON.stringify([
+      toolRow('tool-1'),
+    ]), 1, 1, 1, 101));
+    await Promise.resolve();
+
+    expect(vi.mocked(window.sendToJava!).mock.calls.filter(
+      ([payload]) => payload === 'request_transcript_replay:',
+    )).toHaveLength(1);
+    expect(state.buffer.current.map(message => message.content)).toEqual(['question', '']);
+  });
+
   it('patchMessageUuid updates the latest unresolved user message using raw text fallback', () => {
     const opts = createOptions({
       extractRawBlocks: (raw) => {

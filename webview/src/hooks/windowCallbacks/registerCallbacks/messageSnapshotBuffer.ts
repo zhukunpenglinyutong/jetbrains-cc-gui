@@ -2,7 +2,7 @@ import { getTranscriptIdentity } from '../../../utils/sessionTransitionState';
 import { isOlderSequence, parseSequence } from '../parseSequence';
 import { applyFullSnapshot } from './fullMessageSnapshot';
 import { parseMessageSnapshot, type SnapshotContext } from './messageSnapshotContext';
-import { applyMessageTail } from './messageTail';
+import { applyMessageRange, applyMessageTail } from './messageTail';
 
 function resetPendingFields() {
   window.__pendingUpdateTimer = null;
@@ -216,15 +216,53 @@ export function registerSnapshotCallbacks(ctx: SnapshotContext): PendingSnapshot
     try {
       const tail = parseMessageSnapshot(json);
       if (!tail) return;
-      if (sequence != null) {
-        window.__minAcceptedUpdateSequence = sequence;
-      }
-      applyMessageTail(ctx, tail, baseIndex);
+      applyMessageTail(ctx, tail, baseIndex, sequence);
     } catch (error) {
       console.error('[Frontend] Failed to parse message tail:', error);
     }
   };
   window.updateMessageTail = processMessageTail;
+
+  const processMessageRange = (
+    json: string,
+    baseIndexArg: string | number,
+    replacementCountArg: string | number,
+    suffixLengthArg: string | number,
+    sequenceArg?: string | number,
+  ) => {
+    if (window.__sessionTransitioning) return;
+    const sequence = parseSequence(sequenceArg);
+    // A range extends the backend's last delivered baseline, which may still be waiting on our timer.
+    pending.flush();
+    if (options.replaySnapshotStateRef?.current != null) return;
+    if (isStaleUpdate(sequence)) return;
+
+    if (isStreamingRef.current && window.__lastStreamActivityAt !== undefined) {
+      window.__lastStreamActivityAt = Date.now();
+    }
+
+    const baseIndex = typeof baseIndexArg === 'number' ? baseIndexArg : Number(baseIndexArg);
+    const replacementCount = typeof replacementCountArg === 'number'
+      ? replacementCountArg
+      : Number(replacementCountArg);
+    const suffixLength = typeof suffixLengthArg === 'number' ? suffixLengthArg : Number(suffixLengthArg);
+    if (!Number.isSafeInteger(baseIndex) || baseIndex < 0
+        || !Number.isSafeInteger(replacementCount) || replacementCount < 1
+        || !Number.isSafeInteger(suffixLength) || suffixLength < 1) {
+      return;
+    }
+
+    try {
+      const rows = parseMessageSnapshot(json);
+      // Validate the replacement count against the parsed payload before any
+      // state changes; a malformed range must not delete rows it never supplied.
+      if (!rows || replacementCount > rows.length) return;
+      applyMessageRange(ctx, rows, baseIndex, replacementCount, suffixLength, sequence);
+    } catch (error) {
+      console.error('[Frontend] Failed to parse message range:', error);
+    }
+  };
+  window.updateMessageRange = processMessageRange;
   drainPendingMessages(window.updateMessages);
   return pending;
 }
