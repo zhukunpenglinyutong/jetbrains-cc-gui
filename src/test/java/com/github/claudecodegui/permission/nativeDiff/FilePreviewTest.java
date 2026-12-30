@@ -11,7 +11,9 @@ import java.io.IOException;
 import java.nio.charset.MalformedInputException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.attribute.FileTime;
 import java.util.Locale;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
@@ -80,6 +82,18 @@ public class FilePreviewTest {
         assertEquals("first\nchanged\r\nthird\n", FilePreview.apply(
                 "first\nsecond\r\nthird\n",
                 "@@ -1,3 +1,3 @@\n first\n-second\r\n+changed\r\n third\n"));
+    }
+
+    @Test
+    public void appliesCodexCarriageReturnHunksAndCountsEachSeparatorOnce() {
+        assertEquals("a\rbbb\rsrc\rz\r", FilePreview.apply(
+                "a\rb\rsrc\rz\r", "@@ -1,3 +1,3 @@\n a\r-b\r+bbb\r src\r"));
+        assertEquals("a\r\nb\rc\n", FilePreview.apply(
+                "a\r\nb\rold\n", "@@ -1,3 +1,3 @@\n a\r\n b\r-old\n+c\n"));
+        FilePreview.validatePreviewLimits("x\r\n".repeat(FilePreview.MAX_PREVIEW_LINES), "CRLF");
+        FilePreview.validatePreviewLimits("x\r".repeat(FilePreview.MAX_PREVIEW_LINES), "CR");
+        assertThrowsIllegalArgument(() ->
+                FilePreview.validatePreviewLimits("x\r".repeat(FilePreview.MAX_PREVIEW_LINES + 1), "CR"));
     }
 
     @Test
@@ -398,6 +412,124 @@ public class FilePreviewTest {
                 true,
                 p -> "\\\\wsl$\\Debian" + p.replace('/', '\\'));
         assertEquals(Path.of("\\\\wsl$\\Debian\\home\\me\\repo"), fallbackWslDollar);
+    }
+
+    @Test
+    public void rejectsSavesOutsideHunksBeforeFirstReadIncludingAppends() throws Exception {
+        Path target = root.resolve("sample.txt");
+        long startedAt = 1_750_000_000_000L;
+        JsonArray replace = new JsonArray();
+        replace.add(change("sample.txt", "update", "@@ -3,3 +3,3 @@\n two\n-src\n+new\n three\n"));
+        // The original first line was "intro". Coordinates still match after a save,
+        // but replaying the original patch now finds "src" on line one.
+        Files.writeString(target, "src\none\ntwo\nsrc\nthree\nfour\n");
+        Files.setLastModifiedTime(target, FileTime.fromMillis(startedAt + 2_000L));
+        assertTrue(FilePreview.preflightBatch(root, replace, null, null, startedAt).isStale());
+
+        JsonArray append = new JsonArray();
+        append.add(change("sample.txt", "update", "@@ -1 +1,2 @@\n old\n+agent\n"));
+        Files.writeString(target, "old\nuser\n");
+        Files.setLastModifiedTime(target, FileTime.fromMillis(startedAt));
+        assertTrue(FilePreview.preflightBatch(root, append, null, null, startedAt).isStale());
+
+        Files.writeString(target, "old\n");
+        Files.setLastModifiedTime(target, FileTime.fromMillis(startedAt - 2_000L));
+        FilePreview.BatchPreflight valid = FilePreview.preflightBatch(root, append, null, FilePreview::unchanged, startedAt);
+        assertTrue(valid.canShowNative());
+        assertEquals("old\nagent\n", valid.previews().get(0).after());
+    }
+
+    @Test
+    public void rechecksMissingTargetParentsAndCanonicalDestination() throws Exception {
+        FilePreview add = FilePreview.read(root, change("container/nested/new.txt", "add", "body\n"));
+        Path parent = root.resolve("container");
+        Files.writeString(parent, "occupied\n");
+        assertFalse(add.unchanged());
+        Files.delete(parent);
+        Files.createDirectory(parent);
+        assertTrue("Creating the intended directory is fine", add.unchanged());
+        Files.delete(parent);
+        Path redirected = Files.createDirectory(root.resolve("redirected"));
+        try {
+            Files.createSymbolicLink(parent, redirected);
+        } catch (UnsupportedOperationException | IOException | SecurityException ignored) {
+            return;
+        }
+        assertFalse("An in-root redirect still changes the reviewed destination", add.unchanged());
+        Files.delete(parent);
+        Files.createDirectories(parent.resolve("nested"));
+        Files.createSymbolicLink(add.path(), root.resolve("missing"));
+        assertFalse("A dangling symlink occupies the leaf", add.unchanged());
+    }
+
+    private static JsonObject move(String from, String to) {
+        JsonObject value = change(from, "update", "@@ -1 +1 @@\n-src\n+new\n\n\nMoved to: " + to);
+        JsonObject kind = new JsonObject();
+        kind.addProperty("type", "update");
+        kind.addProperty("move_path", to);
+        value.add("kind", kind);
+        return value;
+    }
+
+    @Test
+    public void checksBothEndsOfTheSameMoveAndRejectsUnseenOverwrites() throws Exception {
+        Files.writeString(root.resolve("a.txt"), "src\n");
+        Files.writeString(root.resolve("b.txt"), "user work\n");
+        for (String alias : new String[]{"a.txt", "A.txt", "a.txt/sub.txt"}) {
+            JsonArray sameEntry = new JsonArray();
+            sameEntry.add(move("a.txt", alias));
+            assertTrue(FilePreview.preflightBatch(root, sameEntry, () -> true, null).hasConflict());
+        }
+        JsonArray overwrite = new JsonArray();
+        overwrite.add(move("a.txt", "b.txt"));
+        FilePreview.BatchPreflight result = FilePreview.preflightBatch(root, overwrite, null, null);
+        assertTrue(result.isStale());
+        assertEquals("b.txt", result.staleDetail());
+        assertEquals("user work\n", Files.readString(root.resolve("b.txt")));
+
+        JsonArray stale = new JsonArray();
+        stale.add(move("b.txt", "unused.txt"));
+        assertTrue("A move must also match the source hunk", FilePreview.preflightBatch(root, stale, null, null).isStale());
+    }
+
+    @Test
+    public void keepsBothMoveSnapshotsAndOtherVerifiableTargetsOnWebFallback() throws Exception {
+        Path source = Files.writeString(root.resolve("a.txt"), "src\n");
+        Path notes = Files.writeString(root.resolve("notes.txt"), "old note\n");
+        JsonArray changes = new JsonArray();
+        changes.add(move("a.txt", "b.txt"));
+        changes.add(change("notes.txt", "delete", "old note\n"));
+        changes.add(change("unrenderable.txt", "update", "unknown format"));
+        Files.writeString(root.resolve("unrenderable.txt"), "before\n");
+
+        FilePreview.BatchPreflight batch = FilePreview.preflightBatch(root, changes, null, FilePreview::unchanged);
+        assertFalse(batch.canShowNative());
+        assertFalse(batch.hasConflict());
+        assertFalse(batch.isStale());
+        assertEquals(4, batch.previews().size());
+        assertTrue(FilePreview.preflightBatch(root, changes, null, file -> !file.relativePath().equals("b.txt")).isStale());
+        Files.writeString(source, "edited source\n");
+        Files.writeString(root.resolve("b.txt"), "unseen\n");
+        Files.writeString(notes, "new note\n");
+        Files.writeString(root.resolve("unrenderable.txt"), "edited\n");
+        for (FilePreview snapshot : batch.previews()) {
+            assertFalse(snapshot.relativePath(), snapshot.unchanged());
+        }
+    }
+
+    @Test
+    public void checksVolumeCaseRulesOncePerDirectoryOnEachPass() {
+        JsonArray changes = new JsonArray();
+        for (int i = 0; i < 100; i++) {
+            String folder = i % 2 == 0 ? "Container" : "CONTAINER";
+            changes.add(change(folder + "/child/" + i + ".txt", "add", "new\n"));
+        }
+        AtomicInteger probes = new AtomicInteger();
+        FilePreview.BatchPreflight batch = FilePreview.preflightBatch(root, changes, () -> probes.incrementAndGet() > 0, null);
+        assertTrue(batch.canShowNative());
+        assertEquals(3, probes.get());
+        assertNull(FilePreview.findLiveBatchConflict(batch.previews(), () -> probes.incrementAndGet() > 0));
+        assertEquals(6, probes.get());
     }
 
     @Test

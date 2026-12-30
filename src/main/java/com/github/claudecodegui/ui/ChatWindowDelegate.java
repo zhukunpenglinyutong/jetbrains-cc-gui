@@ -758,7 +758,8 @@ public class ChatWindowDelegate {
         this.clipboardHandler = new ClipboardHandler(handlerContext);
         messageDispatcher.registerHandler(this.clipboardHandler);
         messageDispatcher.registerHandler(new NodeProcessHandler(handlerContext));
-        this.codexInteractionHandler = new CodexInteractionHandler(handlerContext);
+        PermissionHandler permissionHandler = new PermissionHandler(handlerContext);
+        this.codexInteractionHandler = new CodexInteractionHandler(handlerContext, permissionHandler);
         messageDispatcher.registerHandler(this.codexInteractionHandler);
         messageDispatcher.registerHandler(new CodexNativeDataHandler(handlerContext));
         messageDispatcher.registerHandler(new CodexWorkspaceDiffHandler(handlerContext));
@@ -817,7 +818,6 @@ public class ChatWindowDelegate {
             }
         }));
 
-        PermissionHandler permissionHandler = new PermissionHandler(handlerContext);
         permissionHandler.setSessionPermissionDeniedCallback(host::interruptDueToPermissionDenial);
         host.setPermissionHandler(permissionHandler);
         messageDispatcher.registerHandler(permissionHandler);

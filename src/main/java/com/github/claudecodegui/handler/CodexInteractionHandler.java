@@ -46,9 +46,16 @@ public class CodexInteractionHandler extends BaseMessageHandler {
             "codex_release_thread"
     };
 
+    private final PermissionHandler permissions;
+
     /** Creates an interaction router for the current chat window. */
     public CodexInteractionHandler(HandlerContext context) {
+        this(context, null);
+    }
+
+    public CodexInteractionHandler(HandlerContext context, PermissionHandler permissions) {
         super(context);
+        this.permissions = permissions;
     }
 
     @Override
@@ -168,7 +175,16 @@ public class CodexInteractionHandler extends BaseMessageHandler {
                     } else {
                         JsonObject result = payload.has("result") && payload.get("result").isJsonObject()
                                 ? payload.getAsJsonObject("result") : new JsonObject();
-                        acknowledgement = bridge.respondCodexInteraction(channelId, cwd, interactionKey, dialogToken, result);
+                        long sequence = bridge.pendingFileReviewSequence(interactionKey);
+                        if (sequence >= 0L && permissions != null) {
+                            acknowledgement = permissions.fileReview().respondFromWebview(
+                                    interactionKey, sequence, dialogToken, result,
+                                    verified -> bridge.respondCodexInteraction(
+                                            channelId, cwd, interactionKey, dialogToken, verified, sequence));
+                        } else {
+                            acknowledgement = bridge.respondCodexInteraction(
+                                    channelId, cwd, interactionKey, dialogToken, result);
+                        }
                     }
                     return acknowledgement;
                 }, CodexSDKBridge.codexControlExecutor())
@@ -179,7 +195,7 @@ public class CodexInteractionHandler extends BaseMessageHandler {
                         LOG.warn("[CodexInteraction] Interaction response was not delivered (key="
                                 + interactionKey + "): " + acknowledgement.get("error"));
                     }
-                    this.notifyResult(acknowledgement, interactionKey);
+                    this.notifyResult(acknowledgement, interactionKey, dialogToken);
                 })
                 // A silently dropped answer would leave the native request waiting
                 // until thread release; always report back to the page.
@@ -187,7 +203,7 @@ public class CodexInteractionHandler extends BaseMessageHandler {
                     Throwable cause = failure.getCause() != null ? failure.getCause() : failure;
                     LOG.warn("[CodexInteraction] Failed to deliver interaction response: " + cause);
                     this.notifyResult(errorResult(cause.getMessage() == null
-                            ? "Codex interaction response failed" : cause.getMessage()), interactionKey);
+                            ? "Codex interaction response failed" : cause.getMessage()), interactionKey, dialogToken);
                     return null;
                 });
     }
@@ -511,9 +527,16 @@ public class CodexInteractionHandler extends BaseMessageHandler {
     }
 
     private void notifyResult(JsonObject acknowledgement, String interactionKey) {
+        notifyResult(acknowledgement, interactionKey, null);
+    }
+
+    private void notifyResult(JsonObject acknowledgement, String interactionKey, String dialogToken) {
         JsonObject result = acknowledgement == null ? new JsonObject() : acknowledgement.deepCopy();
         if (interactionKey != null) {
             result.addProperty("interactionKey", interactionKey);
+        }
+        if (dialogToken != null) {
+            result.addProperty("dialogToken", dialogToken);
         }
         callJavaScript("onCodexInteractionResponse", escapeJs(CodexInteractionPayload.serialize(result)));
     }

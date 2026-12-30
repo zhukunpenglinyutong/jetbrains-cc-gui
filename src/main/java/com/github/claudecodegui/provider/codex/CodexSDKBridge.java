@@ -376,6 +376,13 @@ public class CodexSDKBridge extends BaseSDKBridge {
         return this.interactionRegistry.currentPageToken(interactionKey);
     }
 
+    /** Select the pending file review by its registry sequence, independent of the page payload. */
+    public long pendingFileReviewSequence(String interactionKey) {
+        CodexInteractionRegistry.Entry entry = interactionRegistry.get(interactionKey);
+        return entry != null && "item/fileChange/requestApproval".equals(entry.method())
+                ? entry.deliverySequence() : -1L;
+    }
+
     /** Record a page delivery acknowledgement without resolving native work. */
     public boolean acknowledgeCodexInteractionDelivery(
             String interactionKey,
@@ -834,8 +841,15 @@ public class CodexSDKBridge extends BaseSDKBridge {
             String pageToken,
             JsonObject result
     ) {
+        return respondCodexInteraction(channelId, cwd, interactionKey, pageToken, result, -1L);
+    }
+
+    /** A delayed file approval must never adopt a page token belonging to a reused RPC id. */
+    public JsonObject respondCodexInteraction(String channelId, String cwd, String interactionKey,
+            String pageToken, JsonObject result, long expectedSequence) {
         CodexInteractionRegistry.Entry entry = this.interactionRegistry.get(interactionKey);
-        if (entry == null || !sameChannel(channelId, entry.channelId())) {
+        if (entry == null || !sameChannel(channelId, entry.channelId())
+                || (expectedSequence >= 0L && entry.deliverySequence() != expectedSequence)) {
             return staleInteractionError();
         }
         if (!this.interactionRegistry.matchesPageToken(interactionKey, pageToken)) {

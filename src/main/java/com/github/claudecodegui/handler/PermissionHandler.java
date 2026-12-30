@@ -277,6 +277,10 @@ public class PermissionHandler extends BaseMessageHandler {
         this.nativeFileReview = new NativeFileReview(context, this::getDialogTimeoutSeconds);
     }
 
+    NativeFileReview fileReview() {
+        return nativeFileReview;
+    }
+
     public boolean handleCodexFileReview(String eventJson) {
         return nativeFileReview.handle(eventJson);
     }

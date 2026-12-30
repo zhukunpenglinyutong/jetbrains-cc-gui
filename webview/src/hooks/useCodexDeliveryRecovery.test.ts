@@ -109,6 +109,30 @@ describe('Codex answers that never reach the runtime', () => {
       'permission.codexDeliveryFailed|Unknown or stale Codex interaction', 'error');
   });
 
+  it('treats a file review declined by Java as final without a second failure notice', () => {
+    const { result, addToast } = renderDialogs();
+    act(() => { result.current.openPermissionDialog(permission({ codexMethod: 'item/fileChange/requestApproval' })); });
+    act(() => { result.current.handlePermissionApprove('C'); });
+
+    acknowledge('key-1', 'File changed', { code: 'FILE_REVIEW_DECLINED', retryable: false });
+
+    expect(result.current.currentPermissionRequest).toBeNull();
+    expect(addToast).not.toHaveBeenCalled();
+  });
+
+  it('allows a separate retry when the runtime reuses a key for another delivery sequence', () => {
+    const { result } = renderDialogs();
+    for (const sequence of [1, 2]) {
+      const request = permission({ dialogToken: 'token-' + sequence, codexDeliverySequence: sequence });
+      act(() => { result.current.openPermissionDialog(request); });
+      act(() => { result.current.handlePermissionApprove('C'); });
+      acknowledge('key-1', 'daemon unavailable');
+      expect(result.current.currentPermissionRequest).toEqual(request);
+      act(() => { result.current.handlePermissionSkip('C'); });
+      acknowledge('key-1');
+    }
+  });
+
   it('does not ask again for an answer whose delivery is only unconfirmed', () => {
     const { result, addToast } = renderDialogs();
     act(() => { result.current.openPermissionDialog(permission()); });

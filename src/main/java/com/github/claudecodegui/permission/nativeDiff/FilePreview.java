@@ -6,16 +6,18 @@ import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 
+import java.io.IOException;
+import java.nio.charset.MalformedInputException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.InvalidPathException;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
+import java.nio.file.attribute.BasicFileAttributes;
 import java.util.ArrayList;
-import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
-import java.util.Map;
+import java.util.Objects;
 import java.util.function.BooleanSupplier;
 import java.util.function.Predicate;
 import java.util.function.UnaryOperator;
@@ -31,7 +33,8 @@ public record FilePreview(
         String after,
         boolean existed,
         Path realRoot,
-        Path realPath
+        Path realPath,
+        BasicFileAttributes fallbackAttributes
 ) {
     public enum Kind {
         ADD("add"),
@@ -102,43 +105,6 @@ public record FilePreview(
     private static final Pattern HUNK = Pattern.compile(
             "^@@ -(\\d+)(?:,(\\d+))? \\+(\\d+)(?:,(\\d+))? @@.*$");
     private static final Pattern WSL_MNT_PATH = Pattern.compile("^/mnt/([a-zA-Z])(?:/(.*))?$");
-
-    private record TargetEntry(
-            int batchIndex,
-            Path path,
-            String relativePath,
-            Kind kind,
-            boolean writesContents,
-            boolean exists,
-            boolean symbolicLink,
-            Path directoryEntryPath,
-            Path existingAncestor,
-            Path realPath
-    ) {
-    }
-
-    private static final class BatchCache {
-        private final Path realRoot;
-        private final BooleanSupplier caseInsensitiveOverride;
-        private final Map<Path, Boolean> caseInsensitiveDirs = new HashMap<>();
-
-        BatchCache(Path realRoot, BooleanSupplier caseInsensitiveOverride) {
-            this.realRoot = realRoot;
-            this.caseInsensitiveOverride = caseInsensitiveOverride;
-        }
-
-        boolean isCaseInsensitive(Path dir) {
-            if (caseInsensitiveOverride != null) {
-                return caseInsensitiveOverride.getAsBoolean();
-            }
-            if (dir == null) {
-                return PlatformUtils.isWindows() || PlatformUtils.isMac();
-            }
-            return caseInsensitiveDirs.computeIfAbsent(
-                    dir,
-                    key -> isCaseInsensitiveDirectory(key, realRoot));
-        }
-    }
 
     public static FilePreview read(Path root, JsonObject change) throws Exception {
         return read(root, change, PlatformUtils.isWindows(), WslPathUtil::convertWslPathToWindowsUnc);
@@ -212,13 +178,18 @@ public record FilePreview(
             BooleanSupplier caseInsensitiveOverride,
             Predicate<FilePreview> unchangedCheck
     ) {
-        return preflightBatch(
-                root,
-                proposedChanges,
-                PlatformUtils.isWindows(),
-                WslPathUtil::convertWslPathToWindowsUnc,
-                caseInsensitiveOverride,
-                unchangedCheck);
+        return preflightBatch(root, proposedChanges, caseInsensitiveOverride, unchangedCheck, 0L);
+    }
+
+    static BatchPreflight preflightBatch(
+            Path root,
+            JsonArray proposedChanges,
+            BooleanSupplier caseInsensitiveOverride,
+            Predicate<FilePreview> unchangedCheck,
+            long startedAtMs
+    ) {
+        return preflightBatch(root, proposedChanges, PlatformUtils.isWindows(),
+                WslPathUtil::convertWslPathToWindowsUnc, caseInsensitiveOverride, unchangedCheck, startedAtMs);
     }
 
     static BatchPreflight preflightBatch(
@@ -227,7 +198,8 @@ public record FilePreview(
             boolean isWindows,
             UnaryOperator<String> wslToUnc,
             BooleanSupplier caseInsensitiveOverride,
-            Predicate<FilePreview> unchangedCheck
+            Predicate<FilePreview> unchangedCheck,
+            long startedAtMs
     ) {
         if (root == null) {
             return new BatchPreflight(
@@ -246,134 +218,58 @@ public record FilePreview(
             return new BatchPreflight(List.of(), null, null, error);
         }
 
-        BatchCache cache = new BatchCache(realRoot, caseInsensitiveOverride);
-        List<TargetEntry> targets = new ArrayList<>();
+        BatchTargets targets = new BatchTargets(realRoot, caseInsensitiveOverride);
         List<FilePreview> previews = new ArrayList<>();
-        String firstStale = null;
-        Exception firstStaleError = null;
+        StalePreviewException firstStale = null;
         Exception firstUnsupported = null;
 
-        for (int index = 0; index < proposedChanges.size(); index++) {
-            JsonElement element = proposedChanges.get(index);
-            if (element == null || !element.isJsonObject()) {
-                if (firstUnsupported == null) {
-                    firstUnsupported = new IllegalArgumentException("Invalid file change entry");
-                }
-                continue;
-            }
-            JsonObject change = element.getAsJsonObject();
-            String rawPath = text(change, "path");
-            if (rawPath.isEmpty()) {
-                if (firstUnsupported == null) {
-                    firstUnsupported = new IllegalArgumentException("Missing required field: path");
-                }
-                continue;
-            }
-            JsonObject kindObject = change.has("kind") && change.get("kind").isJsonObject()
-                    ? change.getAsJsonObject("kind") : change;
-            String kindName = kindObject == change ? text(change, "kind") : text(kindObject, "type");
-            Kind kind;
+        for (JsonElement element : proposedChanges) {
             try {
-                kind = Kind.parse(kindName);
-            } catch (IllegalArgumentException error) {
-                if (firstUnsupported == null) {
-                    firstUnsupported = error;
-                }
-                continue;
-            }
+                require(element.isJsonObject(), "Invalid file change entry");
+                JsonObject change = element.getAsJsonObject();
+                String rawPath = required(change, "path");
+                require(!rawPath.isEmpty(), "Missing required field: path");
+                JsonObject kindObject = change.has("kind") && change.get("kind").isJsonObject()
+                        ? change.getAsJsonObject("kind") : change;
+                Kind kind = Kind.parse(kindObject == change ? text(change, "kind") : text(kindObject, "type"));
+                String movePath = readMovePath(change, kindObject);
+                Path source = resolvePath(normalizedRoot, rawPath, isWindows, wslToUnc);
 
-            String movePath = readMovePath(change, kindObject);
-            Path sourcePath;
-            boolean sourceInside;
-            try {
-                sourcePath = resolvePath(normalizedRoot, rawPath, isWindows, wslToUnc);
-                sourceInside = sourcePath.startsWith(normalizedRoot) && inside(sourcePath, realRoot);
-            } catch (Exception error) {
-                sourcePath = null;
-                sourceInside = false;
-                if (firstUnsupported == null) {
-                    firstUnsupported = error;
-                }
-            }
-
-            if (sourceInside && sourcePath != null) {
-                String relSource = formatRelativePath(normalizedRoot.relativize(sourcePath));
-                TargetEntry sourceEntry = buildTargetEntry(
-                        index,
-                        sourcePath,
-                        relSource,
-                        kind,
-                        kind != Kind.DELETE,
-                        cache);
-                if (sourceEntry != null) {
-                    targets.add(sourceEntry);
-                }
                 if (!movePath.isEmpty()) {
+                    // A move writes the destination and unlinks the source. Verify BOTH names,
+                    // including when they belong to the same proposal, before web handoff.
+                    Path destination = resolvePath(normalizedRoot, movePath, isWindows, wslToUnc);
+                    verifyMove(normalizedRoot, realRoot, source, destination, movePath, change, startedAtMs,
+                            targets, previews);
                     if (firstUnsupported == null) {
-                        firstUnsupported = new IllegalArgumentException(
-                                "File move/rename preview is not supported natively");
-                    }
-                    // Even for a rename, verify the source still exists on disk and register the destination.
-                    if (!Files.exists(sourcePath) || !Files.isRegularFile(sourcePath)) {
-                        if (firstStale == null) {
-                            firstStale = relSource;
-                            firstStaleError = new StalePreviewException(
-                                    "Rename source does not exist or is not a regular file", relSource);
-                        }
-                    }
-                    try {
-                        Path destPath = resolvePath(normalizedRoot, movePath, isWindows, wslToUnc);
-                        if (destPath.startsWith(normalizedRoot) && inside(destPath, realRoot)) {
-                            String relDest = formatRelativePath(normalizedRoot.relativize(destPath));
-                            TargetEntry destEntry = buildTargetEntry(
-                                    index,
-                                    destPath,
-                                    relDest,
-                                    Kind.ADD,
-                                    true,
-                                    cache);
-                            if (destEntry != null) {
-                                targets.add(destEntry);
-                            }
-                            if (hasNonDirectoryParent(destPath, realRoot)) {
-                                if (firstStale == null) {
-                                    firstStale = relDest;
-                                    firstStaleError = new StalePreviewException(
-                                            "Rename destination parent is not a directory", relDest);
-                                }
-                            }
-                        }
-                    } catch (Exception ignored) {
-                        // Outside-root or invalid move target stays unsupported.
+                        firstUnsupported = new IllegalArgumentException("File move/rename preview is not supported natively");
                     }
                     continue;
                 }
-            } else {
-                if (firstUnsupported == null) {
-                    firstUnsupported = new IllegalArgumentException(
-                            "File is outside the working directory");
-                }
-                continue;
-            }
 
-            try {
-                FilePreview preview = readResolved(normalizedRoot, realRoot, sourcePath, kind, change);
-                if (unchangedCheck != null && !unchangedCheck.test(preview)) {
-                    if (firstStale == null) {
-                        firstStale = preview.relativePath();
-                        firstStaleError = new StalePreviewException(
-                                "Target file has unsaved changes or changed on disk",
-                                preview.relativePath());
-                    }
-                } else {
-                    previews.add(preview);
+                require(source.startsWith(normalizedRoot) && inside(source, realRoot),
+                        "File is outside the working directory");
+                String relativePath = formatRelativePath(normalizedRoot.relativize(source));
+                targets.add(source, relativePath, kind);
+                FilePreview snapshot;
+                try {
+                    snapshot = snapshot(source, relativePath, realRoot, kind, startedAtMs);
+                } catch (MalformedInputException | PreviewTooLargeException unsupported) {
+                    // A web card may still offer approval. Preserve a bounded disk baseline for
+                    // files whose contents cannot be held in a native text preview.
+                    BasicFileAttributes attrs = Files.readAttributes(source, BasicFileAttributes.class);
+                    checkProposalTime(source, relativePath, startedAtMs);
+                    previews.add(new FilePreview(source, relativePath, kind, "", "", true,
+                            realRoot, source.toRealPath(), attrs));
+                    throw unsupported;
                 }
+                // Keep the disk baseline for web approval even if rendering the patch fails.
+                previews.add(snapshot);
+                FilePreview preview = snapshot.render(change);
+                previews.set(previews.size() - 1, preview);
             } catch (StalePreviewException stale) {
                 if (firstStale == null) {
-                    firstStale = stale.targetDetail().isEmpty()
-                            ? formatRelativePath(normalizedRoot.relativize(sourcePath))
-                            : stale.targetDetail();
-                    firstStaleError = stale;
+                    firstStale = stale;
                 }
             } catch (Exception error) {
                 if (firstUnsupported == null) {
@@ -382,21 +278,67 @@ public record FilePreview(
             }
         }
 
-        String conflict = findConflictInTargets(targets, realRoot, cache);
+        String conflict = targets.conflict();
         if (conflict != null) {
-            return new BatchPreflight(
-                    List.of(),
-                    conflict,
-                    null,
+            return new BatchPreflight(List.of(), conflict, null,
                     new IllegalArgumentException("Conflicting file changes in batch: " + conflict));
         }
         if (firstStale != null) {
-            return new BatchPreflight(List.of(), null, firstStale, firstStaleError);
+            return new BatchPreflight(List.of(), null, firstStale.targetDetail(), firstStale);
         }
-        if (firstUnsupported != null) {
-            return new BatchPreflight(List.of(), null, null, firstUnsupported);
+        for (FilePreview preview : previews) {
+            if (unchangedCheck != null && !unchangedCheck.test(preview)) {
+                return new BatchPreflight(List.of(), null, preview.relativePath(),
+                        new StalePreviewException("Target file has unsaved changes or changed on disk", preview.relativePath()));
+            }
         }
-        return new BatchPreflight(List.copyOf(previews), null, null, null);
+        return new BatchPreflight(List.copyOf(previews), null, null, firstUnsupported);
+    }
+
+    private static void verifyMove(
+            Path normalizedRoot,
+            Path realRoot,
+            Path source,
+            Path destination,
+            String movePath,
+            JsonObject change,
+            long startedAtMs,
+            BatchTargets targets,
+            List<FilePreview> previews
+    ) {
+        String detail = movePath;
+        try {
+            requireNotStale(source.startsWith(normalizedRoot) && inside(source, realRoot),
+                    "Cannot verify rename source", text(change, "path"));
+            requireNotStale(destination.startsWith(normalizedRoot) && inside(destination, realRoot),
+                    "Cannot verify rename destination", movePath);
+            String from = formatRelativePath(normalizedRoot.relativize(source));
+            String to = formatRelativePath(normalizedRoot.relativize(destination));
+            targets.add(source, from, Kind.DELETE);
+            targets.add(destination, to, Kind.ADD);
+            detail = to;
+            FilePreview added = snapshot(destination, to, realRoot, Kind.ADD, 0L);
+            detail = from;
+            FilePreview removed = snapshot(source, from, realRoot, Kind.DELETE, startedAtMs);
+            validatePreviewLimits(removed.before(), "Target file");
+            previews.add(removed);
+            previews.add(added);
+
+            // Codex may append a display-only move annotation after the unified diff.
+            String patch = text(change, hasText(change, "diff") ? "diff" : "unified_diff");
+            String suffix = "\n\nMoved to: " + movePath;
+            if (patch.endsWith(suffix)) {
+                patch = patch.substring(0, patch.length() - suffix.length());
+            }
+            if (patch.startsWith("@@") || patch.contains("\n@@")) {
+                validatePreviewLimits(patch, "Patch payload");
+                apply(removed.before(), patch, from);
+            }
+        } catch (StalePreviewException stale) {
+            throw stale;
+        } catch (Exception error) {
+            throw new StalePreviewException("Cannot verify rename: " + error.getMessage(), detail);
+        }
     }
 
     /**
@@ -407,23 +349,15 @@ public record FilePreview(
         if (files == null || files.size() < 2) {
             return null;
         }
-        Path realRoot = files.get(0).realRoot();
-        BatchCache cache = new BatchCache(realRoot, caseInsensitiveOverride);
-        List<TargetEntry> targets = new ArrayList<>(files.size());
-        for (int i = 0; i < files.size(); i++) {
-            FilePreview file = files.get(i);
-            TargetEntry entry = buildTargetEntry(
-                    i,
-                    file.path(),
-                    file.relativePath(),
-                    file.kind(),
-                    file.kind() != Kind.DELETE,
-                    cache);
-            if (entry != null) {
-                targets.add(entry);
+        BatchTargets targets = new BatchTargets(files.get(0).realRoot(), caseInsensitiveOverride);
+        for (FilePreview file : files) {
+            try {
+                targets.add(file.path(), file.relativePath(), file.kind());
+            } catch (IOException error) {
+                return file.relativePath();
             }
         }
-        return findConflictInTargets(targets, realRoot, cache);
+        return targets.conflict();
     }
 
     static FilePreview read(
@@ -445,17 +379,18 @@ public record FilePreview(
                 "File move/rename preview is not supported natively");
         String kindName = kindObject == change ? required(change, "kind") : required(kindObject, "type");
         Kind kind = Kind.parse(kindName);
-        return readResolved(normalizedRoot, realRoot, path, kind, change);
+        String relativePath = formatRelativePath(normalizedRoot.relativize(path));
+        return snapshot(path, relativePath, realRoot, kind, 0L).render(change);
     }
 
-    private static FilePreview readResolved(
-            Path normalizedRoot,
-            Path realRoot,
-            Path path,
-            Kind kind,
-            JsonObject change
-    ) throws Exception {
-        String relativePath = formatRelativePath(normalizedRoot.relativize(path));
+    private static final class PreviewTooLargeException extends IllegalArgumentException {
+        PreviewTooLargeException() {
+            super("Target file exceeds native preview size limit");
+        }
+    }
+
+    private static FilePreview snapshot(Path path, String relativePath, Path realRoot, Kind kind, long startedAtMs)
+            throws IOException {
         boolean exists = Files.exists(path);
         boolean linkExists = exists || Files.exists(path, LinkOption.NOFOLLOW_LINKS);
         if (linkExists && !exists) {
@@ -475,9 +410,33 @@ public record FilePreview(
                     relativePath);
         }
         if (exists) {
-            require(Files.size(path) <= MAX_PREVIEW_BYTES, "Target file exceeds native preview size limit");
+            // A hunk can still match after edits outside its context, while Codex may
+            // reapply the original patch to a different occurrence. Check proposal time
+            // before size/format fallbacks and again after capturing the source.
+            checkProposalTime(path, relativePath, startedAtMs);
+            if (Files.size(path) > MAX_PREVIEW_BYTES) {
+                throw new PreviewTooLargeException();
+            }
         }
         String before = exists ? Files.readString(path, StandardCharsets.UTF_8) : "";
+        if (exists) {
+            checkProposalTime(path, relativePath, startedAtMs);
+        }
+        Path target = resolveCanonicalTarget(path);
+        requireNotStale(target != null && target.startsWith(realRoot), "Target path changed", relativePath);
+        return new FilePreview(path, relativePath, kind, before, "", exists, realRoot, target, null);
+    }
+
+    private static void checkProposalTime(Path path, String relativePath, long startedAtMs) throws IOException {
+        // Older daemons omit the timestamp. If present, saves in the same millisecond
+        // cannot be ordered reliably and must be reviewed against a new proposal.
+        if (startedAtMs > 0L) {
+            requireNotStale(Files.getLastModifiedTime(path).toMillis() < startedAtMs,
+                    "Target file was modified since the proposal was created", relativePath);
+        }
+    }
+
+    private FilePreview render(JsonObject change) {
         validatePreviewLimits(before, "Target file");
         String after;
         if (kind != Kind.UPDATE && (hasText(change, "content") || hasText(change, "diff"))) {
@@ -497,15 +456,7 @@ public record FilePreview(
             }
         }
         validatePreviewLimits(after, "Resulting preview");
-        return new FilePreview(
-                path,
-                relativePath,
-                kind,
-                before,
-                after,
-                exists,
-                realRoot,
-                exists ? path.toRealPath() : null);
+        return new FilePreview(path, relativePath, kind, before, after, existed, realRoot, realPath, null);
     }
 
     private static Path resolvePath(
@@ -621,202 +572,12 @@ public record FilePreview(
         return tail.isEmpty() ? uncPrefix + "\\" : uncPrefix + "\\" + tail;
     }
 
-    private static TargetEntry buildTargetEntry(
-            int batchIndex,
-            Path path,
-            String relativePath,
-            Kind kind,
-            boolean writesContents,
-            BatchCache cache
-    ) {
-        try {
-            Path norm = path.toAbsolutePath().normalize();
-            boolean symbolicLink = Files.isSymbolicLink(norm);
-            boolean exists = Files.exists(norm);
-            Path dirEntryPath = resolveDirectoryEntryPath(norm);
-            Path existingAncestor = deepestExistingRealParent(norm);
-            Path realPath = exists ? norm.toRealPath() : null;
-            return new TargetEntry(
-                    batchIndex,
-                    norm,
-                    relativePath,
-                    kind,
-                    writesContents,
-                    exists,
-                    symbolicLink,
-                    dirEntryPath,
-                    existingAncestor,
-                    realPath);
-        } catch (Exception ignored) {
-            return null;
-        }
-    }
-
-    private static String findConflictInTargets(
-            List<TargetEntry> targets,
-            Path realRoot,
-            BatchCache cache
-    ) {
-        for (int i = 0; i < targets.size(); i++) {
-            TargetEntry a = targets.get(i);
-            for (int j = i + 1; j < targets.size(); j++) {
-                TargetEntry b = targets.get(j);
-                if (a.batchIndex() == b.batchIndex()) {
-                    continue;
-                }
-                if (entriesConflict(a, b, realRoot, cache)) {
-                    return a.relativePath() + ", " + b.relativePath();
-                }
-            }
-        }
-        return null;
-    }
-
-    private static boolean entriesConflict(
-            TargetEntry a,
-            TargetEntry b,
-            Path realRoot,
-            BatchCache cache
-    ) {
-        if (sameDirectoryEntry(a, b, realRoot, cache)) {
-            return true;
-        }
-        if (isAncestorDescendantCollision(a, b, realRoot, cache)) {
-            return true;
-        }
-        return samePhysicalWriteConflict(a, b);
-    }
-
-    private static boolean sameDirectoryEntry(
-            TargetEntry a,
-            TargetEntry b,
-            Path realRoot,
-            BatchCache cache
-    ) {
-        if (a.path().toString().equals(b.path().toString())) {
-            return true;
-        }
-        Path entryA = a.directoryEntryPath();
-        Path entryB = b.directoryEntryPath();
-        if (entryA == null || entryB == null) {
-            return false;
-        }
-        if (entryA.toString().equals(entryB.toString())) {
-            return true;
-        }
-        if (!entryA.startsWith(realRoot) || !entryB.startsWith(realRoot)) {
-            return false;
-        }
-        Path relA = realRoot.relativize(entryA);
-        Path relB = realRoot.relativize(entryB);
-        if (relA.getNameCount() != relB.getNameCount()) {
-            return false;
-        }
-        return segmentsMatchUnderVolumeRules(relA, relB, relA.getNameCount(), realRoot, cache);
-    }
-
-    private static boolean isAncestorDescendantCollision(
-            TargetEntry a,
-            TargetEntry b,
-            Path realRoot,
-            BatchCache cache
-    ) {
-        Path entryA = a.directoryEntryPath();
-        Path entryB = b.directoryEntryPath();
-        if (entryA == null || entryB == null
-                || !entryA.startsWith(realRoot) || !entryB.startsWith(realRoot)) {
-            return false;
-        }
-        Path relA = realRoot.relativize(entryA);
-        Path relB = realRoot.relativize(entryB);
-        int countA = relA.getNameCount();
-        int countB = relB.getNameCount();
-        if (countA == countB || countA == 0 || countB == 0) {
-            return false;
-        }
-        int shared = Math.min(countA, countB);
-        return segmentsMatchUnderVolumeRules(relA, relB, shared, realRoot, cache);
-    }
-
-    private static boolean segmentsMatchUnderVolumeRules(
-            Path relA,
-            Path relB,
-            int prefixLen,
-            Path realRoot,
-            BatchCache cache
-    ) {
-        Path currentDir = realRoot;
-        for (int i = 0; i < prefixLen; i++) {
-            String segA = relA.getName(i).toString();
-            String segB = relB.getName(i).toString();
-            if (!segA.equals(segB)) {
-                if (!segA.equalsIgnoreCase(segB) || !cache.isCaseInsensitive(currentDir)) {
-                    return false;
-                }
-            }
-            Path nextDir = currentDir.resolve(segA);
-            if (Files.isDirectory(nextDir)) {
-                try {
-                    currentDir = nextDir.toRealPath();
-                } catch (Exception ignored) {
-                    currentDir = nextDir;
-                }
-            }
-        }
-        return true;
-    }
-
-    /**
-     * Distinguishes unlinking a directory entry from writing shared file contents.
-     * Deleting two distinct hard links or deleting one while updating the other is valid,
-     * whereas two writes to the same physical file (or deleting the target of a symlink
-     * being written) conflict.
-     */
-    private static boolean samePhysicalWriteConflict(TargetEntry a, TargetEntry b) {
-        if (!a.exists() || !b.exists()) {
-            return false;
-        }
-        boolean samePhysical;
-        try {
-            samePhysical = Files.isSameFile(a.path(), b.path());
-        } catch (Exception ignored) {
-            samePhysical = a.realPath() != null && a.realPath().equals(b.realPath());
-        }
-        if (!samePhysical) {
-            return false;
-        }
-        if (a.writesContents() && b.writesContents()) {
-            return true;
-        }
-        // Unlinking the target of a symlink while updating through that symlink would break the write.
-        if (a.kind() == Kind.DELETE && !a.symbolicLink() && b.writesContents() && b.symbolicLink()) {
-            return true;
-        }
-        if (b.kind() == Kind.DELETE && !b.symbolicLink() && a.writesContents() && a.symbolicLink()) {
-            return true;
-        }
-        return false;
-    }
-
-    /**
-     * Returns true when two previews in the same batch conflict (same directory entry,
-     * ancestor/descendant collision, or concurrent shared-content writes).
-     */
     static boolean samePhysicalTarget(FilePreview a, FilePreview b) {
         return samePhysicalTarget(a, b, null);
     }
 
     static boolean samePhysicalTarget(FilePreview a, FilePreview b, BooleanSupplier caseInsensitiveOverride) {
-        if (a == null || b == null) {
-            return false;
-        }
-        BatchCache cache = new BatchCache(a.realRoot(), caseInsensitiveOverride);
-        TargetEntry entryA = buildTargetEntry(0, a.path(), a.relativePath(), a.kind(), a.kind() != Kind.DELETE, cache);
-        TargetEntry entryB = buildTargetEntry(1, b.path(), b.relativePath(), b.kind(), b.kind() != Kind.DELETE, cache);
-        if (entryA == null || entryB == null) {
-            return samePhysicalPath(a.path(), b.path(), a.realRoot(), caseInsensitiveOverride);
-        }
-        return entriesConflict(entryA, entryB, a.realRoot(), cache);
+        return a != null && b != null && findLiveBatchConflict(List.of(a, b), caseInsensitiveOverride) != null;
     }
 
     /**
@@ -886,31 +647,6 @@ public record FilePreview(
         }
     }
 
-    /**
-     * Resolves existing parent directories via {@link Path#toRealPath} without following
-     * a symbolic link at the leaf component, preserving directory-entry identity.
-     */
-    private static Path resolveDirectoryEntryPath(Path path) throws Exception {
-        Path fileName = path.getFileName();
-        Path parent = path.getParent();
-        if (fileName == null || parent == null) {
-            return path.toRealPath(LinkOption.NOFOLLOW_LINKS);
-        }
-        Path resolvedParent = resolveCanonicalTarget(parent);
-        if (resolvedParent == null) {
-            return null;
-        }
-        return resolvedParent.resolve(fileName).normalize();
-    }
-
-    private static Path deepestExistingRealParent(Path path) throws Exception {
-        Path parent = path.getParent();
-        if (parent == null) {
-            return null;
-        }
-        return deepestExistingRealAncestor(parent);
-    }
-
     private static boolean hasNonDirectoryParent(Path path, Path realRoot) {
         Path parent = path.getParent();
         while (parent != null) {
@@ -925,7 +661,7 @@ public record FilePreview(
         return false;
     }
 
-    private static Path resolveCanonicalTarget(Path path) throws Exception {
+    static Path resolveCanonicalTarget(Path path) throws IOException {
         Path ancestor = path;
         List<Path> suffix = new ArrayList<>();
         while (ancestor != null && !Files.exists(ancestor)) {
@@ -980,7 +716,7 @@ public record FilePreview(
     private static Boolean probePathCaseInsensitivity(Path existingPath) {
         Path fileName = existingPath.getFileName();
         Path parent = existingPath.getParent();
-        if (fileName == null || parent == null) {
+        if (fileName == null || parent == null || !Files.isDirectory(existingPath)) {
             return null;
         }
         String name = fileName.toString();
@@ -1016,12 +752,23 @@ public record FilePreview(
 
     public boolean unchanged() {
         try {
-            return inside(path, realRoot)
-                    && existed == Files.exists(path)
-                    && (!existed || (Files.isRegularFile(path)
+            if (!existed) {
+                return Files.notExists(path, LinkOption.NOFOLLOW_LINKS)
+                        && inside(path, realRoot)
+                        && !hasNonDirectoryParent(path, realRoot)
+                        && realPath.equals(resolveCanonicalTarget(path));
+            }
+            if (fallbackAttributes != null) {
+                BasicFileAttributes live = Files.readAttributes(path, BasicFileAttributes.class);
+                return live.isRegularFile() && path.toRealPath().equals(realPath)
+                        && live.size() == fallbackAttributes.size()
+                        && live.lastModifiedTime().equals(fallbackAttributes.lastModifiedTime())
+                        && Objects.equals(live.fileKey(), fallbackAttributes.fileKey());
+            }
+            return Files.isRegularFile(path)
                     && Files.size(path) <= MAX_PREVIEW_BYTES
                     && path.toRealPath().equals(realPath)
-                    && before.equals(Files.readString(path, StandardCharsets.UTF_8))));
+                    && before.equals(Files.readString(path, StandardCharsets.UTF_8));
         } catch (Exception ignored) {
             return false;
         }
@@ -1050,7 +797,7 @@ public record FilePreview(
             char c = text.charAt(i);
             if (c <= 0x7F) {
                 utf8Bytes += 1L;
-                if (c == '\n') {
+                if (c == '\r' || (c == '\n' && (i == 0 || text.charAt(i - 1) != '\r'))) {
                     lines++;
                     require(lines <= MAX_PREVIEW_LINES, label + " exceeds native preview line limit");
                 }
@@ -1064,7 +811,7 @@ public record FilePreview(
             }
             require(utf8Bytes <= MAX_PREVIEW_BYTES, label + " exceeds native preview size limit");
         }
-        if (text.charAt(len - 1) != '\n') {
+        if (text.charAt(len - 1) != '\n' && text.charAt(len - 1) != '\r') {
             lines++;
             require(lines <= MAX_PREVIEW_LINES, label + " exceeds native preview line limit");
         }
@@ -1217,14 +964,14 @@ public record FilePreview(
         int len = text.length();
         for (int i = 0; i < len; i++) {
             char c = text.charAt(i);
-            if (c == '\n') {
+            if (c == '\n' || c == '\r') {
                 require(lines.size() < MAX_PREVIEW_LINES, "File exceeds native preview line limit");
-                if (i > start && text.charAt(i - 1) == '\r') {
-                    lines.add(text.substring(start, i - 1));
+                lines.add(text.substring(start, i));
+                if (c == '\r' && i + 1 < len && text.charAt(i + 1) == '\n') {
                     endings.add("\r\n");
+                    i++;
                 } else {
-                    lines.add(text.substring(start, i));
-                    endings.add("\n");
+                    endings.add(c == '\r' ? "\r" : "\n");
                 }
                 start = i + 1;
             }

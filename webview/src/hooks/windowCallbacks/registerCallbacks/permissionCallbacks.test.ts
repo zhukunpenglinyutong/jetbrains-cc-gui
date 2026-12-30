@@ -611,3 +611,150 @@ describe('Codex command approval suggestions', () => {
     }
   });
 });
+
+describe('Codex permission delivery during page replacement', () => {
+  const emit = (key: string, version: number, resolved = false, deadlineAt = Date.now() + 90_000, sequence = 3) =>
+    window.onCodexRuntimeEvent?.(JSON.stringify({
+      kind: resolved ? 'interactionResolved' : 'interactionRequested', resolved,
+      channelId: 'C', interactionKey: key, dialogToken: key + version, dialogTokenVersion: version,
+      deliverySequence: sequence, payload: { method: 'item/fileChange/requestApproval', params: { deadlineAt } },
+    }));
+  const acknowledge = (fields: Record<string, unknown>) => {
+    act(() => {
+      window.dispatchEvent(new CustomEvent('codex-interaction-response', {
+        detail: JSON.stringify({ interactionKey: 'B', dialogToken: 'B1', ...fields }),
+      }));
+    });
+  };
+  const stale = { error: 'Unknown or stale Codex interaction', code: 'STALE_DIALOG_TOKEN', retryable: false };
+  const shown = () => vi.mocked(sendBridgeEvent).mock.calls
+    .filter(([event]) => event === 'codex_interaction_delivery_ack')
+    .map(([, payload]) => JSON.parse(payload!))
+    .filter(ack => ack.phase === 'show')
+    .map(ack => ack.dialogToken);
+  function submit() {
+    const deadline = Date.now() + 20_000;
+    const { result } = renderHook(() => useDialogManagement({ t }));
+    act(() => {
+      registerDialogCallbacks(result.current);
+      emit('B', 1, false, deadline);
+    });
+    act(() => { result.current.handlePermissionSkip('C'); });
+    return { result, deadline };
+  }
+
+  it.each(['before', 'after'])('recovers a rotated token arriving %s rejection of the old answer', order => {
+    const { result, deadline } = submit();
+    if (order === 'before') act(() => { emit('B', 3); emit('B', 2); });
+    expect(result.current.currentPermissionRequest).toBeNull();
+    expect(shown()).toEqual(['B1']);
+    acknowledge(stale);
+    if (order === 'after') act(() => { emit('B', 1); emit('B', 3); emit('B', 2); });
+
+    expect(result.current.currentPermissionRequest).toMatchObject({ dialogToken: 'B3', deadlineMs: deadline });
+    expect(shown()).toEqual(['B1', 'B3']);
+    act(() => { result.current.handlePermissionSkip('C'); });
+    acknowledge(stale);
+    acknowledge({ dialogToken: 'B3' });
+    act(() => { emit('B', 4); });
+    expect(result.current.currentPermissionRequest).toBeNull();
+    expect(shown()).toEqual(['B1', 'B3']);
+  });
+
+  it.each([
+    {},
+    { error: 'retired', retryable: false },
+    { error: 'timeout', deliveryUnconfirmed: true, retryable: false },
+    { error: 'file changed', code: 'FILE_REVIEW_DECLINED', retryable: false },
+  ])('discards the buffered replay after a terminal result %j', outcome => {
+    const { result } = submit();
+    act(() => { emit('B', 2); });
+    acknowledge(outcome);
+    act(() => { emit('B', 3); });
+    expect(result.current.currentPermissionRequest).toBeNull();
+    expect(shown()).toEqual(['B1']);
+  });
+
+  it('preserves an earlier deadline on a delayed copy while waiting for the old response', () => {
+    const { result } = submit();
+    const deadline = Date.now() + 10_000;
+    act(() => { emit('B', 3); emit('B', 2, false, deadline); });
+    acknowledge(stale);
+    expect(result.current.currentPermissionRequest).toMatchObject({ dialogToken: 'B3', deadlineMs: deadline });
+    expect(shown()).toEqual(['B1', 'B3']);
+  });
+
+  it('prefers a newer token when retrying a failed transport', () => {
+    const { result } = submit();
+    act(() => { emit('B', 2); });
+    acknowledge({ error: 'daemon is unavailable' });
+    expect(result.current.currentPermissionRequest?.dialogToken).toBe('B2');
+    expect(shown()).toEqual(['B1', 'B2']);
+  });
+
+  it.each(['before', 'after'])('respects a runtime close delivered %s the refreshed token', order => {
+    const { result } = submit();
+    if (order === 'before') act(() => { emit('B', 2, true); });
+    act(() => { emit('B', 2); });
+    if (order === 'after') act(() => { emit('B', 2, true); });
+    acknowledge(stale);
+    act(() => { emit('B', 3); });
+    expect(result.current.currentPermissionRequest).toBeNull();
+    expect(shown()).toEqual(['B1']);
+    // A new delivery sequence is independent even when the interaction key is reused.
+    act(() => { emit('B', 4, false, Date.now() + 90_000, 4); });
+    expect(result.current.currentPermissionRequest?.dialogToken).toBe('B4');
+  });
+
+  it.each(['before', 'after'])('retires the exact replay when its receipt arrives %s it on a fresh page', order => {
+    const { result } = renderHook(() => useDialogManagement({ t }));
+    const receipt = () => window.onCodexRuntimeEvent?.(JSON.stringify({
+      kind: 'interactionDecisionRecorded', interactionKey: 'B', channelId: 'C', deliverySequence: 3,
+      decision: 'accept', payload: { method: 'item/fileChange/requestApproval' },
+    }));
+    act(() => { registerDialogCallbacks(result.current); });
+    if (order === 'before') act(() => { receipt(); });
+    act(() => { emit('B', 2); });
+    if (order === 'after') {
+      expect(result.current.currentPermissionRequest?.dialogToken).toBe('B2');
+      act(() => { receipt(); });
+    }
+    act(() => { emit('B', 3); });
+    expect(result.current.currentPermissionRequest).toBeNull();
+    expect(sendBridgeEvent).toHaveBeenCalledTimes(order === 'before' ? 0 : 1);
+    expect(shown()).toEqual(order === 'before' ? [] : ['B2']);
+
+    act(() => { emit('B', 4, false, Date.now() + 90_000, 4); receipt(); });
+    expect(result.current.currentPermissionRequest?.dialogToken).toBe('B4');
+  });
+
+  it('does not revive a stale submission after its original deadline', () => {
+    const { result, deadline } = submit();
+    acknowledge(stale);
+    vi.useFakeTimers();
+    vi.setSystemTime(deadline + 1);
+    act(() => { emit('B', 2); });
+    expect(result.current.currentPermissionRequest).toBeNull();
+    expect(shown()).toEqual(['B1']);
+  });
+
+  it.each([[1, 2], [2, 1]])('keeps queue order when A retires and B (%i then %i) and C refresh in one batch',
+    (first, second) => {
+      const { result } = renderHook(() => useDialogManagement({ t }));
+      act(() => {
+        registerDialogCallbacks(result.current);
+        emit('A', 1);
+        emit('B', first);
+        emit('C', 1);
+        emit('A', 1, true);
+        emit('C', 2);
+        emit('B', second);
+      });
+      expect(result.current.currentPermissionRequest?.dialogToken).toBe('B2');
+      act(() => { result.current.handlePermissionSkip('C'); });
+      expect(result.current.currentPermissionRequest?.dialogToken).toBe('C2');
+      act(() => { result.current.handlePermissionSkip('C'); });
+      expect(result.current.currentPermissionRequest).toBeNull();
+      expect(shown()).toEqual(first === 1 ? ['A1', 'B1', 'C1', 'C2', 'B2'] : ['A1', 'B2', 'C1', 'C2']);
+    });
+});

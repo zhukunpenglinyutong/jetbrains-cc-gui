@@ -138,10 +138,10 @@ export interface UseWindowCallbacksOptions {
   syncActiveProviderModelMapping: (provider: ProviderConfig) => void;
 
   // Permission dialog handlers from useDialogManagement
-  openPermissionDialog: (request: PermissionRequest) => void;
-  openAskUserQuestionDialog: (request: AskUserQuestionRequest) => void;
+  openPermissionDialog: (request: PermissionRequest, onAccepted?: () => void) => void;
+  openAskUserQuestionDialog: (request: AskUserQuestionRequest, onAccepted?: () => void) => void;
   openPlanApprovalDialog: (request: PlanApprovalRequest) => void;
-  forceClosePermissionDialog: (channelId?: string | null, dialogToken?: string) => void;
+  forceClosePermissionDialog: (channelId?: string | null, dialogToken?: string, resolvedIdentity?: string) => void;
   forceCloseAskUserQuestionDialog: (requestId?: string | null, dialogToken?: string) => void;
   forceClosePlanApprovalDialog: (requestId?: string | null, dialogToken?: string) => void;
   openContextUsageDialog: (requestId?: string | null, loading?: boolean) => void;

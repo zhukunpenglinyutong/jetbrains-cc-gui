@@ -7,7 +7,8 @@ import type { RewindRequest } from '../components/RewindDialog';
 import type { ContextUsageData } from '../components/ContextUsageDialog';
 import type { ToastMessage } from '../components/Toast';
 import { useCodexDeliveryRecovery, type SubmittedCodexAnswer } from './useCodexDeliveryRecovery';
-import { useDialogQueue, useNextDialog } from './useDialogQueue';
+import { codexPermissionSupersede } from './codexPermissionReplay';
+import { useDialogQueue } from './useDialogQueue';
 import {
   grokQuestionReplacement,
   usePermissionResponses,
@@ -30,18 +31,18 @@ interface UseDialogManagementReturn {
   // Permission dialog
   permissionDialogOpen: boolean;
   currentPermissionRequest: PermissionRequest | null;
-  openPermissionDialog: (request: PermissionRequest) => void;
+  openPermissionDialog: (request: PermissionRequest, onAccepted?: () => void) => void;
   handlePermissionApprove: (channelId: string) => void | boolean;
   handlePermissionApproveAlways: (channelId: string) => void | boolean;
   handlePermissionSkip: (channelId: string) => void | boolean;
   handlePermissionCancel: (channelId: string) => void | boolean;
   handlePermissionDecision: (channelId: string, decision: Record<string, unknown>) => void | boolean;
-  forceClosePermissionDialog: (channelId?: string | null, dialogToken?: string) => void;
+  forceClosePermissionDialog: (channelId?: string | null, dialogToken?: string, resolvedIdentity?: string) => void;
 
   // AskUserQuestion dialog
   askUserQuestionDialogOpen: boolean;
   currentAskUserQuestionRequest: AskUserQuestionRequest | null;
-  openAskUserQuestionDialog: (request: AskUserQuestionRequest) => void;
+  openAskUserQuestionDialog: (request: AskUserQuestionRequest, onAccepted?: () => void) => void;
   handleAskUserQuestionSubmit: (requestId: string, answers: Record<string, string | string[]>) => void | boolean;
   handleAskUserQuestionCancel: (requestId: string) => void | boolean;
   forceCloseAskUserQuestionDialog: (requestId?: string | null, dialogToken?: string) => void;
@@ -132,32 +133,6 @@ const permissionId = (request: PermissionRequest) => request.channelId;
 const questionId = (request: AskUserQuestionRequest) => request.requestId;
 const planId = (request: PlanApprovalRequest) => request.requestId;
 
-function earliestDeadline(a?: number, b?: number): number | undefined {
-  const validA = typeof a === 'number' && a > 0 ? a : undefined;
-  const validB = typeof b === 'number' && b > 0 ? b : undefined;
-  if (validA !== undefined && validB !== undefined) return Math.min(validA, validB);
-  return validA ?? validB;
-}
-
-// Keep a single web card per Codex interaction key + delivery sequence across page reloads,
-// preserving the newer dialog token and the earlier deadline in either arrival order.
-const codexPermissionSupersede = {
-  identityKey: (request: PermissionRequest) =>
-    request.codexInteractionKey
-      ? `${request.codexInteractionKey}\u0000${request.codexDeliverySequence ?? ''}`
-      : null,
-  merge: (existing: PermissionRequest, incoming: PermissionRequest): PermissionRequest => {
-    const incomingIsOlder = typeof existing.dialogTokenVersion === 'number'
-      && typeof incoming.dialogTokenVersion === 'number'
-      && incoming.dialogTokenVersion < existing.dialogTokenVersion;
-    const chosen = incomingIsOlder ? existing : incoming;
-    return {
-      ...chosen,
-      deadlineMs: earliestDeadline(existing.deadlineMs, incoming.deadlineMs),
-    };
-  },
-};
-
 /** Manage independent permission, question and plan queues alongside rewind and context usage. */
 export function useDialogManagement({ t, addToast }: UseDialogManagementOptions): UseDialogManagementReturn {
   const permission = useDialogQueue('permission', permissionId, undefined, codexPermissionSupersede);
@@ -177,15 +152,17 @@ export function useDialogManagement({ t, addToast }: UseDialogManagementOptions)
   // A Codex answer Java could not deliver reopens its dialog (see useCodexDeliveryRecovery).
   const reopenPermission = permission.reopen;
   const reopenQuestion = question.reopen;
-  const reopenUndeliveredCodexAnswer = useCallback((answer: SubmittedCodexAnswer) => {
-    if (answer.kind === 'permission') reopenPermission(answer.request);
+  const reopenUndeliveredCodexAnswer = useCallback((answer: SubmittedCodexAnswer, onAccepted?: () => void) => {
+    if (answer.kind === 'permission') reopenPermission(answer.request, onAccepted);
     else reopenQuestion(answer.request);
   }, [reopenPermission, reopenQuestion]);
   const recovery = useCodexDeliveryRecovery({ t, addToast, reopen: reopenUndeliveredCodexAnswer });
 
-  useNextDialog(permission);
-  useNextDialog(question);
-  useNextDialog(plan);
+  const { deferPermissionReplay } = recovery;
+  const openPermission = permission.open;
+  const openPermissionDialog = useCallback((request: PermissionRequest, onAccepted?: () => void) => {
+    if (!deferPermissionReplay(request, onAccepted)) openPermission(request, onAccepted);
+  }, [deferPermissionReplay, openPermission]);
 
   const permissionResponses = usePermissionResponses(permission, recovery, t);
   const questionResponses = useQuestionResponses(question, recovery);
@@ -194,7 +171,7 @@ export function useDialogManagement({ t, addToast }: UseDialogManagementOptions)
   return {
     permissionDialogOpen: permission.isOpen,
     currentPermissionRequest: permission.current,
-    openPermissionDialog: permission.open,
+    openPermissionDialog,
     ...permissionResponses,
 
     askUserQuestionDialogOpen: question.isOpen,

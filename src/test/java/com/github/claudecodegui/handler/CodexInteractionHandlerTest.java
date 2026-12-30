@@ -24,6 +24,34 @@ import static org.junit.Assert.assertTrue;
 /** Checks that controls share the frontend's rule of waiting behind live sends. */
 public class CodexInteractionHandlerTest {
     @Test
+    public void echoesTheSubmittedTokenEvenWhenAnInteractionThrows() throws Exception {
+        RecordingJs callbacks = new RecordingJs();
+        CodexSDKBridge bridge = new CodexSDKBridge() {
+            @Override
+            public JsonObject respondCodexInteraction(String channelId, String cwd, String key,
+                    String token, JsonObject result) {
+                if ("failed".equals(token)) {
+                    throw new IllegalStateException("offline");
+                }
+                return new JsonObject();
+            }
+        };
+        CodexInteractionHandler handler = new CodexInteractionHandler(
+                new HandlerContext(null, null, bridge, null, callbacks));
+        for (String token : new String[]{"ok", "failed"}) {
+            JsonObject message = new JsonObject();
+            message.addProperty("interactionKey", "pending");
+            message.addProperty("dialogToken", token);
+            handler.handle("codex_interaction_response", message.toString());
+            JsonObject result = callbacks.results.poll(5, TimeUnit.SECONDS);
+            assertNotNull(result);
+            assertEquals("pending", result.get("interactionKey").getAsString());
+            assertEquals(token, result.get("dialogToken").getAsString());
+            assertEquals("failed".equals(token), result.has("error"));
+        }
+    }
+
+    @Test
     public void recoveryOnlyReplaysThePendingPlanIdentityToItsOwnThread() throws Exception {
         CompletableFuture<JsonObject> terminal = new CompletableFuture<>();
         AtomicInteger starts = new AtomicInteger();

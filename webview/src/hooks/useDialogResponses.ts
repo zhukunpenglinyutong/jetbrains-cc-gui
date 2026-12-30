@@ -12,6 +12,7 @@ import {
   type PermissionDecision,
 } from './codexDialogResults';
 import type { SubmittedCodexAnswer, useCodexDeliveryRecovery } from './useCodexDeliveryRecovery';
+import { codexPermissionSupersede } from './codexPermissionReplay';
 import type { DialogQueue } from './useDialogQueue';
 
 type DeliveryRecovery = ReturnType<typeof useCodexDeliveryRecovery>;
@@ -49,19 +50,22 @@ function sendCodexResult(
 
 function useCodexForceClose(
   kind: SubmittedCodexAnswer['kind'],
-  forceClose: (targetId: string | null, dialogToken?: string) => void,
+  forceClose: (targetId: string | null, dialogToken?: string, resolvedIdentity?: string) => void,
   forgetCodexAnswers: DeliveryRecovery['forgetCodexAnswers'],
 ) {
-  return useCallback((id?: string | null, dialogToken?: string) => {
+  return useCallback((id?: string | null, dialogToken?: string, resolvedIdentity?: string) => {
     const targetId = id && id.length > 0 ? id : null;
     // The runtime ended these requests. A late delivery failure must not reopen them.
     forgetCodexAnswers((answer) => {
       if (answer.kind !== kind) return false;
+      if (resolvedIdentity && answer.kind === 'permission') {
+        return codexPermissionSupersede.identityKey(answer.request) === resolvedIdentity;
+      }
       const requestId = answer.kind === 'permission' ? answer.request.channelId : answer.request.requestId;
       return (targetId === null || requestId === targetId)
         && (!dialogToken || answer.request.dialogToken === dialogToken);
     });
-    forceClose(targetId, dialogToken);
+    forceClose(targetId, dialogToken, resolvedIdentity);
   }, [kind, forceClose, forgetCodexAnswers]);
 }
 

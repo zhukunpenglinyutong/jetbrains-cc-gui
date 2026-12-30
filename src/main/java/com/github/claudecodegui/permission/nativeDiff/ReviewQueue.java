@@ -16,6 +16,7 @@ import java.util.Set;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
+import java.util.function.Function;
 import java.util.function.LongSupplier;
 
 /**
@@ -39,7 +40,8 @@ final class ReviewQueue {
     enum Decision {
         ACCEPT("accept"),
         ACCEPT_FOR_SESSION("acceptForSession"),
-        DECLINE("decline");
+        DECLINE("decline"),
+        CANCEL("cancel");
 
         private final String wireValue;
 
@@ -52,7 +54,7 @@ final class ReviewQueue {
         }
 
         boolean isAllow() {
-            return this != DECLINE;
+            return this == ACCEPT || this == ACCEPT_FOR_SESSION;
         }
     }
 
@@ -151,11 +153,7 @@ final class ReviewQueue {
                 Consumer<Decision> answer
         );
         ReplyResult respond(JsonObject event, Path root, Decision decision);
-        void fallback(String rawEventJson);
-
-        default void fallback(String rawEventJson, Object pageBinding) {
-            fallback(rawEventJson);
-        }
+        boolean fallback(String rawEventJson, Object pageBinding);
 
         default void recordDecision(JsonObject event, Decision decision, boolean timedOut) {
         }
@@ -170,12 +168,8 @@ final class ReviewQueue {
     private final Object stateLock = new Object();
     private final Map<String, Pending> pending = new LinkedHashMap<>();
     private final Set<String> completed = new LinkedHashSet<>();
-    private final Map<String, Delegated> delegatedToWebview = new LinkedHashMap<>();
     private final Map<String, Long> firstDeadlines = new LinkedHashMap<>();
     private final AtomicLong generation = new AtomicLong();
-
-    private record Delegated(String channelId, Path root, long deadline, long generation) {
-    }
 
     private static final class Pending {
         JsonObject event;
@@ -195,6 +189,9 @@ final class ReviewQueue {
         Timer timer;
         Timer freshTokenWaitTimer;
         boolean ended;
+        boolean delegated;
+        boolean webResponding;
+        boolean receiptRecorded;
         boolean awaitingFreshToken;
         Decision retainedDecision;
         String rejectedStaleToken;
@@ -249,6 +246,18 @@ final class ReviewQueue {
             return interactionKey + "\u0000" + event.get("deliverySequence").getAsString();
         }
         return interactionKey;
+    }
+
+    private static long proposalTime(JsonObject params) {
+        JsonElement value = params.get("startedAtMs");
+        if (value != null && value.isJsonPrimitive()) {
+            try {
+                return Math.max(0L, value.getAsLong());
+            } catch (NumberFormatException ignored) {
+                // Older or malformed metadata must not bypass the rest of the batch checks.
+            }
+        }
+        return 0L;
     }
 
     private static long readTokenVersion(JsonObject event) {
@@ -311,45 +320,33 @@ final class ReviewQueue {
         Timer timerToCancel = null;
         synchronized (stateLock) {
             if (completed.contains(dedupeKey)) {
-                delegatedToWebview.remove(dedupeKey);
                 return true;
             }
-            Delegated delegated = delegatedToWebview.get(dedupeKey);
-            if (delegated != null) {
-                postAction = transitionDelegatedReplayLocked(
-                        dedupeKey, key, event, delegated, activeAndOwned, pageBinding);
-            } else {
-                Pending existing = pending.get(dedupeKey);
-                if (existing != null) {
-                    ReplayOutcome outcome = handlePendingReplayLocked(
-                            dedupeKey, event, existing, pageBinding, liveRegistryToken);
-                    timerToCancel = outcome.timerToCancel();
-                    postAction = outcome.postAction();
-                } else {
-                    long deadline = resolveInitialDeadlineLocked(dedupeKey, params, timeoutMillis);
-                    long gen = generation.get();
-                    if (root == null) {
-                        if (!activeAndOwned) {
-                            rememberLocked(dedupeKey);
-                        } else if (now() >= deadline) {
-                            Pending expiredItem = new Pending(
-                                    event, pageBinding, key, dedupeKey, channelId, null, deadline, gen);
-                            expiredItem.ended = true;
-                            expiredItem.expired = true;
-                            pending.put(dedupeKey, expiredItem);
-                            postAction = () -> env.execute(
-                                    () -> deliver(dedupeKey, expiredItem, Decision.DECLINE, false));
-                        } else {
-                            rememberDelegatedLocked(dedupeKey, new Delegated(channelId, null, deadline, gen));
-                            String fallbackPayload = eventJsonWithDeadline(event, deadline);
-                            postAction = () -> env.fallback(fallbackPayload, pageBinding);
-                        }
+            Pending existing = pending.get(dedupeKey);
+            if (existing != null) {
+                ReplayOutcome outcome = handlePendingReplayLocked(
+                        dedupeKey, event, existing, pageBinding, liveRegistryToken);
+                timerToCancel = outcome.timerToCancel();
+                postAction = outcome.postAction();
+                if (existing.delegated && event == existing.event) {
+                    if (!activeAndOwned || existing.generation != generation.get()) {
+                        existing.cancelled = true;
+                        postAction = () -> expireWebview(existing);
+                    } else if (now() >= existing.deadline) {
+                        postAction = () -> expireWebview(existing);
                     } else {
-                        Pending item = new Pending(
-                                event, pageBinding, key, dedupeKey, channelId, root, deadline, gen);
-                        pending.put(dedupeKey, item);
-                        postAction = () -> env.execute(() -> prepare(dedupeKey, item));
+                        postAction = () -> sendToWebview(existing, event, pageBinding, true);
                     }
+                }
+            } else {
+                long deadline = resolveInitialDeadlineLocked(dedupeKey, params, timeoutMillis);
+                Pending item = new Pending(event, pageBinding, key, dedupeKey, channelId, root,
+                        deadline, generation.get());
+                pending.put(dedupeKey, item);
+                if (root == null) {
+                    postAction = () -> fallbackToWebview(dedupeKey, item);
+                } else {
+                    postAction = () -> env.execute(() -> prepare(dedupeKey, item));
                 }
             }
         }
@@ -435,7 +432,9 @@ final class ReviewQueue {
             return false;
         }
         if (incomingToken.equals(existing.latestToken)) {
-            return false;
+            // A registry lookup can supply the token before the callback supplies its page binding.
+            return (incomingVersion == 0L || incomingVersion >= existing.latestTokenVersion)
+                    && (liveRegistryToken == null || liveRegistryToken.equals(incomingToken));
         }
         if (incomingVersion > 0L && existing.latestTokenVersion > 0L) {
             return incomingVersion > existing.latestTokenVersion;
@@ -452,38 +451,148 @@ final class ReviewQueue {
                 && !incomingToken.equals(existing.rejectedStaleToken);
     }
 
-    private Runnable transitionDelegatedReplayLocked(
-            String dedupeKey,
-            String interactionKey,
-            JsonObject event,
-            Delegated delegated,
-            boolean activeAndOwned,
-            Object pageBinding
-    ) {
-        if (generation.get() != delegated.generation() || !activeAndOwned) {
-            delegatedToWebview.remove(dedupeKey);
-            rememberLocked(dedupeKey);
-            return null;
+    // Keep the snapshots and deadline until the bridge confirms an answer. Even a queued
+    // script can disappear when JCEF reloads, so a successful enqueue never disarms the timer.
+    private Runnable delegateLocked(Pending item) {
+        item.delegated = true;
+        JsonObject event = item.event;
+        Object binding = item.pageBinding;
+        return () -> {
+            Timer timer = env.schedule(() -> expireWebview(item), Math.max(1L, item.deadline - now()));
+            boolean keep;
+            synchronized (stateLock) {
+                keep = item.delegated && pending.get(item.dedupeKey) == item;
+                if (keep) {
+                    item.timer = timer;
+                }
+            }
+            if (keep) {
+                sendToWebview(item, event, binding, true);
+            } else {
+                timer.cancel();
+            }
+        };
+    }
+
+    private void sendToWebview(Pending item, JsonObject event, Object binding, boolean retry) {
+        synchronized (stateLock) {
+            if (!item.delegated || item.cancelled || item.event != event
+                    || pending.get(item.dedupeKey) != item) {
+                return;
+            }
         }
-        if (now() >= delegated.deadline()) {
-            delegatedToWebview.remove(dedupeKey);
-            Pending expiredItem = new Pending(
-                    event,
-                    pageBinding,
-                    interactionKey,
-                    dedupeKey,
-                    delegated.channelId(),
-                    delegated.root(),
-                    delegated.deadline(),
-                    delegated.generation());
-            expiredItem.ended = true;
-            expiredItem.expired = true;
-            pending.put(dedupeKey, expiredItem);
-            return () -> env.execute(() -> deliver(dedupeKey, expiredItem, Decision.DECLINE, false));
+        if (!env.fallback(eventJsonWithDeadline(event, item.deadline), binding) && retry) {
+            // A saturated page queue may recover. A page replacement instead supplies a new event.
+            env.schedule(() -> sendToWebview(item, event, binding, false), 250L);
         }
-        // Re-inject the original deadline on every replay so reloading the web card never resets its timer.
-        String fallbackPayload = eventJsonWithDeadline(event, delegated.deadline());
-        return () -> env.fallback(fallbackPayload, pageBinding);
+    }
+
+    private void expireWebview(Pending item) {
+        Timer timer;
+        synchronized (stateLock) {
+            if (!item.delegated || pending.get(item.dedupeKey) != item) {
+                return;
+            }
+            if (item.webResponding) {
+                // The sender checks the deadline before dispatch and again after a failed attempt.
+                return;
+            }
+            item.expired = !item.cancelled;
+            item.delegated = false;
+            timer = item.timer;
+            item.timer = null;
+        }
+        if (timer != null) {
+            timer.cancel();
+        }
+        env.execute(() -> deliver(item.dedupeKey, item, Decision.DECLINE, false));
+    }
+
+    private static JsonObject webError(String code, String message, boolean retryable) {
+        JsonObject error = new JsonObject();
+        error.addProperty("error", message);
+        error.addProperty("code", code);
+        error.addProperty("retryable", retryable);
+        return error;
+    }
+
+    /** Only the registry-selected file request can consume a web decision. */
+    JsonObject respondFromWebview(String key, long sequence, String token, JsonObject result,
+            Function<JsonObject, JsonObject> dispatch) {
+        Pending item;
+        synchronized (stateLock) {
+            item = pending.get(key + "\u0000" + sequence);
+            if (item == null || !item.delegated || item.cancelled) {
+                return webError(INTERACTION_NOT_PENDING, "File review is no longer pending", false);
+            }
+            if (!item.latestToken.equals(token)) {
+                return webError(STALE_DIALOG_TOKEN, "File review belongs to a different page", false);
+            }
+            if (item.webResponding) {
+                return webError("INTERACTION_BUSY", "File review is already being answered", true);
+            }
+            item.webResponding = true;
+        }
+        Decision requested = switch (FilePreview.text(result, "decision")) {
+            case "accept" -> Decision.ACCEPT;
+            case "acceptForSession" -> Decision.ACCEPT_FOR_SESSION;
+            default -> Decision.DECLINE;
+        };
+        ReplyResult reply = ReplyResult.retryableFailure("No file review acknowledgement");
+        try {
+            DispatchValidation validation = effectiveDecision(item, requested);
+            Decision decision = validation.decision();
+            if (validation.notice() != null && env.active() && env.ownsSession(item.channelId)) {
+                env.notifyOutcome(validation.notice(), validation.detail());
+            }
+            synchronized (stateLock) {
+                if (item.resolved || item.cancelled || pending.get(item.dedupeKey) != item) {
+                    return webError(INTERACTION_NOT_PENDING, "File review is no longer pending", false);
+                }
+                if (!item.latestToken.equals(token)) {
+                    return webError(STALE_DIALOG_TOKEN, "File review belongs to a different page", false);
+                }
+                if (now() >= item.deadline) {
+                    item.expired = true;
+                    decision = Decision.DECLINE;
+                } else if ("cancel".equals(FilePreview.text(result, "decision"))) {
+                    decision = Decision.CANCEL;
+                }
+            }
+            JsonObject wire = new JsonObject();
+            wire.addProperty("decision", decision.wireValue());
+            JsonObject ack = dispatch.apply(wire);
+            reply = ReplyResult.fromAcknowledgement(ack);
+            if (reply.delivered()) {
+                recordConfirmedDecision(item, decision);
+                if (requested.isAllow() && !decision.isAllow()) {
+                    return webError("FILE_REVIEW_DECLINED", "File review is no longer current", false);
+                }
+            }
+            return ack;
+        } finally {
+            Timer timer = null;
+            boolean expire = false;
+            synchronized (stateLock) {
+                item.webResponding = false;
+                if (pending.get(item.dedupeKey) == item) {
+                    if (reply.delivered() || reply.retired() || reply.deliveryUnconfirmed()) {
+                        pending.remove(item.dedupeKey);
+                        rememberLocked(item.dedupeKey);
+                        timer = item.timer;
+                        item.timer = null;
+                    } else {
+                        expire = item.expired || item.cancelled || now() >= item.deadline;
+                    }
+                }
+            }
+            if (timer != null) {
+                timer.cancel();
+            }
+            if (expire) {
+                expireWebview(item);
+            }
+        }
     }
 
     private void handleResolved(JsonObject event, String interactionKey, String dedupeKey) {
@@ -491,7 +600,7 @@ final class ReviewQueue {
         List<Window> windowsToClose = new ArrayList<>();
         List<Timer> timersToCancel = new ArrayList<>();
         synchronized (stateLock) {
-            boolean matched = delegatedToWebview.remove(dedupeKey) != null;
+            boolean matched = false;
             List<Pending> toClose = new ArrayList<>();
             Pending old = pending.remove(dedupeKey);
             if (old != null) {
@@ -509,9 +618,6 @@ final class ReviewQueue {
                 }
                 for (String removeKey : keysToRemove) {
                     pending.remove(removeKey);
-                }
-                if (forgetDelegatedByInteractionKeyLocked(interactionKey)) {
-                    matched = true;
                 }
             }
             for (Pending closed : toClose) {
@@ -599,7 +705,8 @@ final class ReviewQueue {
                     root,
                     params.getAsJsonArray("proposedChanges"),
                     caseInsensitiveOverride,
-                    env::unchanged);
+                    env::unchanged,
+                    proposalTime(params));
             if (preflight.hasConflict()) {
                 declineFromPrepare(
                         dedupeKey,
@@ -618,6 +725,9 @@ final class ReviewQueue {
                         preflight.firstError());
                 return;
             }
+            synchronized (stateLock) {
+                item.files = preflight.previews();
+            }
             if (!preflight.canShowNative()) {
                 throw preflight.firstError() != null
                         ? preflight.firstError()
@@ -629,7 +739,6 @@ final class ReviewQueue {
                 if (item.ended || item.resolved || pending.get(dedupeKey) != item) {
                     return;
                 }
-                item.files = preflight.previews();
                 item.allowAcceptForSession = allowAcceptForSession;
             }
             show(dedupeKey, item, 0);
@@ -763,7 +872,6 @@ final class ReviewQueue {
             synchronized (stateLock) {
                 if (pending.get(dedupeKey) != item
                         || completed.contains(dedupeKey)
-                        || delegatedToWebview.containsKey(dedupeKey)
                         || item.ended
                         || item.resolved) {
                     return;
@@ -816,7 +924,6 @@ final class ReviewQueue {
                 synchronized (stateLock) {
                     boolean stillOwned = pending.get(dedupeKey) == item
                             && !completed.contains(dedupeKey)
-                            && !delegatedToWebview.containsKey(dedupeKey)
                             && !item.ended
                             && !item.resolved
                             && item.index == index;
@@ -884,12 +991,7 @@ final class ReviewQueue {
                     pending.remove(dedupeKey, item);
                     rememberLocked(dedupeKey);
                 } else if (!item.expired && !item.cancelled && activeAndOwned && decisionTime < item.deadline) {
-                    pending.remove(dedupeKey, item);
-                    rememberDelegatedLocked(
-                            dedupeKey, new Delegated(item.channelId, item.root, item.deadline, item.generation));
-                    String fallbackPayload = eventJsonWithDeadline(item.event, item.deadline);
-                    Object pageBinding = item.pageBinding;
-                    postAction = () -> env.fallback(fallbackPayload, pageBinding);
+                    postAction = delegateLocked(item);
                 } else if (!item.cancelled && activeAndOwned && (item.expired || decisionTime >= item.deadline)) {
                     // Preview failed at or after expiry before the timer ran: keep ownership and decline once.
                     item.expired = true;
@@ -970,7 +1072,7 @@ final class ReviewQueue {
             files = item.files;
             allowSession = item.allowAcceptForSession;
         }
-        if (!env.active() || !env.ownsSession(item.channelId) || files.isEmpty()
+        if (!env.active() || !env.ownsSession(item.channelId)
                 || generation.get() != item.generation) {
             return new DispatchValidation(Decision.DECLINE, null, null);
         }
@@ -988,7 +1090,6 @@ final class ReviewQueue {
         // Dispatch-time cutoff: recheck deadline, session ownership and generation right after validation.
         long postCheckTime = now();
         boolean cutoffExpired = false;
-        boolean cutoffInvalid = false;
         synchronized (stateLock) {
             if (item.expired || item.cancelled || item.resolved || postCheckTime >= item.deadline) {
                 if (postCheckTime >= item.deadline) {
@@ -999,9 +1100,6 @@ final class ReviewQueue {
         }
         if (cutoffExpired || !env.active() || !env.ownsSession(item.channelId)
                 || generation.get() != item.generation) {
-            cutoffInvalid = true;
-        }
-        if (cutoffInvalid) {
             return new DispatchValidation(Decision.DECLINE, null, null);
         }
         Decision effective = requested == Decision.ACCEPT_FOR_SESSION && !allowSession
@@ -1023,12 +1121,17 @@ final class ReviewQueue {
                 event = item.event;
             }
             if (alreadyResolved) {
-                reply = ReplyResult.deliveredOk();
+                return;
             } else {
                 DispatchValidation validation = effectiveDecision(item, requested);
                 sentDecision = validation.decision();
                 if (validation.notice() != null && env.active() && env.ownsSession(item.channelId)) {
                     env.notifyOutcome(validation.notice(), validation.detail());
+                }
+                synchronized (stateLock) {
+                    if (item.resolved) {
+                        return;
+                    }
                 }
                 reply = env.respond(event, item.root, sentDecision);
                 if (reply == null) {
@@ -1077,6 +1180,11 @@ final class ReviewQueue {
                         sentDecision = retryValidation.decision();
                         if (retryValidation.notice() != null && env.active() && env.ownsSession(item.channelId)) {
                             env.notifyOutcome(retryValidation.notice(), retryValidation.detail());
+                        }
+                        synchronized (stateLock) {
+                            if (item.resolved) {
+                                return;
+                            }
                         }
                         reply = env.respond(immediateReplay, item.root, sentDecision);
                         if (reply == null) {
@@ -1155,14 +1263,39 @@ final class ReviewQueue {
         }
     }
 
+    private void recordConfirmedDecision(Pending item, Decision decision) {
+        JsonObject event;
+        boolean timedOut;
+        synchronized (stateLock) {
+            // A serverRequest/resolved notification can remove the item while the successful
+            // control acknowledgement is in flight. The dispatch still owns its receipt.
+            if (item.receiptRecorded || item.cancelled || generation.get() != item.generation) {
+                return;
+            }
+            item.receiptRecorded = true;
+            event = item.event;
+            timedOut = item.expired && !decision.isAllow();
+        }
+        if (env.active() && env.ownsSession(item.channelId)) {
+            env.recordDecision(event, decision, timedOut);
+        }
+    }
+
     private void finishDelivery(String dedupeKey, Pending item, Decision sentDecision, ReplyResult reply) {
+        if (reply.delivered()) {
+            synchronized (stateLock) {
+                pending.remove(dedupeKey, item);
+                rememberLocked(dedupeKey);
+            }
+            recordConfirmedDecision(item, sentDecision);
+            return;
+        }
         // Evaluate external state and revalidation outside stateLock.
         boolean active = env.active();
         boolean owned = active && env.ownsSession(item.channelId);
         boolean sameGeneration = generation.get() == item.generation;
 
         boolean mayFallbackRetry = sentDecision.isAllow()
-                && !reply.delivered()
                 && !reply.deliveryUnconfirmed()
                 && !reply.retired()
                 && (reply.retryable() || reply.staleTokenBeforeDispatch());
@@ -1194,21 +1327,15 @@ final class ReviewQueue {
         String preDeclineDetail = null;
         JsonObject declineEvent = null;
         Path declineRoot = null;
-        boolean declineTimedOut = false;
         Runnable postAction = null;
 
         synchronized (stateLock) {
             if (pending.get(dedupeKey) != item) {
                 return;
             }
-            if (reply.delivered() || item.resolved) {
+            if (item.resolved) {
                 pending.remove(dedupeKey, item);
                 rememberLocked(dedupeKey);
-                if (reply.delivered() && !item.resolved && !item.cancelled && sameGeneration && owned) {
-                    JsonObject settledEvent = item.event.deepCopy();
-                    boolean timedOut = item.expired && !sentDecision.isAllow();
-                    postAction = () -> env.recordDecision(settledEvent, sentDecision, timedOut);
-                }
             } else if (reply.deliveryUnconfirmed()) {
                 pending.remove(dedupeKey, item);
                 rememberLocked(dedupeKey);
@@ -1233,7 +1360,6 @@ final class ReviewQueue {
                 // Keep ownership in pending while sending one expiry decline with the latest token.
                 item.expired = true;
                 sendFinalDecline = true;
-                declineTimedOut = true;
                 declineEvent = item.event;
                 declineRoot = item.root;
             } else if (liveConflict != null) {
@@ -1250,18 +1376,18 @@ final class ReviewQueue {
                 declineRoot = item.root;
             } else {
                 // Retryable failure on a still-valid, unexpired allow: atomically hand off to webview.
-                pending.remove(dedupeKey, item);
-                rememberDelegatedLocked(
-                        dedupeKey, new Delegated(item.channelId, item.root, item.deadline, item.generation));
-                String fallbackPayload = eventJsonWithDeadline(item.event, item.deadline);
-                Object pageBinding = item.pageBinding;
-                postAction = () -> env.fallback(fallbackPayload, pageBinding);
+                postAction = delegateLocked(item);
             }
         }
 
         if (sendFinalDecline) {
             if (preDeclineNotice != null && env.active() && env.ownsSession(item.channelId)) {
                 env.notifyOutcome(preDeclineNotice, preDeclineDetail);
+            }
+            synchronized (stateLock) {
+                if (item.resolved) {
+                    return;
+                }
             }
             ReplyResult declineReply;
             try {
@@ -1274,16 +1400,13 @@ final class ReviewQueue {
                 declineReply = ReplyResult.retryableFailure(error.getMessage());
             }
             boolean resolvedDuringDecline;
-            boolean cancelledDuringDecline;
             synchronized (stateLock) {
                 pending.remove(dedupeKey, item);
                 rememberLocked(dedupeKey);
                 resolvedDuringDecline = item.resolved;
-                cancelledDuringDecline = item.cancelled;
             }
-            if (declineReply.delivered() && !resolvedDuringDecline && !cancelledDuringDecline
-                    && generation.get() == item.generation && env.active() && env.ownsSession(item.channelId)) {
-                env.recordDecision(declineEvent.deepCopy(), Decision.DECLINE, declineTimedOut);
+            if (declineReply.delivered()) {
+                recordConfirmedDecision(item, Decision.DECLINE);
             } else if (declineReply.deliveryUnconfirmed()) {
                 if (env.active()) {
                     env.notifyOutcome(OutcomeNotice.DELIVERY_UNCONFIRMED, declineReply.message());
@@ -1322,11 +1445,14 @@ final class ReviewQueue {
         generation.incrementAndGet();
         List<Map.Entry<String, Pending>> toDecline = new ArrayList<>();
         List<Timer> waitTimersToCancel = new ArrayList<>();
+        List<Pending> webToCancel = new ArrayList<>();
         synchronized (stateLock) {
             for (Map.Entry<String, Pending> entry : new ArrayList<>(pending.entrySet())) {
                 Pending item = entry.getValue();
                 item.cancelled = true;
-                if (item.awaitingFreshToken) {
+                if (item.delegated) {
+                    webToCancel.add(item);
+                } else if (item.awaitingFreshToken) {
                     item.awaitingFreshToken = false;
                     item.retainedDecision = null;
                     item.rejectedStaleToken = null;
@@ -1341,6 +1467,9 @@ final class ReviewQueue {
                 }
             }
         }
+        for (Pending item : webToCancel) {
+            expireWebview(item);
+        }
         for (Timer timer : waitTimersToCancel) {
             timer.cancel();
         }
@@ -1354,18 +1483,5 @@ final class ReviewQueue {
         if (completed.size() > MAX_REMEMBERED_KEYS) {
             completed.remove(completed.iterator().next());
         }
-    }
-
-    private void rememberDelegatedLocked(String dedupeKey, Delegated delegated) {
-        delegatedToWebview.put(dedupeKey, delegated);
-        if (delegatedToWebview.size() > MAX_REMEMBERED_KEYS) {
-            delegatedToWebview.remove(delegatedToWebview.keySet().iterator().next());
-        }
-    }
-
-    private boolean forgetDelegatedByInteractionKeyLocked(String interactionKey) {
-        String prefix = interactionKey + "\u0000";
-        return delegatedToWebview.keySet().removeIf(
-                entry -> entry.equals(interactionKey) || entry.startsWith(prefix));
     }
 }

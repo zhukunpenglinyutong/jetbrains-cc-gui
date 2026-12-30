@@ -28,6 +28,7 @@ import java.util.List;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
+import java.util.function.Function;
 import java.util.function.LongSupplier;
 
 /** Binds the batch coordinator to this chat's project and native Codex bridge. */
@@ -206,7 +207,8 @@ public final class NativeFileReview {
                         root == null ? "" : root.toString(),
                         FilePreview.text(event, "interactionKey"),
                         FilePreview.text(event, "dialogToken"),
-                        result);
+                        result,
+                        event.has("deliverySequence") ? event.get("deliverySequence").getAsLong() : -1L);
                 ReviewQueue.ReplyResult reply = ReviewQueue.ReplyResult.fromAcknowledgement(response);
                 if (!reply.delivered()) {
                     LOG.warn("[CodexNativeDiff] Codex file approval response not delivered: " + response);
@@ -215,14 +217,9 @@ public final class NativeFileReview {
             }
 
             @Override
-            public void fallback(String rawEventJson) {
-                fallback(rawEventJson, null);
-            }
-
-            @Override
-            public void fallback(String rawEventJson, Object pageBinding) {
+            public boolean fallback(String rawEventJson, Object pageBinding) {
                 if (rawEventJson == null || rawEventJson.isBlank()) {
-                    return;
+                    return false;
                 }
                 if (pageBinding instanceof HandlerContext.JsSender sender) {
                     String escaped = context.escapeJs(rawEventJson);
@@ -232,10 +229,10 @@ public final class NativeFileReview {
                             + "window.__pendingCodexRuntimeEvents = window.__pendingCodexRuntimeEvents || []; "
                             + "window.__pendingCodexRuntimeEvents.push('" + escaped + "'); "
                             + "}";
-                    sender.send(script);
-                    return;
+                    return sender.send(script);
                 }
                 context.callJavaScript("onCodexRuntimeEvent", context.escapeJs(rawEventJson));
+                return true;
             }
 
             @Override
@@ -287,6 +284,12 @@ public final class NativeFileReview {
                         error);
             }
         });
+    }
+
+    /** Revalidate the original file snapshots on the control executor for web fallback answers. */
+    public JsonObject respondFromWebview(String key, long sequence, String token, JsonObject result,
+            Function<JsonObject, JsonObject> dispatch) {
+        return queue.respondFromWebview(key, sequence, token, result, dispatch);
     }
 
     /**

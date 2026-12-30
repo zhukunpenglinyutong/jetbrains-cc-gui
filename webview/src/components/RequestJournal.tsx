@@ -1,4 +1,4 @@
-import { createContext, memo, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode, type Dispatch, type SetStateAction } from 'react';
+import { createContext, memo, useContext, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode, type Dispatch, type SetStateAction } from 'react';
 import { useTranslation } from 'react-i18next';
 import { DialogContext } from '../contexts/DialogContext';
 import type { ClaudeMessage, CodexRequestOrigin } from '../types';
@@ -29,6 +29,11 @@ export interface Receipt extends RequestIdentity, ReceiptMeta {
   detail?: string;
   callHint?: string;
 }
+interface NativeReceipt extends Receipt {
+  rootThreadId: string;
+  toolUseId: string;
+  codexOrigin: Required<CodexRequestOrigin>;
+}
 interface Position {
   anchor?: string;
   turn?: string;
@@ -46,7 +51,6 @@ interface RecordState {
   session: string;
   active?: RequestIdentity;
   last?: Receipt;
-  lastExternal: readonly Receipt[];
   detached: boolean;
   records: RecordedRequest[];
   slots: CallSlot[];
@@ -86,11 +90,11 @@ interface Journal {
   /** Requests of other kinds waiting behind the active one; their deadlines keep running. */
   queued: number;
   last?: Receipt;
-  /** Settled native IDE decisions recorded without opening a webview dialog. */
-  externalReceipts: readonly Receipt[];
+  /** Delivered file decisions from both the native diff and the webview fallback. */
+  externalReceipts: readonly NativeReceipt[];
   record: (label: string, detail?: string, meta?: ReceiptMeta) => void;
 }
-const emptyReceipts: readonly Receipt[] = [];
+const emptyReceipts: readonly NativeReceipt[] = [];
 const MAX_EXTERNAL_RECEIPTS = 128;
 const JournalContext = createContext<Journal>({ queued: 0, externalReceipts: emptyReceipts, record: () => {} });
 export const useRequestJournal = () => useContext(JournalContext);
@@ -101,6 +105,7 @@ function firstNonEmptyId(...values: unknown[]): string | undefined {
 
 interface NativeDecisionRecordedEvent {
   kind?: string;
+  rootThreadId?: string | null;
   threadId?: string | null;
   turnId?: string | null;
   itemId?: string | null;
@@ -131,7 +136,6 @@ export function RequestJournalProvider({ children, provider }: { children: React
   const tRef = useRef(t);
   tRef.current = t;
   const identity = useSyncExternalStore(subscribeTranscript, getTranscriptIdentity);
-  const scopeKey = `${identity}\u0000${provider ?? ''}`;
   const cache = useMemo<JournalCache>(() => ({ keys: { current: undefined }, expanded: new Set() }), [identity, provider]);
   const dialogs = useContext(DialogContext);
   const permission = dialogs?.currentPermissionRequest;
@@ -160,16 +164,16 @@ export function RequestJournalProvider({ children, provider }: { children: React
   const active = ordered.find(item => item.kind !== 'question' || question?.isBlocking !== false) ?? ordered[0];
   const [control, register] = useState<SheetControl>();
   const [last, setLast] = useState<Receipt>();
-  const [externalState, setExternalState] = useState<{ scopeKey: string; items: readonly Receipt[] }>({
-    scopeKey,
+  // Java can replay native decisions before React restores the provider and session.
+  // Buffer within this transcript, then project only onto the confirmed Codex root.
+  const [externalState, setExternalState] = useState<{ identity: string; items: readonly NativeReceipt[] }>({
+    identity,
     items: emptyReceipts,
   });
-  const externalReceipts = externalState.scopeKey === scopeKey ? externalState.items : emptyReceipts;
-  if (externalState.scopeKey !== scopeKey) {
-    setExternalState({ scopeKey, items: emptyReceipts });
-  }
-  useEffect(() => {
-    if (provider && provider !== 'codex') return;
+  if (externalState.identity !== identity) setExternalState({ identity, items: emptyReceipts });
+  const externalReceipts = externalState.identity === identity && (!provider || provider === 'codex')
+    ? externalState.items : emptyReceipts;
+  useLayoutEffect(() => {
     const handleNativeDecision = (event: Event) => {
       const detail = (event as CustomEvent<NativeDecisionRecordedEvent>).detail;
       if (!detail || detail.kind !== 'interactionDecisionRecorded' || !detail.interactionKey) return;
@@ -179,10 +183,10 @@ export function RequestJournalProvider({ children, provider }: { children: React
         ? detail.payload.params
         : {};
       const toolUseId = firstNonEmptyId(detail.itemId, params.itemId, params.item_id, params.callId, params.call_id);
-      const codexOrigin: CodexRequestOrigin = {
-        threadId: firstNonEmptyId(detail.threadId, params.threadId, params.thread_id),
-        turnId: firstNonEmptyId(detail.turnId, params.turnId, params.turn_id),
-      };
+      const threadId = firstNonEmptyId(detail.threadId, params.threadId, params.thread_id);
+      const turnId = firstNonEmptyId(detail.turnId, params.turnId, params.turn_id);
+      if (!toolUseId || !threadId || !turnId || method !== 'item/fileChange/requestApproval') return;
+      const rootThreadId = firstNonEmptyId(detail.rootThreadId) ?? threadId;
       const timedOut = detail.timedOut === true;
       const decision = detail.decision;
       let decisionLabel: string;
@@ -198,23 +202,30 @@ export function RequestJournalProvider({ children, provider }: { children: React
       } else if (decision === 'acceptForSession') {
         decisionLabel = translate('permission.allowSession');
         granted = true;
-      } else {
+      } else if (decision === 'cancel') {
+        decisionLabel = translate('common.cancel');
+        outcome = 'cancelled';
+        granted = false;
+      } else if (decision === 'decline') {
         decisionLabel = translate('permission.deny');
         outcome = 'denied';
         granted = false;
-      }
+      } else return;
       const formatted = buildPermissionReceipt(
         { toolName: method, codexMethod: method, inputs: params },
         decisionLabel,
         translate,
         { granted },
       );
-      const receipt: Receipt = {
-        id: `permission:native:${detail.interactionKey}:${detail.deliverySequence ?? 0}`,
+      const receipt: NativeReceipt = {
+        id: 'permission:native:' + JSON.stringify([
+          rootThreadId, threadId, turnId, toolUseId, detail.interactionKey, detail.deliverySequence ?? 0,
+        ]),
         kind: 'permission',
         toolName: method,
         toolUseId,
-        codexOrigin: codexOrigin.threadId || codexOrigin.turnId ? codexOrigin : undefined,
+        rootThreadId,
+        codexOrigin: { threadId, turnId },
         label: formatted.label,
         detail: formatted.detail,
         outcome,
@@ -222,25 +233,30 @@ export function RequestJournalProvider({ children, provider }: { children: React
         target: formatted.target,
         detailItems: formatted.detailItems,
       };
+      const transcript = getTranscriptIdentity();
       setExternalState((prev) => {
-        const base = prev.scopeKey === scopeKey ? prev.items : emptyReceipts;
+        const base = prev.identity === transcript ? prev.items : emptyReceipts;
         if (base.some((entry) => entry.id === receipt.id)) return prev;
         const next = base.length >= MAX_EXTERNAL_RECEIPTS
           ? [...base.slice(base.length - MAX_EXTERNAL_RECEIPTS + 1), receipt]
           : [...base, receipt];
-        return { scopeKey, items: next };
+        return { identity: transcript, items: next };
       });
     };
     window.addEventListener('codex-runtime-event', handleNativeDecision);
     return () => window.removeEventListener('codex-runtime-event', handleNativeDecision);
-  }, [provider, scopeKey]);
+  }, []);
   const queued = ordered.length - (active ? 1 : 0);
+  // A stale preview can turn an attempted approval into a decline. Only Java
+  // knows which file decision reached the runtime, even for the webview fallback.
+  const waitForFileDecision = active?.kind === 'permission' && permission?.provider === 'codex'
+    && permission.codexMethod === 'item/fileChange/requestApproval';
   const journal = useMemo(() => ({
     active, queued, last, externalReceipts, control, register,
     record(label: string, detail?: string, meta?: ReceiptMeta) {
-      if (active) setLast({ ...active, label, detail, ...meta });
+      if (active && !waitForFileDecision) setLast({ ...active, label, detail, ...meta });
     },
-  }), [active, queued, last, externalReceipts, control, register]);
+  }), [active, queued, last, externalReceipts, control, register, waitForFileDecision]);
   return <JournalCacheContext.Provider value={cache}>
     <JournalContext.Provider value={journal}>{children}</JournalContext.Provider>
   </JournalCacheContext.Provider>;
@@ -396,8 +412,9 @@ function collectFallbacks(
 function buildRecordViews(
   entries: readonly RecordedRequest[], callSlots: readonly CallSlot[], keys: readonly string[],
   position: Position, active: RequestIdentity | undefined, fallbacks: readonly FallbackSlot[],
+  nativeReceipts: readonly NativeReceipt[],
 ) {
-  if (!entries.length && !active) return emptyRows;
+  if (!entries.length && !active && !nativeReceipts.length) return emptyRows;
   const rows = new Map<string, RowRequests>();
   const slots = new Map<string, CallSlot[]>();
   // Match repeated IDs in display order, with the open dialog after past decisions.
@@ -424,6 +441,14 @@ function buildRecordViews(
     return undefined;
   }
 
+  function slotFor(row: string, index: number | typeof FALLBACK_SLOT) {
+    const groups: RowRequests = rows.get(row) ?? new Map();
+    rows.set(row, groups);
+    const slot = groups.get(index) ?? { records: [], pending: false };
+    groups.set(index, slot);
+    return slot;
+  }
+
   function locate(request: RequestIdentity, { anchor, turn }: Position) {
     const call = takeMatchingCall(turn, request);
     // A streaming placeholder can disappear before its tool arrives.
@@ -431,16 +456,19 @@ function buildRecordViews(
     const fallback = fallbackById.get(request.id);
     const row = call?.row ?? fallback?.ownerRow ?? anchor;
     if (!row) return;
-    const groups: RowRequests = rows.get(row) ?? new Map();
-    rows.set(row, groups);
     const index = call?.blockIndex ?? fallback?.blockIndex ?? FALLBACK_SLOT;
-    const slot = groups.get(index) ?? { records: [], pending: false };
-    groups.set(index, slot);
-    return { slot, callHint: call?.callHint };
+    return { slot: slotFor(row, index), callHint: call?.callHint };
   }
   for (const entry of entries) {
     const target = locate(entry, entry);
     if (target) target.slot.records.push(target.callHint ? { ...entry, callHint: target.callHint } : entry);
+  }
+  // A native decision can arrive before its tool, after later turns, or during
+  // pagination. It has an exact origin, so never attach it to a fallback row.
+  for (const entry of nativeReceipts) {
+    const call = callSlots.find(slot => matchesCall(entry, slot));
+    if (!call) continue;
+    slotFor(call.row, call.blockIndex).records.push(call.callHint ? { ...entry, callHint: call.callHint } : entry);
   }
   if (active) {
     const open = locate(active, position);
@@ -509,27 +537,21 @@ export function useRequestRecords(
   messages: readonly ClaudeMessage[] = emptyMessages,
 ) {
   const { active, last, externalReceipts } = useRequestJournal();
+  const nativeReceipts = useMemo(
+    () => externalReceipts.filter(entry => session === `session:codex:${entry.rootThreadId}`),
+    [session, externalReceipts],
+  );
   const cache = useContext(JournalCacheContext);
   const [state, setState] = useState<RecordState>(() => {
     if (cache?.state?.session === session) return cache.state;
     const tail = tailPosition(keys, turns, layouts, messages, active);
     const tracked = new Set(active?.toolUseId ? [active.toolUseId] : []);
-    for (const entry of externalReceipts) {
-      if (entry.toolUseId) tracked.add(entry.toolUseId);
-    }
+    for (const entry of nativeReceipts) tracked.add(entry.toolUseId);
     const slots = collectSlots(layouts, keys, turns, tracked, messages);
     const position = active ? restoredPosition(slots, active, tail) : tail;
-    const initialRecords: RecordedRequest[] = [];
-    for (const entry of externalReceipts) {
-      const entryTail = tailPosition(keys, turns, layouts, messages, entry);
-      const entryPos = restoredPosition(slots, entry, entryTail);
-      if (entryPos.anchor || entry.toolUseId) {
-        initialRecords.push({ ...entry, ...entryPos });
-      }
-    }
-    const records = initialRecords.length ? initialRecords : emptyEntries;
+    const records = emptyEntries;
     return {
-      session, active, last, lastExternal: externalReceipts, detached: false, records, slots, position,
+      session, active, last, detached: false, records, slots, position,
       fallbacks: collectFallbacks(layouts, keys, messages, records, active, position),
     };
   });
@@ -539,27 +561,13 @@ export function useRequestRecords(
     cache.state = state;
   }, [cache, state]);
   const restored = Boolean(!state.position.anchor && keys.length && session === state.session);
-  const externalChanged = externalReceipts !== state.lastExternal;
   const eventChanged = session !== state.session || active !== state.active
-    || last !== state.last || externalChanged || restored;
+    || last !== state.last || restored;
   let nextRecords = session === state.session ? state.records : emptyEntries;
   if (eventChanged) {
     if (!state.detached && session === state.session && last && last !== state.last && state.active?.id === last.id
         && (state.position.anchor || last.toolUseId)) {
       nextRecords = [...nextRecords, { ...last, ...state.position }];
-    }
-    if (session === state.session && externalChanged && externalReceipts.length) {
-      const previousIds = new Set(state.lastExternal.map(entry => entry.id));
-      const newExternal = externalReceipts.filter(
-        entry => !previousIds.has(entry.id) && !nextRecords.some(existing => existing.id === entry.id),
-      );
-      if (newExternal.length) {
-        const added = newExternal.flatMap((entry) => {
-          const entryTail = tailPosition(keys, turns, layouts, messages, entry);
-          return entryTail.anchor || entry.toolUseId ? [{ ...entry, ...entryTail }] : [];
-        });
-        if (added.length) nextRecords = [...nextRecords, ...added];
-      }
     }
     // A rejected transport can reopen the exact same native request.
     if (active && nextRecords.some(entry => entry.id === active.id)) {
@@ -572,9 +580,10 @@ export function useRequestRecords(
     for (const entry of nextRecords) {
       if (entry.toolUseId) ids.add(entry.toolUseId);
     }
+    for (const entry of nativeReceipts) ids.add(entry.toolUseId);
     if (active?.toolUseId) ids.add(active.toolUseId);
     return ids;
-  }, [nextRecords, active]);
+  }, [nextRecords, active, nativeReceipts]);
   const slots = useMemo(() => collectSlots(layouts, keys, turns, trackedIds, messages),
     [layouts, keys, turns, trackedIds, messages]);
   const moved = !deepEqual(state.slots, slots);
@@ -600,14 +609,14 @@ export function useRequestRecords(
   if (eventChanged || moved || !deepEqual(state.fallbacks, fallbacks)) {
     const detached = Boolean(active && active === state.active && (session !== state.session || state.detached));
     setState({
-      session, active, position, last, lastExternal: externalReceipts,
+      session, active, position, last,
       detached, records: nextRecords, slots, fallbacks,
     });
   }
   return useMemo(() => buildRecordViews(
     state.records, state.slots, keys, state.position,
-    state.detached ? undefined : state.active, state.fallbacks,
-  ), [state, keys]);
+    state.detached ? undefined : state.active, state.fallbacks, nativeReceipts,
+  ), [state, keys, nativeReceipts]);
 }
 
 type RenderSegment =

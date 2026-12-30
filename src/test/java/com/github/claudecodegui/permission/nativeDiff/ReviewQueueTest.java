@@ -213,16 +213,13 @@ public class ReviewQueueTest {
             return replyResult;
         }
 
-        @Override
-        public void fallback(String rawEventJson) {
-            fallbacks.add(rawEventJson);
-            fallbackBindings.add(null);
-        }
+        boolean fallbackAccepted = true;
 
         @Override
-        public void fallback(String rawEventJson, Object pageBinding) {
+        public boolean fallback(String rawEventJson, Object pageBinding) {
             fallbacks.add(rawEventJson);
             fallbackBindings.add(pageBinding);
+            return fallbackAccepted;
         }
 
         @Override
@@ -1289,6 +1286,255 @@ public class ReviewQueueTest {
         boolean fellBack = env.fallbacks.size() == 1;
         boolean declined = env.responses.equals(List.of(ReviewQueue.Decision.ACCEPT, ReviewQueue.Decision.DECLINE));
         assertTrue("Must either hand off to webview or send expiry decline", fellBack ^ declined);
+    }
+
+    @Test
+    public void rejectsSavesBetweenTheProposalAndTheFirstReadEvenWithAMatchingHunk() throws IOException {
+        Path file = Files.writeString(root.resolve("source"), "line\nsrc\n");
+        JsonObject event = request("proposal", 1L, arrayOf(
+                FilePreviewTest.change("source", "update", "@@ -2 +2 @@\n-src\n+new\n")));
+        event.getAsJsonObject("payload").getAsJsonObject("params")
+                .addProperty("startedAtMs", Files.getLastModifiedTime(file).toMillis());
+        FakeEnv env = new FakeEnv(root);
+        ReviewQueue queue = new ReviewQueue(env);
+        queue.handle(event.toString());
+        Files.writeString(file, "src\nsrc\n");
+        env.drain();
+        assertEquals(List.of(ReviewQueue.Decision.DECLINE), env.responses);
+        assertTrue(env.buttons.isEmpty());
+        assertTrue(env.fallbacks.isEmpty());
+    }
+
+    @Test
+    public void webFallbackRevalidatesTheOriginalMoveAndDeleteSnapshotsAfterReplay() throws IOException {
+        Files.writeString(root.resolve("from"), "old\n");
+        Path notes = Files.writeString(root.resolve("notes"), "notes\n");
+        JsonObject move = FilePreviewTest.change("from", "update", "@@ -1 +1 @@\n-old\n+new\n");
+        move.addProperty("movePath", "to");
+        JsonArray changes = arrayOf(move);
+        changes.add(FilePreviewTest.change("notes", "delete", "notes\n"));
+        JsonObject event = request("fallback", 12L, changes);
+        FakeEnv env = new FakeEnv(root);
+        ReviewQueue queue = new ReviewQueue(env);
+        queue.handle(event.toString());
+        env.drain();
+        assertEquals(1, env.fallbacks.size());
+        Files.writeString(notes, "new notes\n");
+        event.addProperty("dialogToken", "second");
+        queue.handle(event.toString());
+        JsonObject allow = new JsonObject();
+        allow.addProperty("decision", "acceptForSession");
+        JsonObject stale = queue.respondFromWebview("fallback", 12L, "first-token", allow, choice -> {
+            throw new AssertionError("A superseded webview dispatched a decision");
+        });
+        assertEquals("STALE_DIALOG_TOKEN", FilePreview.text(stale, "code"));
+        JsonObject ack = queue.respondFromWebview("fallback", 12L, "second", allow, choice -> {
+            assertEquals("decline", FilePreview.text(choice, "decision"));
+            return new JsonObject();
+        });
+        assertEquals("FILE_REVIEW_DECLINED", FilePreview.text(ack, "code"));
+        assertEquals(List.of(ReviewQueue.OutcomeNotice.STALE_PREVIEW), env.notices);
+        assertEquals(1, env.recordedDecisions.size());
+        assertEquals(ReviewQueue.Decision.DECLINE, env.recordedDecisions.get(0).decision());
+        env.timeout.run();
+        env.drain();
+        assertTrue(env.responses.isEmpty());
+    }
+
+    @Test
+    public void webRetryAfterNativeSendFailureRechecksAndRetainsSnapshotsUntilSuccess() throws IOException {
+        FakeEnv env = new FakeEnv(root);
+        ReviewQueue queue = new ReviewQueue(env);
+        env.replyResult = ReviewQueue.ReplyResult.retryableFailure("busy");
+        queue.handle(request("retry", 3L, 1).toString());
+        env.drain();
+        env.buttons.get(0).accept(ReviewQueue.Decision.ACCEPT);
+        env.drain();
+        JsonObject allow = new JsonObject();
+        allow.addProperty("decision", "accept");
+        queue.respondFromWebview("retry", 3L, "first-token", allow, choice -> {
+            assertEquals("accept", FilePreview.text(choice, "decision"));
+            return ackError("busy", "RETRY", true, false);
+        });
+        assertTrue(env.recordedDecisions.isEmpty());
+        Files.writeString(root.resolve("new-0"), "another file\n");
+        queue.respondFromWebview("retry", 3L, "first-token", allow, choice -> {
+            assertEquals("decline", FilePreview.text(choice, "decision"));
+            return new JsonObject();
+        });
+        assertEquals(ReviewQueue.Decision.DECLINE, env.recordedDecisions.get(0).decision());
+    }
+
+    @Test
+    public void registryAdoptionAlsoAdoptsTheMatchingPageAndARejectedSendStillExpires() {
+        FakeEnv env = new FakeEnv(root);
+        AtomicLong clock = new AtomicLong(100L);
+        ReviewQueue queue = new ReviewQueue(env, clock::get);
+        env.pageBindingSupplier = () -> "old";
+        JsonObject event = request("binding", 1L, 1);
+        event.addProperty("dialogTokenVersion", 1L);
+        queue.handle(event.toString());
+        env.drain();
+        env.currentTokenLookup = key -> "replacement";
+        env.currentTokenVersionLookup = key -> 2L;
+        env.fallbackAccepted = false;
+        env.respondHandler = sent -> {
+            if (env.responses.size() == 1) {
+                return ReviewQueue.ReplyResult.fromAcknowledgement(
+                        ackError("stale", "STALE_DIALOG_TOKEN", false, false));
+            }
+            if (env.responses.size() == 2) {
+                env.pageBindingSupplier = () -> "new";
+                event.addProperty("dialogToken", "replacement");
+                event.addProperty("dialogTokenVersion", 2L);
+                queue.handle(event.toString());
+                return ReviewQueue.ReplyResult.retryableFailure("temporarily unavailable");
+            }
+            return ReviewQueue.ReplyResult.deliveredOk();
+        };
+        env.buttons.get(0).accept(ReviewQueue.Decision.ACCEPT);
+        env.drain();
+        assertEquals(List.of("new"), env.fallbackBindings);
+        assertEquals(3, env.scheduledTimers.size());
+        env.scheduledTimers.get(2).run();
+        assertEquals(List.of("new", "new"), env.fallbackBindings);
+        clock.addAndGet(env.timeoutMillis());
+        env.scheduledTimers.get(1).run();
+        env.drain();
+        assertEquals(List.of(ReviewQueue.Decision.ACCEPT, ReviewQueue.Decision.ACCEPT,
+                ReviewQueue.Decision.DECLINE), env.responses);
+        assertEquals(List.of("first-token", "replacement", "replacement"), env.tokens);
+        assertTrue(env.recordedDecisions.get(0).timedOut());
+    }
+
+    @Test
+    public void confirmedRepliesRecordOnceWhenResolutionWinsTheRace() {
+        for (boolean finalDecline : new boolean[]{false, true}) {
+            AtomicLong clock = new AtomicLong(100L);
+            FakeEnv env = new FakeEnv(root);
+            ReviewQueue queue = new ReviewQueue(env, clock::get);
+            JsonObject event = request("race", 1L, 1);
+            queue.handle(event.toString());
+            env.drain();
+            event.addProperty("kind", "interactionResolved");
+            env.respondHandler = sent -> {
+                if (finalDecline && env.responses.size() == 1) {
+                    clock.addAndGet(env.timeoutMillis());
+                    return ReviewQueue.ReplyResult.retryableFailure("busy");
+                }
+                queue.handle(event.toString());
+                return ReviewQueue.ReplyResult.deliveredOk();
+            };
+            env.buttons.get(0).accept(ReviewQueue.Decision.ACCEPT);
+            env.drain();
+            queue.handle(event.toString());
+            assertEquals(1, env.recordedDecisions.size());
+            assertEquals(finalDecline ? ReviewQueue.Decision.DECLINE : ReviewQueue.Decision.ACCEPT,
+                    env.recordedDecisions.get(0).decision());
+            assertEquals(finalDecline, env.recordedDecisions.get(0).timedOut());
+        }
+    }
+
+    @Test
+    public void resolutionBeforeDispatchDoesNotCreateAReceipt() {
+        FakeEnv env = new FakeEnv(root);
+        ReviewQueue queue = new ReviewQueue(env);
+        JsonObject event = request("resolved", 1L, 1);
+        queue.handle(event.toString());
+        env.drain();
+        env.buttons.get(0).accept(ReviewQueue.Decision.ACCEPT);
+        event.addProperty("kind", "interactionResolved");
+        queue.handle(event.toString());
+        env.drain();
+        assertTrue(env.responses.isEmpty());
+        assertTrue(env.recordedDecisions.isEmpty());
+    }
+
+    @Test
+    public void expiredWebCancelDeclinesAndCannotChangeANewerDelivery() throws Exception {
+        AtomicLong clock = new AtomicLong(100L);
+        FakeEnv env = new FakeEnv(root);
+        ReviewQueue queue = new ReviewQueue(env, clock::get);
+        queue.handle(request("late", 1L, 0).toString());
+        env.drain();
+        clock.addAndGet(env.timeoutMillis());
+        JsonObject cancel = new JsonObject();
+        cancel.addProperty("decision", "cancel");
+        queue.respondFromWebview("late", 1L, "first-token", cancel, wire -> {
+            assertEquals("decline", FilePreview.text(wire, "decision"));
+            return new JsonObject();
+        });
+        assertTrue(env.recordedDecisions.get(0).timedOut());
+
+        CodexSDKBridge bridge = new CodexSDKBridge();
+        Field field = CodexSDKBridge.class.getDeclaredField("interactionRegistry");
+        field.setAccessible(true);
+        CodexInteractionRegistry registry = (CodexInteractionRegistry) field.get(bridge);
+        CodexInteractionRegistry.Entry first = registry.register(new JsonPrimitive(9),
+                "item/fileChange/requestApproval", "chat", "epoch", "gen", "root",
+                "root", "turn", "one", new JsonObject(), 0L);
+        CodexInteractionRegistry.Entry second = registry.register(new JsonPrimitive(9),
+                "item/fileChange/requestApproval", "chat", "epoch", "gen", "root",
+                "root", "turn", "two", new JsonObject(), 0L);
+        assertEquals(first.interactionKey(), second.interactionKey());
+        JsonObject ack = bridge.respondCodexInteraction("chat", root.toString(), first.interactionKey(),
+                registry.pageToken(second.interactionKey()), cancel, first.deliverySequence());
+        assertTrue(ack.has("error"));
+        assertTrue(ReviewQueue.ReplyResult.fromAcknowledgement(ack).retired());
+        assertEquals(second.deliverySequence(), bridge.pendingFileReviewSequence(first.interactionKey()));
+    }
+
+    @Test
+    public void webFilesOutsideNativeRenderingLimitsStillDetectEdits() throws IOException {
+        for (byte[] bytes : new byte[][]{
+                "x\n".repeat(FilePreview.MAX_PREVIEW_LINES + 1).getBytes(StandardCharsets.UTF_8),
+                new byte[(int) FilePreview.MAX_PREVIEW_BYTES + 1],
+                {(byte) 0xff, (byte) 0xfe}
+        }) {
+            FakeEnv env = new FakeEnv(root);
+            ReviewQueue queue = new ReviewQueue(env);
+            Path file = Files.write(root.resolve("large"), bytes);
+            JsonObject change = FilePreviewTest.change("large", "delete", new String(bytes, StandardCharsets.UTF_8));
+            queue.handle(request("large", 1L, arrayOf(change)).toString());
+            env.drain();
+            assertEquals(1, env.fallbacks.size());
+            Files.writeString(file, "changed");
+            JsonObject allow = new JsonObject();
+            allow.addProperty("decision", "accept");
+            JsonObject ack = queue.respondFromWebview("large", 1L, "first-token", allow, wire -> {
+                assertEquals("decline", FilePreview.text(wire, "decision"));
+                return new JsonObject();
+            });
+            assertEquals("FILE_REVIEW_DECLINED", FilePreview.text(ack, "code"));
+        }
+    }
+
+    @Test
+    public void webAnswerAndTimeoutNeverDispatchTwiceOrReopenAnUnconfirmedAnswer() {
+        for (boolean unconfirmed : new boolean[]{false, true}) {
+            FakeEnv env = new FakeEnv(root);
+            ReviewQueue queue = new ReviewQueue(env);
+            JsonObject event = request("web", 9L, new JsonArray());
+            queue.handle(event.toString());
+            env.drain();
+            JsonObject result = new JsonObject();
+            result.addProperty("decision", "cancel");
+            queue.respondFromWebview("web", 9L, "first-token", result, wire -> {
+                assertEquals("cancel", FilePreview.text(wire, "decision"));
+                env.timeout.run();
+                env.drain();
+                return unconfirmed ? ackError("unknown", "DELIVERY_UNCONFIRMED", false, true) : new JsonObject();
+            });
+            queue.handle(event.toString());
+            env.drain();
+            assertEquals(1, env.fallbacks.size());
+            assertTrue(env.responses.isEmpty());
+            assertEquals(unconfirmed ? 0 : 1, env.recordedDecisions.size());
+            if (!unconfirmed) {
+                assertEquals(ReviewQueue.Decision.CANCEL, env.recordedDecisions.get(0).decision());
+                assertFalse(env.recordedDecisions.get(0).timedOut());
+            }
+        }
     }
 
     @Test
