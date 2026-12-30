@@ -64,6 +64,23 @@ public class WindowEventHandlerTest {
         assertEquals("4:5:6:7:B:true", observed.get());
     }
 
+    /** Verifies that a page-reported activation frame stall reaches the recovery callback. */
+    @Test
+    public void dispatchesActivationFrameStalledCallback() {
+        AtomicReference<String> observed = new AtomicReference<>();
+        HandlerContext context = new HandlerContext(null, null, null, null, new NoOpJsCallback());
+        WindowEventHandler handler = new WindowEventHandler(context, new NoOpCallback() {
+            @Override
+            public void onActivationFrameStalled(String content) {
+                observed.set(content);
+            }
+        });
+
+        String payload = "{\"rafAgeMs\":1700,\"visibility\":\"visible\",\"focus\":true}";
+        assertTrue(handler.handle("activation_frame_stalled", payload));
+        assertEquals(payload, observed.get());
+    }
+
     /** Verifies that request_transcript_replay dispatches the replay callback. */
     @Test
     public void dispatchesRequestTranscriptReplayCallback() {

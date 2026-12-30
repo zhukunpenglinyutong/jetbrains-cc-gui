@@ -20,6 +20,7 @@ import { installSessionSupplierCallbacks } from './utils/sessionSupplierEvents';
 import { isOlderSequence, parseSequence } from './hooks/windowCallbacks/parseSequence';
 import { debugLog } from './utils/debug';
 import { forceWebviewRepaint, repaintRemoteWebview } from './utils/forceWebviewRepaint';
+import { createActivationFrameProbe } from './utils/activationFrameProbe';
 import { fontSizeLevelToScale } from './utils/fontScale';
 import {
   advanceSurfaceDamagePulse,
@@ -55,8 +56,9 @@ installSessionSupplierCallbacks();
 
 function createBridgeHeartbeatStarter() {
   let started = false;
+  let probeActivationFrame = () => {};
 
-  return () => {
+  const start = () => {
     if (started) return;
     started = true;
 
@@ -84,6 +86,15 @@ function createBridgeHeartbeatStarter() {
       sendBridgeEvent('heartbeat', payload);
     }, intervalMs);
 
+    probeActivationFrame = createActivationFrameProbe({
+      getLastRafAt: () => lastRafAt,
+      getVisibility: () => document.visibilityState,
+      hasFocus: () => document.hasFocus(),
+      requestFrame: (callback) => window.requestAnimationFrame(callback),
+      cancelFrame: (id) => window.cancelAnimationFrame(id),
+      sendMessage: (payload) => sendBridgeEvent('activation_frame_stalled', payload),
+    });
+
     const cleanup = () => {
       if (rafId !== null) {
         cancelAnimationFrame(rafId);
@@ -105,6 +116,11 @@ function createBridgeHeartbeatStarter() {
     }
 
     debugLog('[Main] Bridge heartbeat enabled');
+  };
+
+  return {
+    start,
+    probeActivationFrame: () => probeActivationFrame(),
   };
 }
 
@@ -743,8 +759,12 @@ if (typeof window !== 'undefined') {
   };
   window.pruneClosedDrafts = pruneClosedDrafts;
   window.onTabActivated = (remote) => {
-    if (remote === true || remote === 'true') repaintRemoteWebview();
-    else forceWebviewRepaint('tab-activated');
+    if (remote === true || remote === 'true') {
+      repaintRemoteWebview();
+    } else {
+      forceWebviewRepaint('tab-activated');
+      startBridgeHeartbeat.probeActivationFrame();
+    }
   };
 }
 
@@ -779,7 +799,7 @@ waitForBridge(() => {
   debugLog('[Main] Bridge ready, setting up slash commands');
   setupSlashCommandsCallback();
   setupDollarCommandsCallback();
-  startBridgeHeartbeat();
+  startBridgeHeartbeat.start();
 
   // Java replays the session on frontend_ready, so wait for the chat callbacks to mount. A tree
   // that failed to render must still report readiness, as it did before the draft restore.
@@ -789,6 +809,8 @@ waitForBridge(() => {
     frontendReadySent = true;
     debugLog('[Main] Sending frontend_ready signal');
     if (sendBridgeEvent('frontend_ready')) completeDraftRestore();
+    // A recovery reload on a frozen windowed surface also never paints; probe this page as well.
+    startBridgeHeartbeat.probeActivationFrame();
   };
   void chatMounted.then(sendFrontendReady);
   window.setTimeout(sendFrontendReady, FRONTEND_READY_FALLBACK_MS);

@@ -774,6 +774,76 @@ public class WebviewWatchdogTest {
         assertEquals(1, reloads.get());
     }
 
+    @Test
+    public void activationFrameStallEscalatesReloadRecreateAndCompatibilityWithoutWaiting() {
+        AtomicLong now = new AtomicLong(1_000_000L);
+        AtomicInteger reloads = new AtomicInteger();
+        WebviewWatchdog watchdog = windowAwareWatchdog(now, reloads, new AtomicBoolean(true));
+        String stall = "{\"rafAgeMs\":1700,\"visibility\":\"visible\",\"focus\":true}";
+
+        watchdog.markFrontendReady();
+        watchdog.markTabActivated();
+        now.addAndGet(1_700L);
+        assertTrue(watchdog.noteActivationFrameStalled(stall));
+        assertEquals(WebviewWatchdog.FrameRecovery.RELOAD, watchdog.nextFrameRecovery());
+        assertTrue(watchdog.commitActivationFrameRecovery(WebviewWatchdog.FrameRecovery.RELOAD));
+        assertFalse(watchdog.commitActivationFrameRecovery(WebviewWatchdog.FrameRecovery.RELOAD));
+
+        watchdog.markFrontendReady();
+        now.addAndGet(1_700L);
+        assertTrue(watchdog.noteActivationFrameStalled(stall));
+        assertEquals(WebviewWatchdog.FrameRecovery.RECREATE, watchdog.nextFrameRecovery());
+        assertTrue(watchdog.commitActivationFrameRecovery(WebviewWatchdog.FrameRecovery.RECREATE));
+
+        watchdog.markFrontendReady();
+        now.addAndGet(1_700L);
+        assertTrue(watchdog.noteActivationFrameStalled(stall));
+        assertEquals(WebviewWatchdog.FrameRecovery.COMPATIBILITY, watchdog.nextFrameRecovery());
+        assertTrue(watchdog.commitActivationFrameRecovery(WebviewWatchdog.FrameRecovery.COMPATIBILITY));
+
+        watchdog.markFrontendReady();
+        now.addAndGet(1_700L);
+        assertTrue(watchdog.noteActivationFrameStalled(stall));
+        assertEquals(null, watchdog.nextFrameRecovery());
+        assertEquals(0, reloads.get());
+    }
+
+    @Test
+    public void activationFrameStallRejectsHiddenPagesInactiveWindowsAndHiddenPanels() {
+        AtomicLong now = new AtomicLong(1_000_000L);
+        String stall = "{\"rafAgeMs\":1700,\"visibility\":\"visible\",\"focus\":true}";
+        ShowingPanel panel = new ShowingPanel(true);
+        AtomicBoolean windowActive = new AtomicBoolean(true);
+        WebviewWatchdog watchdog = windowAwareWatchdog(now, new AtomicInteger(), windowActive, panel);
+
+        assertFalse(watchdog.noteActivationFrameStalled("{\"rafAgeMs\":1700,\"visibility\":\"hidden\"}"));
+        assertFalse(watchdog.noteActivationFrameStalled("not-json"));
+        windowActive.set(false);
+        assertFalse(watchdog.noteActivationFrameStalled(stall));
+        windowActive.set(true);
+        panel.setShowing(false);
+        assertFalse(watchdog.noteActivationFrameStalled(stall));
+        panel.setShowing(true);
+        assertTrue(watchdog.noteActivationFrameStalled(stall));
+
+        // A hidden page cannot commit the stage that the probe selected.
+        watchdog.markTabActivated();
+        watchdog.handleHeartbeat(heartbeat(now.get(), now.get(), "hidden"));
+        assertFalse(watchdog.commitActivationFrameRecovery(WebviewWatchdog.FrameRecovery.RELOAD));
+    }
+
+    private static WebviewWatchdog windowAwareWatchdog(
+            AtomicLong now, AtomicInteger reloads, AtomicBoolean windowActive, JPanel panel) {
+        return new WebviewWatchdog(
+                panel, () -> true, reloads::incrementAndGet, () -> { },
+                () -> false, () -> false, () -> true, now::get, Runnable::run) {
+            @Override
+            boolean isContainingWindowActive() {
+                return windowActive.get();
+            }
+        };
+    }
+
     private static WebviewWatchdog windowAwareWatchdog(
             AtomicLong now, AtomicInteger reloads, AtomicBoolean windowActive) {
         return new WebviewWatchdog(

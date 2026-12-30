@@ -1337,11 +1337,40 @@ public class WebviewInitializer {
         recoverChatSurface(WebviewWatchdog.FrameRecovery.COMPATIBILITY, true);
     }
 
+    /**
+     * Handles a page-reported activation stall. JCEF cannot re-show a hidden Windows child
+     * window from Java (its window visibility hook is macOS-only), so a windowed tab that
+     * never produced a frame after activation is escalated through the draft-preserving
+     * recovery stages: reload, recreate a browser, then switch the tab to OSR.
+     */
+    public void onActivationFrameStalled(String content) {
+        runOnEventDispatchThread(() -> {
+            JBCefBrowser current = host.getBrowser();
+            if (isOwnerDisposed() || !isLocalWindowsChat() || current == null
+                    || current.isOffScreenRendering() || !host.isFrontendReady()
+                    || !host.isWebviewActive()) {
+                return;
+            }
+            WebviewWatchdog watchdog = host.getWebviewWatchdog();
+            if (!watchdog.noteActivationFrameStalled(content)) {
+                return;
+            }
+            WebviewWatchdog.FrameRecovery action = watchdog.nextFrameRecovery();
+            if (action != null) {
+                recoverChatSurface(action, false, true);
+            }
+        });
+    }
+
     private void recoverFrozenFrame(WebviewWatchdog.FrameRecovery action) {
-        recoverChatSurface(action, false);
+        recoverChatSurface(action, false, false);
     }
 
     private void recoverChatSurface(WebviewWatchdog.FrameRecovery action, boolean manual) {
+        recoverChatSurface(action, manual, false);
+    }
+
+    private void recoverChatSurface(WebviewWatchdog.FrameRecovery action, boolean manual, boolean activationStall) {
         BrowserBridges owner = bridges;
         HandlerContext context = host.getHandlerContext();
         long transition = context.getSessionTransitionGeneration();
@@ -1393,7 +1422,9 @@ public class WebviewInitializer {
             }
             // A native confirmation dialog pumps EDT events. Recheck ownership after it closes.
             if (stillCurrent.getAsBoolean() && canRecoverWebview()
-                    && (manual || host.getWebviewWatchdog().commitFrameRecovery(action))) {
+                    && (manual || (activationStall
+                        ? host.getWebviewWatchdog().commitActivationFrameRecovery(action)
+                        : host.getWebviewWatchdog().commitFrameRecovery(action)))) {
                 applyFrameRecovery(action, manual, token);
             }
         }, error -> {

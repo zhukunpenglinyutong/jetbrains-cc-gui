@@ -15,7 +15,7 @@ public class WindowEventHandler extends BaseMessageHandler {
 
     private static final Logger LOG = Logger.getInstance(WindowEventHandler.class);
     private static final String[] SUPPORTED_TYPES = {
-        "heartbeat", "tab_loading_changed", "tab_status_changed",
+        "heartbeat", "activation_frame_stalled", "tab_loading_changed", "tab_status_changed",
         "create_new_session", "frontend_ready", "history_dom_committed",
         "history_render_complete", "surface_damage_applied",
         "refresh_slash_commands", "request_transcript_replay"
@@ -26,6 +26,12 @@ public class WindowEventHandler extends BaseMessageHandler {
      */
     public interface Callback {
         void onHeartbeat(String content);
+        /**
+         * The visible page produced no animation frame shortly after its tab became active
+         * (or after a recovery reload finished), while its JS thread and timers still run.
+         */
+        default void onActivationFrameStalled(String content) {
+        }
         void onTabLoadingChanged(boolean loading);
         void onTabStatusChanged(String status);
         void onCreateNewSession();
@@ -54,6 +60,9 @@ public class WindowEventHandler extends BaseMessageHandler {
         switch (type) {
             case "heartbeat":
                 callback.onHeartbeat(content);
+                return true;
+            case "activation_frame_stalled":
+                callback.onActivationFrameStalled(content);
                 return true;
             case "tab_loading_changed":
                 handleTabLoadingChanged(content);
