@@ -1,5 +1,6 @@
 package com.github.claudecodegui.handler.history;
 
+import com.github.claudecodegui.provider.codex.CodexRollout;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
@@ -9,7 +10,6 @@ import com.intellij.openapi.diagnostic.Logger;
 
 import java.io.IOException;
 import java.io.UncheckedIOException;
-import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -77,7 +77,7 @@ final class CodexSubagentHistoryLoader {
 
         LookupKey key = new LookupKey("codex", parentSessionId, toolUseId, requestedAgentPath, null);
         Location location = locationCache.get(key);
-        if (location == null || !Files.isRegularFile(location.file())) {
+        if (location == null || !CodexRollout.isPreferredFile(location.file())) {
             location = resolveLocation(parentSessionId, toolUseId, requestedAgentPath);
             locationCache.put(key, location);
         }
@@ -122,7 +122,7 @@ final class CodexSubagentHistoryLoader {
         for (int i = 0; i < requests.size(); i++) {
             StatusRequest request = requests.get(i);
             Location cached = locationCache.get(statusLookupKey(parentSessionId, request));
-            if (cached != null && Files.isRegularFile(cached.file())) {
+            if (cached != null && CodexRollout.isPreferredFile(cached.file())) {
                 results.set(i, readStatus(request, cached));
             } else {
                 unresolvedIndexes.add(i);
@@ -323,8 +323,8 @@ final class CodexSubagentHistoryLoader {
     private ActivityLookup findActivityLocations(Path parentFile, Set<String> requestedToolUseIds) throws IOException {
         Map<String, Location> locations = new HashMap<>();
         Set<String> ambiguousToolUseIds = new HashSet<>();
-        try (Stream<String> lines = Files.lines(parentFile, StandardCharsets.UTF_8)) {
-            for (java.util.Iterator<String> iterator = lines.iterator(); iterator.hasNext();) {
+        try (var reader = CodexRollout.open(parentFile)) {
+            for (java.util.Iterator<String> iterator = reader.lines().iterator(); iterator.hasNext();) {
                 String line = iterator.next();
                 if (line.isBlank()) {
                     continue;
@@ -369,7 +369,8 @@ final class CodexSubagentHistoryLoader {
         long now = System.currentTimeMillis();
         if (cached != null
                 && cached.key().equals(cacheKey)
-                && now - cached.timestamp() < SESSION_SCAN_TTL_MS) {
+                && now - cached.timestamp() < SESSION_SCAN_TTL_MS
+                && cached.index().stillPreferred()) {
             return cached.index();
         }
         SessionIndex index = scanSessionIndex(parentSessionId, requiredThreadIds, needsLegacyLookup);
@@ -390,10 +391,10 @@ final class CodexSubagentHistoryLoader {
         try (Stream<Path> paths = Files.walk(sessionsDir)) {
             for (java.util.Iterator<Path> iterator = paths.iterator(); iterator.hasNext();) {
                 Path path = iterator.next();
-                if (!Files.isRegularFile(path) || !path.getFileName().toString().endsWith(".jsonl")) {
+                if (!CodexRollout.isPreferredFile(path)) {
                     continue;
                 }
-                String fileName = path.getFileName().toString();
+                String fileName = CodexRollout.plainName(path);
                 for (String threadId : requiredThreadIds) {
                     if (fileName.endsWith("-" + threadId + ".jsonl")) {
                         filesByThreadId.computeIfAbsent(threadId, ignored -> new ArrayList<>()).add(path);
@@ -441,8 +442,8 @@ final class CodexSubagentHistoryLoader {
         boolean afterSessionMeta = false;
         Set<String> startedTurnIds = new HashSet<>();
         String turnId = null;
-        try (Stream<String> lines = Files.lines(file, StandardCharsets.UTF_8)) {
-            for (java.util.Iterator<String> iterator = lines.iterator(); iterator.hasNext();) {
+        try (var reader = CodexRollout.open(file)) {
+            for (java.util.Iterator<String> iterator = reader.lines().iterator(); iterator.hasNext();) {
                 String line = iterator.next();
                 if (line.isBlank()) {
                     continue;
@@ -531,8 +532,8 @@ final class CodexSubagentHistoryLoader {
 
     private Location findActivityLocation(Path parentFile, String toolUseId) throws IOException {
         Location matched = null;
-        try (Stream<String> lines = Files.lines(parentFile, StandardCharsets.UTF_8)) {
-            for (java.util.Iterator<String> iterator = lines.iterator(); iterator.hasNext();) {
+        try (var reader = CodexRollout.open(parentFile)) {
+            for (java.util.Iterator<String> iterator = reader.lines().iterator(); iterator.hasNext();) {
                 String line = iterator.next();
                 if (line.isBlank()) {
                     continue;
@@ -563,8 +564,7 @@ final class CodexSubagentHistoryLoader {
             throw new PendingException("Codex sessions directory not found yet");
         }
         try (Stream<Path> paths = Files.walk(sessionsDir)) {
-            paths.filter(Files::isRegularFile)
-                    .filter(path -> path.getFileName().toString().endsWith(".jsonl"))
+            paths.filter(CodexRollout::isPreferredFile)
                     .forEach(path -> {
                         JsonObject meta = readSessionMeta(path);
                         if (meta == null) {
@@ -594,7 +594,7 @@ final class CodexSubagentHistoryLoader {
         long now = System.currentTimeMillis();
         if (cached != null
                 && now - cached.timestamp() < SESSION_SCAN_TTL_MS
-                && Files.isRegularFile(cached.file())) {
+                && CodexRollout.isPreferredFile(cached.file())) {
             return cached.file();
         }
         Path resolved = scanExactSessionFile(sessionId);
@@ -609,8 +609,8 @@ final class CodexSubagentHistoryLoader {
         String suffix = "-" + sessionId + ".jsonl";
         List<Path> matches;
         try (Stream<Path> paths = Files.walk(sessionsDir)) {
-            matches = paths.filter(Files::isRegularFile)
-                    .filter(path -> path.getFileName().toString().endsWith(suffix))
+            matches = paths.filter(CodexRollout::isPreferredFile)
+                    .filter(path -> CodexRollout.plainName(path).endsWith(suffix))
                     .limit(2)
                     .toList();
         }
@@ -624,8 +624,8 @@ final class CodexSubagentHistoryLoader {
     }
 
     private JsonObject readSessionMeta(Path file) {
-        try (Stream<String> lines = Files.lines(file, StandardCharsets.UTF_8)) {
-            for (java.util.Iterator<String> iterator = lines.iterator(); iterator.hasNext();) {
+        try (var reader = CodexRollout.open(file)) {
+            for (java.util.Iterator<String> iterator = reader.lines().iterator(); iterator.hasNext();) {
                 String line = iterator.next();
                 if (line.isBlank()) {
                     continue;
@@ -648,8 +648,8 @@ final class CodexSubagentHistoryLoader {
         JsonArray messages = new JsonArray();
         boolean afterSessionMeta = false;
         String turnId = null;
-        try (Stream<String> lines = Files.lines(file, StandardCharsets.UTF_8)) {
-            for (java.util.Iterator<String> iterator = lines.iterator(); iterator.hasNext();) {
+        try (var reader = CodexRollout.open(file)) {
+            for (java.util.Iterator<String> iterator = reader.lines().iterator(); iterator.hasNext();) {
                 String line = iterator.next();
                 if (line.isBlank()) {
                     continue;
@@ -900,6 +900,11 @@ final class CodexSubagentHistoryLoader {
     }
 
     private record SessionIndex(Map<String, List<Path>> filesByThreadId, List<Location> legacyLocations) {
+        private boolean stillPreferred() {
+            return filesByThreadId.values().stream().flatMap(List::stream).allMatch(CodexRollout::isPreferredFile)
+                    && legacyLocations.stream().allMatch(location -> CodexRollout.isPreferredFile(location.file()));
+        }
+
         private static SessionIndex empty() {
             return new SessionIndex(Map.of(), List.of());
         }

@@ -4,12 +4,15 @@ import com.google.gson.Gson;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonStreamParser;
+import com.google.gson.stream.JsonReader;
+import com.google.gson.stream.JsonToken;
 import com.github.claudecodegui.provider.common.HistoryCancellation;
 import com.intellij.openapi.diagnostic.Logger;
 
 import java.io.BufferedReader;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.io.StringReader;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -46,7 +49,7 @@ class CodexHistorySessionService {
         List<CodexHistoryReader.CodexMessage> messages = new ArrayList<>();
         Path sessionFile;
         try {
-            sessionFile = findSessionFile(sessionId);
+            sessionFile = findSessionFile(sessionId, () -> false);
         } catch (IOException e) {
             LOG.error("[CodexHistoryReader] Failed to locate session file: " + e.getMessage(), e);
             return gson.toJson(messages);
@@ -58,7 +61,7 @@ class CodexHistorySessionService {
         }
 
         try {
-            readSessionFile(sessionFile, () -> false, messages::add);
+            readSessionFile(sessionFile, () -> false, false, messages::add);
             return gson.toJson(messages);
         } catch (Exception e) {
             LOG.error("[CodexHistoryReader] Failed to read session messages: " + e.getMessage(), e);
@@ -73,18 +76,24 @@ class CodexHistorySessionService {
 
     int forEachSessionMessage(String sessionId, BooleanSupplier cancellation,
                               Consumer<CodexHistoryReader.CodexMessage> consumer) throws IOException {
+        return forEachSessionMessage(sessionId, cancellation, false, consumer);
+    }
+
+    int forEachSessionMessage(String sessionId, BooleanSupplier cancellation, boolean strict,
+                              Consumer<CodexHistoryReader.CodexMessage> consumer) throws IOException {
         checkCancellation(cancellation);
         Path sessionFile = findSessionFile(sessionId, cancellation);
         if (sessionFile == null) {
             throw new java.nio.file.NoSuchFileException(sessionId);
         }
-        return readSessionFile(sessionFile, cancellation, consumer);
+        return readSessionFile(sessionFile, cancellation, strict, consumer);
     }
 
-    private int readSessionFile(Path sessionFile, BooleanSupplier cancellation,
-                                Consumer<CodexHistoryReader.CodexMessage> consumer) throws IOException {
+    int readSessionFile(Path sessionFile, BooleanSupplier cancellation, boolean strict,
+                        Consumer<CodexHistoryReader.CodexMessage> consumer) throws IOException {
         int messageCount = 0;
-        try (BufferedReader reader = Files.newBufferedReader(sessionFile, StandardCharsets.UTF_8)) {
+        boolean compressed = CodexRollout.compressed(sessionFile);
+        try (BufferedReader reader = CodexRollout.open(sessionFile)) {
             String line;
             while ((line = reader.readLine()) != null) {
                 checkCancellation(cancellation);
@@ -93,6 +102,18 @@ class CodexHistorySessionService {
                 }
 
                 try {
+                    if (strict) {
+                        // A best-effort display can skip a damaged line. A backup must never do so.
+                        JsonReader json = new JsonReader(new StringReader(line));
+                        var message = gson.getAdapter(CodexHistoryReader.CodexMessage.class).read(json);
+                        if (message == null || message.type == null || message.payload == null
+                                || json.peek() != JsonToken.END_DOCUMENT) {
+                            throw new IOException("Invalid Codex transcript record");
+                        }
+                        consumer.accept(transformFunctionCall(message));
+                        messageCount++;
+                        continue;
+                    }
                     JsonStreamParser lineParser = new JsonStreamParser(line);
                     while (lineParser.hasNext()) {
                         checkCancellation(cancellation);
@@ -107,6 +128,9 @@ class CodexHistorySessionService {
                 } catch (CancellationException e) {
                     throw e;
                 } catch (Exception e) {
+                    if (strict || compressed) {
+                        throw new IOException("Invalid Codex transcript", e);
+                    }
                     LOG.debug("[CodexHistoryReader] Failed to parse message: " + e.getMessage());
                 }
             }
@@ -185,24 +209,19 @@ class CodexHistorySessionService {
         }
     }
 
-    Path findSessionFile(String sessionId) throws IOException {
-        return findSessionFile(sessionId, () -> false);
-    }
-
-    private Path findSessionFile(String sessionId, BooleanSupplier cancellation) throws IOException {
+    Path findSessionFile(String sessionId, BooleanSupplier cancellation) throws IOException {
         if (!Files.exists(sessionsDir)) {
             return null;
         }
 
         try (Stream<Path> paths = Files.walk(sessionsDir)) {
-            // Use contains() to match both UUID-based session IDs (from session_meta.id)
-            // and full filename-based IDs. The Codex SDK thread ID (UUID) is embedded
-            // in the filename (e.g., rollout-2026-04-01T14-57-29-<UUID>.jsonl).
             return paths
                     .peek(path -> checkCancellation(cancellation))
-                    .filter(Files::isRegularFile)
-                    .filter(path -> path.toString().endsWith(".jsonl"))
-                    .filter(path -> path.getFileName().toString().contains(sessionId))
+                    .filter(path -> {
+                        String name = CodexRollout.plainName(path);
+                        return name.equals(sessionId + ".jsonl") || name.endsWith("-" + sessionId + ".jsonl");
+                    })
+                    .filter(CodexRollout::isPreferredFile)
                     .findFirst()
                     .orElse(null);
         }

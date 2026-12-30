@@ -2,9 +2,11 @@ package com.github.claudecodegui.handler.history;
 
 import com.github.claudecodegui.handler.QueueRecoveryHandler;
 import com.github.claudecodegui.util.ClaudeConfigDir;
+import com.github.claudecodegui.util.CodexHomeResolver;
 import com.github.claudecodegui.bridge.NodeDetector;
 import com.github.claudecodegui.handler.NodeJsServiceCaller;
 import com.github.claudecodegui.handler.core.HandlerContext;
+import com.github.claudecodegui.provider.codex.CodexRollout;
 import com.github.claudecodegui.provider.codex.CodexSDKBridge;
 import com.github.claudecodegui.provider.claude.ClaudeHistoryReader;
 import com.github.claudecodegui.provider.dsh.DshHistoryReader;
@@ -22,6 +24,7 @@ import com.google.gson.JsonParser;
 import com.intellij.openapi.diagnostic.Logger;
 
 import java.io.BufferedReader;
+import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -441,20 +444,56 @@ class HistoryDeleteService {
         return archived;
     }
 
-    private CodexBatchDeleteResult deleteCodexSessions(Collection<String> sessionIds) throws java.io.IOException {
-        String homeDir = NodeDetector.resolveHomeForFileOps();
-        return deleteCodexSessions(sessionIds, Paths.get(homeDir));
+    private CodexBatchDeleteResult deleteCodexSessions(Collection<String> sessionIds) throws IOException {
+        return deleteSelectedCodexSessions(sessionIds, Path.of(NodeDetector.resolveHomeForFileOps()),
+                CodexHomeResolver.resolve(), context == null ? null : context.getCodexSDKBridge());
     }
 
-    static CodexBatchDeleteResult deleteCodexSessions(Collection<String> sessionIds, Path homeDir) throws java.io.IOException {
-        Path sessionDir = homeDir.resolve(".codex").resolve("sessions");
+    static CodexBatchDeleteResult deleteSelectedCodexSessions(
+            Collection<String> sessionIds, Path userHome, Path selectedHome, CodexSDKBridge bridge
+    ) throws IOException {
+        Path realHome = selectedHome.toRealPath();
+        Path sessions = realHome.resolve("sessions");
+        if (bridge == null || !bridge.usesCodexHome(realHome) || !sessions.toRealPath().equals(sessions)) {
+            throw new IOException(HistoryDeletionGuard.SELECTED_DATA_CHANGED);
+        }
+        // The steer ledger belongs to the plugin's user home, not CODEX_HOME.
+        return deleteCodexSessions(sessionIds, userHome, sessions, bridge);
+    }
 
+    static CodexBatchDeleteResult deleteCodexSessions(Collection<String> sessionIds, Path homeDir) throws IOException {
+        return deleteCodexSessions(sessionIds, homeDir, null);
+    }
+
+    static CodexBatchDeleteResult deleteCodexSessions(
+            Collection<String> sessionIds, Path homeDir, CodexSDKBridge bridge
+    ) throws IOException {
+        return deleteCodexSessions(sessionIds, homeDir, homeDir.resolve(".codex/sessions"), bridge);
+    }
+
+    private static CodexBatchDeleteResult deleteCodexSessions(
+            Collection<String> sessionIds, Path homeDir, Path sessionDir, CodexSDKBridge bridge
+    ) throws IOException {
         if (!Files.exists(sessionDir)) {
-            LOG.error("[HistoryHandler] Codex session directory not found: " + sessionDir);
-            return new CodexBatchDeleteResult(Collections.emptySet(), Collections.emptySet(), 0);
+            LOG.warn("[HistoryHandler] Codex session directory not found: " + sessionDir);
+            return new CodexBatchDeleteResult(Collections.emptySet(), sessionIds, 0);
         }
 
-        Map<String, List<Path>> matchesBySession = findCodexSessionFiles(sessionDir, sessionIds);
+        // runGuardedDeletion already holds the requested roots. Claim discovered subthreads
+        // before removing any file, including when the parent and child are both in the batch.
+        var descendants = new LinkedHashSet<String>();
+        Map<String, List<Path>> matches = findCodexSessionFiles(sessionDir, sessionIds, descendants);
+        descendants.removeAll(sessionIds);
+        Runnable release = descendants.isEmpty() ? () -> { }
+                : HistoryDeletionGuard.reserve(descendants, "codex", bridge);
+        try {
+            return deleteCodexFiles(matches, homeDir);
+        } finally {
+            release.run();
+        }
+    }
+
+    private static CodexBatchDeleteResult deleteCodexFiles(Map<String, List<Path>> matchesBySession, Path homeDir) {
         Map<Path, LinkedHashSet<String>> ownersByPath = new LinkedHashMap<>();
         for (Map.Entry<String, List<Path>> entry : matchesBySession.entrySet()) {
             for (Path path : entry.getValue()) {
@@ -471,6 +510,8 @@ class HistoryDeleteService {
                 if (Files.deleteIfExists(sessionFile)) {
                     LOG.info("[HistoryHandler] Deleted Codex session file: " + sessionFile);
                     deletedFileCount++;
+                } else {
+                    failedPaths.add(sessionFile);
                 }
             } catch (Exception e) {
                 failedPaths.add(sessionFile);
@@ -482,7 +523,7 @@ class HistoryDeleteService {
             if (isCodexSessionDeletionComplete(entry.getValue(), failedPaths)) {
                 deletedSessionIds.add(entry.getKey());
                 deleteSteerLedger("codex-" + entry.getKey(), homeDir);
-            } else if (!Collections.disjoint(entry.getValue(), failedPaths)) {
+            } else {
                 failedSessionIds.add(entry.getKey());
             }
         }
@@ -503,7 +544,7 @@ class HistoryDeleteService {
      * Subagents use their own UUID in the filename and link back to the displayed
      * parent conversation through session_meta.source.subagent.thread_spawn.parent_thread_id.
      */
-    static List<Path> findCodexSessionFiles(Path sessionDir, String sessionId) throws java.io.IOException {
+    static List<Path> findCodexSessionFiles(Path sessionDir, String sessionId) throws IOException {
         Map<String, List<Path>> matches = findCodexSessionFiles(
                 sessionDir, Collections.singleton(sessionId));
         return matches.getOrDefault(sessionId, Collections.emptyList());
@@ -512,60 +553,97 @@ class HistoryDeleteService {
     static Map<String, List<Path>> findCodexSessionFiles(
             Path sessionDir,
             Collection<String> sessionIds
-    ) throws java.io.IOException {
-        List<CodexSessionFile> candidates;
+    ) throws IOException {
+        return findCodexSessionFiles(sessionDir, sessionIds, new LinkedHashSet<>());
+    }
+
+    private static Map<String, List<Path>> findCodexSessionFiles(
+            Path sessionDir, Collection<String> sessionIds, Collection<String> descendants
+    ) throws IOException {
+        // Both names represent the same rollout. Either copy may lack its session_meta line.
+        Map<Path, List<Path>> copies;
         try (Stream<Path> paths = Files.walk(sessionDir)) {
-            candidates = paths
-                    .filter(Files::isRegularFile)
-                    .filter(path -> path.getFileName().toString().endsWith(".jsonl"))
-                    .map(path -> new CodexSessionFile(path, readCodexSessionLink(path)))
-                    .collect(Collectors.toList());
+            copies = paths.filter(CodexRollout::isFile).collect(Collectors.groupingBy(
+                    path -> path.resolveSibling(CodexRollout.plainName(path)), LinkedHashMap::new, Collectors.toList()));
+        }
+        List<CodexSessionFile> candidates = new ArrayList<>();
+        for (var entry : copies.entrySet()) {
+            candidates.add(identifyCodexRollout(entry.getKey(), entry.getValue()));
         }
 
         Map<String, List<Path>> matches = new LinkedHashMap<>();
         for (String sessionId : sessionIds) {
             if (sessionId != null && !matches.containsKey(sessionId)) {
-                matches.put(sessionId, findCodexSessionFiles(candidates, sessionId));
+                matches.put(sessionId, findCodexSessionFiles(candidates, sessionId, descendants));
             }
         }
         return matches;
     }
 
-    private static List<Path> findCodexSessionFiles(List<CodexSessionFile> candidates, String sessionId) {
+    private static final Pattern ROLLOUT_UUID = Pattern.compile(
+            "^(?:rollout-(?:.+-)?)?([0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12})\\.jsonl$");
+
+    private static CodexSessionFile identifyCodexRollout(Path plain, List<Path> copies) throws IOException {
+        var uuid = ROLLOUT_UUID.matcher(plain.getFileName().toString());
+        String id = uuid.matches() ? uuid.group(1) : null;
+        String parent = null;
+        boolean hasMetadata = false;
+        for (Path copy : copies) {
+            CodexSessionLink link = readCodexSessionLink(copy);
+            if (link == CodexSessionLink.EMPTY) {
+                continue;
+            }
+            hasMetadata = true;
+            if (link.sessionId != null && !link.sessionId.isBlank()) {
+                if (!isValidSessionId(link.sessionId) || (id != null && !id.equals(link.sessionId))) {
+                    throw new IOException("Conflicting Codex thread identity: " + plain.getFileName());
+                }
+                id = link.sessionId;
+            }
+            if (link.parentThreadId != null) {
+                if (parent != null && !parent.equals(link.parentThreadId)) {
+                    throw new IOException("Conflicting Codex parent threads: " + plain.getFileName());
+                }
+                parent = link.parentThreadId;
+            }
+        }
+        if (!hasMetadata && copies.stream().anyMatch(CodexRollout::compressed)) {
+            throw new IOException("Missing compressed Codex session metadata: " + plain.getFileName());
+        }
+        return new CodexSessionFile(plain, copies, id, parent);
+    }
+
+    private static List<Path> findCodexSessionFiles(
+            List<CodexSessionFile> candidates, String sessionId, Collection<String> descendants
+    ) throws IOException {
         LinkedHashSet<String> matchedSessionIds = new LinkedHashSet<>();
         matchedSessionIds.add(sessionId);
         LinkedHashSet<Path> matchedFiles = new LinkedHashSet<>();
-
         boolean changed;
         do {
             changed = false;
             for (CodexSessionFile candidate : candidates) {
-                if (matchedFiles.contains(candidate.path)) {
+                boolean direct = isCodexSessionFileMatch(candidate.plain, sessionId);
+                boolean child = candidate.parent != null && matchedSessionIds.contains(candidate.parent);
+                if (!direct && !child && !matchedSessionIds.contains(candidate.id)) {
                     continue;
                 }
-
-                CodexSessionLink link = candidate.link;
-                boolean directFileMatch = isCodexSessionFileMatch(candidate.path, sessionId);
-                boolean sessionMatch = link.sessionId != null && matchedSessionIds.contains(link.sessionId);
-                boolean parentMatch = link.parentThreadId != null
-                        && matchedSessionIds.contains(link.parentThreadId);
-                if (!directFileMatch && !sessionMatch && !parentMatch) {
-                    continue;
+                if ((child && candidate.id == null) || (direct && candidate.id != null && !sessionId.equals(candidate.id))) {
+                    throw new IOException("Unverified Codex thread identity: " + candidate.plain.getFileName());
                 }
-
-                matchedFiles.add(candidate.path);
-                changed = true;
-                if ((sessionMatch || parentMatch) && link.sessionId != null) {
-                    matchedSessionIds.add(link.sessionId);
+                matchedFiles.addAll(candidate.copies);
+                if (candidate.id != null && matchedSessionIds.add(candidate.id)) {
+                    changed = true;
                 }
             }
         } while (changed);
 
+        descendants.addAll(matchedSessionIds);
         return new ArrayList<>(matchedFiles);
     }
 
-    private static CodexSessionLink readCodexSessionLink(Path path) {
-        try (BufferedReader reader = Files.newBufferedReader(path, StandardCharsets.UTF_8)) {
+    private static CodexSessionLink readCodexSessionLink(Path path) throws IOException {
+        try (BufferedReader reader = CodexRollout.open(path)) {
             String firstLine = reader.readLine();
             if (firstLine == null || firstLine.isEmpty()) {
                 return CodexSessionLink.EMPTY;
@@ -587,7 +665,10 @@ class HistoryDeleteService {
             JsonObject threadSpawn = getJsonObject(subagent, "thread_spawn");
             String parentThreadId = getJsonString(threadSpawn, "parent_thread_id");
             return new CodexSessionLink(rolloutSessionId, parentThreadId);
-        } catch (Exception e) {
+        } catch (Exception | LinkageError e) {
+            if (CodexRollout.compressed(path)) {
+                throw new IOException("Cannot read compressed Codex session metadata: " + path.getFileName(), e);
+            }
             LOG.debug("[HistoryHandler] Failed to parse Codex session metadata: " + path.getFileName(), e);
             return CodexSessionLink.EMPTY;
         }
@@ -620,8 +701,7 @@ class HistoryDeleteService {
         if (path == null || sessionId == null || sessionId.isEmpty()) {
             return false;
         }
-        String fileName = path.getFileName().toString();
-        return fileName.endsWith("-" + sessionId + ".jsonl");
+        return CodexRollout.plainName(path).endsWith("-" + sessionId + ".jsonl");
     }
 
     /**
@@ -817,42 +897,12 @@ class HistoryDeleteService {
         }
     }
 
-    private static class CodexSessionFile {
-        private final Path path;
-        private final CodexSessionLink link;
+    private record CodexSessionFile(Path plain, List<Path> copies, String id, String parent) { }
 
-        private CodexSessionFile(Path path, CodexSessionLink link) {
-            this.path = path;
-            this.link = link;
-        }
-    }
-
-    private static class CodexSessionLink {
+    private record CodexSessionLink(String sessionId, String parentThreadId) {
         private static final CodexSessionLink EMPTY = new CodexSessionLink(null, null);
-
-        private final String sessionId;
-        private final String parentThreadId;
-
-        private CodexSessionLink(String sessionId, String parentThreadId) {
-            this.sessionId = sessionId;
-            this.parentThreadId = parentThreadId;
-        }
     }
 
-    private static class CodexBatchDeleteResult {
-        private final Collection<String> deletedSessionIds;
-        /** Ids that matched rollout files of which at least one could not be deleted. */
-        private final Collection<String> failedSessionIds;
-        private final int deletedFileCount;
-
-        private CodexBatchDeleteResult(
-                Collection<String> deletedSessionIds,
-                Collection<String> failedSessionIds,
-                int deletedFileCount
-        ) {
-            this.deletedSessionIds = deletedSessionIds;
-            this.failedSessionIds = failedSessionIds;
-            this.deletedFileCount = deletedFileCount;
-        }
-    }
+    record CodexBatchDeleteResult(Collection<String> deletedSessionIds, Collection<String> failedSessionIds,
+                                  int deletedFileCount) { }
 }

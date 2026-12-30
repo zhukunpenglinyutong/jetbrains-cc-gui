@@ -1,8 +1,8 @@
 package com.github.claudecodegui.provider.codex;
 
-import com.github.claudecodegui.bridge.NodeDetector;
 import com.github.claudecodegui.cache.SessionIndexManager;
 import com.github.claudecodegui.settings.CodemossSettingsService;
+import com.github.claudecodegui.util.CodexHomeResolver;
 import com.github.claudecodegui.util.PathUtils;
 import com.github.claudecodegui.util.SessionPathUtils;
 import com.google.gson.Gson;
@@ -12,7 +12,6 @@ import com.intellij.openapi.diagnostic.Logger;
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.file.Path;
-import java.nio.file.Paths;
 import java.util.HashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -26,7 +25,7 @@ import java.util.stream.Collectors;
 
 /**
  * Codex local history reader.
- * Reads Codex CLI session history from ~/.codex/sessions directory.
+ * Reads session history from the selected Codex home.
  */
 public class CodexHistoryReader {
 
@@ -40,7 +39,7 @@ public class CodexHistoryReader {
     private final ThreadLocal<Consumer<ByteBuffer>> sourceBytesObserver = new ThreadLocal<>();
 
     private static Path defaultSessionsDir() {
-        return Paths.get(NodeDetector.resolveHomeForFileOps(), ".codex", "sessions");
+        return CodexHomeResolver.resolve().resolve("sessions");
     }
 
     public CodexHistoryReader() {
@@ -243,16 +242,37 @@ public class CodexHistoryReader {
 
     public int forEachSessionMessage(String sessionId, BooleanSupplier cancellation,
                                      Consumer<JsonObject> consumer) throws IOException {
+        return streamSession(sessionId, cancellation, false, consumer);
+    }
+
+    /** Enforce complete JSONL records while applying the same privacy filter as history display. */
+    public void forEachExportMessage(String sessionId, Consumer<JsonObject> consumer) throws IOException {
+        streamSession(sessionId, () -> false, true, consumer);
+    }
+
+    private int streamSession(String sessionId, BooleanSupplier cancellation, boolean strict,
+                              Consumer<JsonObject> consumer) throws IOException {
         logSessionAccessWithoutLocalConfigAuthorization();
+        return this.sessionService().forEachSessionMessage(sessionId, cancellation, strict, protectedConsumer(sessionId, consumer));
+    }
+
+    /** A compressed rollout must be streamed from its beginning, never addressed by byte offsets. */
+    public int streamRollout(String sessionId, Path source, BooleanSupplier cancellation,
+                             Consumer<JsonObject> consumer) throws IOException {
+        return sessionService().readSessionFile(source, cancellation, false, protectedConsumer(sessionId, consumer));
+    }
+
+    private Consumer<CodexMessage> protectedConsumer(String sessionId, Consumer<JsonObject> consumer) {
         CodexHistoryPrivacy privacy = new CodexHistoryPrivacy(sessionId);
-        return this.sessionService().forEachSessionMessage(sessionId, cancellation, message -> {
-            JsonObject raw = this.gson.toJsonTree(message).getAsJsonObject();
-            consumer.accept(privacy.protect(raw));
-        });
+        return message -> consumer.accept(privacy.protect(gson.toJsonTree(message).getAsJsonObject()));
     }
 
     public Path resolveSessionFile(String sessionId) throws IOException {
-        Path file = sessionService().findSessionFile(sessionId);
+        return resolveSessionFile(sessionId, () -> false);
+    }
+
+    public Path resolveSessionFile(String sessionId, BooleanSupplier cancellation) throws IOException {
+        Path file = sessionService().findSessionFile(sessionId, cancellation);
         if (file == null) {
             throw new IOException("Codex session file not found: " + sessionId);
         }
@@ -314,12 +334,11 @@ public class CodexHistoryReader {
     }
 
     /**
-     * Codex session history lives under ~/.codex/sessions and does not require
-     * permission to read ~/.codex/config.toml or auth.json.
+     * Reading local sessions does not require permission to read config.toml or auth.json.
      */
     private void logSessionAccessWithoutLocalConfigAuthorization() {
         if (!isCodexLocalConfigAuthorized()) {
-            LOG.debug("[CodexHistoryReader] Reading ~/.codex/sessions without local config authorization");
+            LOG.debug("[CodexHistoryReader] Reading Codex sessions without local config authorization");
         }
     }
 

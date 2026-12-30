@@ -172,8 +172,7 @@ class CodexHistoryIndexService {
 
         try (Stream<Path> paths = Files.walk(sessionsDir)) {
             paths
-                    .filter(Files::isRegularFile)
-                    .filter(p -> p.toString().endsWith(".jsonl"))
+                    .filter(CodexRollout::isPreferredFile)
                     .forEach(p -> {
                         String relative;
                         BasicFileAttributes attrs;
@@ -250,10 +249,9 @@ class CodexHistoryIndexService {
         List<SessionCandidate> candidates = new ArrayList<>();
 
         try (Stream<Path> paths = Files.walk(sessionsDir)) {
-            paths.filter(Files::isRegularFile)
-                    .filter(p -> p.toString().endsWith(".jsonl"))
+            paths.filter(CodexRollout::isPreferredFile)
                     .forEach(p -> {
-                        String fileName = p.getFileName().toString();
+                        String fileName = CodexRollout.plainName(p);
                         String sessionId = fileName.substring(0, fileName.length() - 6);
 
                         long mtime = 0;
@@ -328,7 +326,8 @@ class CodexHistoryIndexService {
             futures.add(CompletableFuture.supplyAsync(() -> {
                 try {
                     CodexSessionLiteReader.CodexLiteSessionInfo liteInfo = this.liteReader.readSessionLite(path);
-                    if (liteInfo != null) {
+                    // The title can fit in the head while the first response_item falls just outside it.
+                    if (liteInfo != null && liteInfo.messageCount > 0) {
                         return new ReadResult(CodexHistoryMetadata.convertToSessionInfo(liteInfo), path, liteInfo.lastModified);
                     }
                     CodexHistoryReader.SessionInfo info = fallbackFullScan(path);
@@ -425,8 +424,7 @@ class CodexHistoryIndexService {
     private int countSessionFiles() throws IOException {
         try (Stream<Path> paths = Files.walk(sessionsDir)) {
             return (int) paths
-                    .filter(Files::isRegularFile)
-                    .filter(path -> path.toString().endsWith(".jsonl"))
+                    .filter(CodexRollout::isPreferredFile)
                     .count();
         }
     }

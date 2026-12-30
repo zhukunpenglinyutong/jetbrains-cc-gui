@@ -11,12 +11,9 @@ import com.intellij.openapi.diagnostic.Logger;
 
 import java.io.BufferedReader;
 import java.io.IOException;
-import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Instant;
-import java.util.ArrayList;
-import java.util.List;
 
 /**
  * Parses Codex history session files into DTOs used by the facade and collaborators.
@@ -43,10 +40,9 @@ class CodexHistoryParser {
         String fileName = sessionFile.getFileName().toString();
         session.sessionId = fileName.substring(0, fileName.lastIndexOf(".jsonl"));
 
-        List<CodexHistoryReader.CodexMessage> messages = new ArrayList<>();
         int messageCount = 0;
 
-        try (BufferedReader reader = Files.newBufferedReader(sessionFile, StandardCharsets.UTF_8)) {
+        try (BufferedReader reader = CodexRollout.open(sessionFile)) {
             String line;
             while ((line = reader.readLine()) != null) {
                 if (line.trim().isEmpty()) {
@@ -59,7 +55,10 @@ class CodexHistoryParser {
                         continue;
                     }
 
-                    messages.add(msg);
+                    // Retain only the first visible title, even for large decompressed rollouts.
+                    if (session.title == null) {
+                        session.title = extractVisibleUserTitle(msg);
+                    }
 
                     if ("session_meta".equals(msg.type) && msg.payload != null) {
                         if (CodexSessionMetadata.isSubagent(msg.payload)) {
@@ -103,19 +102,8 @@ class CodexHistoryParser {
         }
 
         session.messageCount = messageCount;
-        session.title = generateTitle(messages);
 
         return session;
-    }
-
-    String generateTitle(List<CodexHistoryReader.CodexMessage> messages) {
-        for (CodexHistoryReader.CodexMessage msg : messages) {
-            String title = extractVisibleUserTitle(msg);
-            if (title != null) {
-                return title;
-            }
-        }
-        return null;
     }
 
     /**

@@ -6,6 +6,7 @@ import com.github.claudecodegui.handler.UsagePushService;
 import com.github.claudecodegui.handler.core.HandlerContext;
 import com.github.claudecodegui.handler.provider.ModelProviderHandler;
 import com.github.claudecodegui.provider.codex.CodexHistoryReader;
+import com.github.claudecodegui.provider.codex.CodexRollout;
 import com.github.claudecodegui.provider.codex.CodexNativeHistoryReader;
 import com.github.claudecodegui.provider.codex.CodexSDKBridge;
 import com.github.claudecodegui.session.ClaudeSession;
@@ -761,16 +762,25 @@ public class HistoryMessageInjector {
     static CodexHistoryPage scanCodexHistoryPageUncached(CodexHistoryReader reader, String sessionId,
                                                         Integer beforeTurn, int pageSize,
                                                         BooleanSupplier active) throws IOException {
+        return scanCodexHistoryPageUncached(reader, sessionId, beforeTurn, pageSize, active,
+                reader.resolveSessionFile(sessionId, () -> !active.getAsBoolean()));
+    }
+
+    static CodexHistoryPage scanCodexHistoryPageUncached(CodexHistoryReader reader, String sessionId,
+                                                        Integer beforeTurn, int pageSize,
+                                                        BooleanSupplier active, Path file) throws IOException {
         CodexTurnPageCollector collector = new CodexTurnPageCollector(beforeTurn, pageSize);
         CodexHistoryPage page = new CodexHistoryPage();
         try (var accumulator = new CodexFrontendMessageAccumulator(collector::accept,
                 message -> { }, sessionId)) {
-            Path file = reader.resolveSessionFile(sessionId);
             long size = Files.size(file);
-            page.rawRecordCount = reader.forEachSessionMessage(sessionId, file, 0, size, active, raw -> {
+            Consumer<JsonObject> collect = raw -> {
                 extractSessionMeta(raw, page);
                 accumulator.accept(raw);
-            });
+            };
+            page.rawRecordCount = CodexRollout.compressed(file)
+                    ? reader.streamRollout(sessionId, file, () -> !active.getAsBoolean(), collect)
+                    : reader.forEachSessionMessage(sessionId, file, 0, size, active, collect);
             page.sourceBytesRead = size;
             accumulator.finish();
         }
