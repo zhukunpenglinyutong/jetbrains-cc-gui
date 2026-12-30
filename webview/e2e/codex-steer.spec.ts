@@ -136,6 +136,24 @@ test.beforeEach(async ({ page, provider }) => {
 test.describe('Pi steer', () => {
   test.use({ provider: 'pi' });
 
+  test('a first stream can steer when Pi persists its session after stream start', async ({ page }) => {
+    const [before, after] = await page.evaluate(() => {
+      window.showLoading!('true');
+      window.onStreamStart!();
+      const before = (window as SteerWindow).__probe;
+      window.setSessionId!('saved-pi');
+      const after = (window as SteerWindow).__probe;
+      window.onSteerCapabilities!(JSON.stringify({ provider: 'pi', sessionId: 'saved-pi', steer: true,
+        requestId: after, turnId: 'first-turn', runtimeSessionEpoch: 'epoch' }));
+      window.onContentDelta!('Working');
+      return [before, after];
+    });
+    expect(after).toBeTruthy();
+    expect(after).not.toBe(before);
+    await queueMessage(page, 'insert after save');
+    expect(await steerRow(page, 'insert after save')).toMatchObject({ sessionId: 'saved-pi', turnId: 'first-turn' });
+  });
+
   test('Stop and late rejection keep both attempts out of automatic sends', async ({ page }) => {
     await startNativeTurn(page, 'pi-session');
     await queueMessage(page, 'slow');

@@ -140,6 +140,9 @@ export function registerWindowCallbacks(
           : { threadId: '', turnId: '', provider, requestId, sessionId: options.currentSessionIdRef.current };
       }
       options.applySteerCapabilities?.({ steer: provider === 'claude' });
+      // Pi may persist its first prompt after stream start. Hold the probe
+      // until setSessionId can bind it to the saved conversation.
+      if (provider === 'pi' && !options.currentSessionIdRef.current) return;
       sendBridgeEvent('steerCapabilitiesRequest', requestId);
     };
   }
