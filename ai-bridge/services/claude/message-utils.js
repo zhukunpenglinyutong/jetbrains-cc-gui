@@ -234,23 +234,7 @@ export function extractResultError(msg) {
   return msg?.result || msg?.message || 'API request failed';
 }
 
-/**
- * Emit [USAGE] tag for Java-side token tracking.
- * NOTE: Uses process.stdout.write for consistent buffering with other IPC messages.
- * The Java backend parses stdout lines starting with "[USAGE]" to extract token metrics.
- */
-export function emitUsageTag(msg) {
-  if (msg.type === 'assistant' && msg.message?.usage) {
-    const {
-      input_tokens = 0, output_tokens = 0,
-      cache_creation_input_tokens = 0, cache_read_input_tokens = 0
-    } = msg.message.usage;
-    // Intentional stdout IPC — parsed by Java backend (see ClaudeMessageHandler.parseUsageTag)
-    process.stdout.write('[USAGE] ' + JSON.stringify({
-      input_tokens, output_tokens, cache_creation_input_tokens, cache_read_input_tokens
-    }) + '\n');
-  }
-}
+export { emitUsageTag } from './stream-event-processor.js';
 
 export const MAX_TOOL_RESULT_CONTENT_CHARS = 20000;
 

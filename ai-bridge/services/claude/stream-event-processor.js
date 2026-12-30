@@ -10,20 +10,28 @@ import {
   takePendingDelta,
 } from './stream-delta-normalizer.js';
 
+// Only final assistant snapshots carry a message ID. Intermediate deltas
+// still update context occupancy without contributing a second request.
 export function emitUsageTag(msg) {
   if (msg.type === 'assistant' && msg.message?.usage) {
     const {
       input_tokens = 0,
       output_tokens = 0,
       cache_creation_input_tokens = 0,
-      cache_read_input_tokens = 0
+      cache_read_input_tokens = 0,
+      cache_creation,
+      speed,
     } = msg.message.usage;
-    console.log('[USAGE]', JSON.stringify({
+    const hour = cache_creation?.ephemeral_1h_input_tokens;
+    process.stdout.write('[USAGE] ' + JSON.stringify({
       input_tokens,
       output_tokens,
       cache_creation_input_tokens,
-      cache_read_input_tokens
-    }));
+      cache_read_input_tokens,
+      message_id: typeof msg.message.id === 'string' ? msg.message.id : undefined,
+      speed: speed === 'fast' || speed === 'standard' ? speed : undefined,
+      cache_creation: Number.isSafeInteger(hour) ? { ephemeral_1h_input_tokens: hour } : undefined,
+    }) + '\n');
   }
 }
 

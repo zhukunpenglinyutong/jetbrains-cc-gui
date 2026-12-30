@@ -7,8 +7,11 @@ import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
+import org.junit.After;
 import org.junit.Before;
+import org.junit.Rule;
 import org.junit.Test;
+import org.junit.rules.TemporaryFolder;
 
 import java.io.IOException;
 import java.lang.reflect.Field;
@@ -36,12 +39,14 @@ import static org.junit.Assert.assertTrue;
  */
 public class ClaudeMessageHandlerResultUsageTest {
 
+    @Rule public TemporaryFolder temp = new TemporaryFolder();
     private ClaudeMessageHandler handler;
     private SessionState state;
     private RecordingCallback callback;
 
     @Before
     public void setUp() {
+        CustomPricingProvider.setInstanceForTests(CustomPricingProvider.createForTests(temp.getRoot().toPath().resolve("config.json")));
         state = new SessionState();
         MessageParser messageParser = new MessageParser();
         MessageMerger messageMerger = new MessageMerger();
@@ -61,6 +66,78 @@ public class ClaudeMessageHandlerResultUsageTest {
                 gson,
                 fakeSettings("{}")
         );
+    }
+
+    @After
+    public void resetPricing() {
+        CustomPricingProvider.setInstanceForTests(null);
+    }
+
+    @Test
+    public void haikuPricesEachRequestOnceIncludingCacheButExcludingOutputFromTheThreshold() throws Exception {
+        state.setModelVerbatim("claude-haiku-5.5[1m]");
+        Message msg = newAssistantMessageWithUsage(1, 1);
+        setCurrentAssistantMessage(msg);
+        String first = """
+                {"message_id":"first","input_tokens":100000,"output_tokens":10000}
+                """;
+        handler.onMessage("usage", first);
+        handler.onMessage("usage", first);
+        handler.onMessage("usage", """
+                {"message_id":"second","input_tokens":50001,"cache_read_input_tokens":50000,"output_tokens":10000}
+                """);
+        invokeHandleResult("""
+                {"type":"result","total_cost_usd":12,"usage":{"input_tokens":150001,"cache_read_input_tokens":50000,"output_tokens":20000}}
+                """);
+        // First request $0.015, second $0.0525005. The SDK dollar total includes previous turns.
+        assertEquals(0.0675005, msg.raw.get("turnCostUsd").getAsDouble(), 1e-9);
+    }
+
+    @Test
+    public void haikuOmitsAmbiguousLongTotalsButPricesShortTotals() throws Exception {
+        state.setModelVerbatim("claude-haiku-5-5");
+        Message msg = newAssistantMessageWithUsage(1, 1);
+        setCurrentAssistantMessage(msg);
+        invokeHandleResult("""
+                {"type":"result","usage":{"input_tokens":100000}}
+                """);
+        assertEquals(0.01, msg.raw.get("turnCostUsd").getAsDouble(), 1e-9);
+        invokeHandleResult("""
+                {"type":"result","total_cost_usd":99,"usage":{"input_tokens":100001}}
+                """);
+        assertFalse(msg.raw.has("turnCostUsd"));
+    }
+
+    @Test
+    public void fableUsesServedSpeedAndOneHourCacheWritesPerRequest() throws Exception {
+        state.setModelVerbatim("claude-fable-5.2-fast");
+        Message msg = newAssistantMessageWithUsage(1, 1);
+        setCurrentAssistantMessage(msg);
+        handler.onMessage("usage", """
+                {"message_id":"a","speed":"standard","cache_creation_input_tokens":10000,"cache_creation":{"ephemeral_1h_input_tokens":5000}}
+                """);
+        handler.onMessage("usage", """
+                {"message_id":"b","speed":"fast","input_tokens":10000}
+                """);
+        invokeHandleResult("""
+                {"type":"result","usage":{"input_tokens":10000,"cache_creation_input_tokens":10000}}
+                """);
+        assertEquals(0.05 + 0.08 + 0.16, msg.raw.get("turnCostUsd").getAsDouble(), 1e-9);
+    }
+
+    @Test
+    public void explicitPricesOverrideFastAndOneHourWriteRates() throws Exception {
+        Files.writeString(temp.getRoot().toPath().resolve("config.json"), """
+                {"customModelPricing":{"claude":{"claude-fable-5-2":{"inputCostPer1M":1,"cacheWriteCostPer1M":3}}}}
+                """);
+        state.setModelVerbatim("claude-fable-5-2");
+        Message msg = newAssistantMessageWithUsage(1, 1);
+        setCurrentAssistantMessage(msg);
+        invokeHandleResult("""
+                {"type":"result","usage":{"input_tokens":10000,"output_tokens":1000,"speed":"fast",
+                "cache_creation_input_tokens":10000,"cache_creation":{"ephemeral_1h_input_tokens":5000}}}
+                """);
+        assertEquals(0.01 + 0.08 + 0.03, msg.raw.get("turnCostUsd").getAsDouble(), 1e-9);
     }
 
     /** Fake settings service returning a fixed claude settings JSON. */

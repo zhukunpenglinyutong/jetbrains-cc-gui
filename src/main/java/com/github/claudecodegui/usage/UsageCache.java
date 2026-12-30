@@ -1,10 +1,10 @@
 package com.github.claudecodegui.usage;
 
+import com.github.claudecodegui.provider.pricing.BuiltinPrices;
 import com.google.gson.*;
 import org.sqlite.ProgressHandler;
 
 import java.io.*;
-import java.nio.charset.StandardCharsets;
 import java.nio.file.*;
 import java.sql.*;
 import java.time.*;
@@ -18,16 +18,19 @@ import static com.github.claudecodegui.usage.UsageParser.*;
 final class UsageCache implements AutoCloseable {
     static final Gson JSON = new Gson();
     private static final Set<String> TIME_PRICED = Set.of("deepseek-v4-flash","deepseek-v4.1-flash","deepseek-flash","deepseek-v4-pro");
-    private static final Set<String> LONG_CONTEXT = Set.of("gpt-5.6-sol","gpt-6-astra","gpt-6-sol","gpt-6.1-sol",
-            "gpt-6.1-terra","gpt-6.2-astra","gpt-6.2-sol","gpt-6.3-astra","gpt-6.3-astra-healthcare",
-            "gpt-6.1-terra-healthcare","gpt-6-luna-healthcare");
-    private static final JsonObject PRICES = prices();
     private final Connection db;
     private final PreparedStatement put;
     private final BooleanSupplier cancelled;
     boolean dirty;
 
-    record Cursor(String identity, long size, String modified, long offset, String signature, UsageParser state, boolean complete) {}
+    // Bump to reprice available transcripts without discarding cached history of deleted logs.
+    static final int PRICING_VERSION = 1;
+    record Cursor(String identity, long size, String modified, long offset, String signature, UsageParser state,
+                  boolean complete, int pricingVersion) {
+        boolean matches(String fileIdentity) {
+            return pricingVersion == PRICING_VERSION && identity.equals(fileIdentity);
+        }
+    }
 
     static UsageCache open(Path path, BooleanSupplier cancelled) throws SQLException, IOException {
         if (Files.isSymbolicLink(path)) {
@@ -122,7 +125,7 @@ final class UsageCache implements AutoCloseable {
         put.setLong(8, t.output());
         put.setLong(9, t.read() + t.write());
         put.setLong(10, t.reasoning());
-        put.setObject(11, cost(e.model(), t, date.withZoneSameInstant(ZoneOffset.UTC).getHour()));
+        put.setObject(11, cost(e.model(), t, date.withZoneSameInstant(ZoneOffset.UTC).getHour(), e.fast(), e.hourWrites()));
         put.setInt(12, e.chat()?1:0);
         put.setInt(13, e.reasoningKnown()?1:0);
         put.executeUpdate();
@@ -232,39 +235,28 @@ final class UsageCache implements AutoCloseable {
         db.commit();
     }
 
-    private static JsonObject prices() {
-        // Offline subset of TokenTracker pricing/curated-overrides.json (MIT) and unit prices from its LiteLLM seed-snapshot.json.
-        // USD per million: uncached input, output, cache read, cache creation.
-        try (InputStream in = UsageCache.class.getResourceAsStream("/usage/prices.json")) {
-            return JsonParser.parseReader(new InputStreamReader(Objects.requireNonNull(in), StandardCharsets.UTF_8)).getAsJsonObject();
-        } catch (IOException e) { throw new UncheckedIOException(e); }
+    static Double cost(String model, Tokens t, int utcHour) {
+        return cost(model, t, utcHour, null, 0);
     }
 
-    static Double cost(String model, Tokens t, int utcHour) {
+    private static Double cost(String model, Tokens t, int utcHour, Boolean fast, long hourWrites) {
         if (t.total() == 0) {
             return 0d;
         }
-        String key = model.replaceFirst("-\\d{8}$","");
-        JsonArray p = PRICES.getAsJsonArray(key);
-        if (p == null) {
+        // An explicit fallback to standard wins over a requested Fast alias. Keep the report label intact.
+        if (Boolean.FALSE.equals(fast) && model.startsWith("claude-") && model.contains("-fast")) {
+            model = BuiltinPrices.normalize(model).replaceFirst("-fast$", "");
+        }
+        var rates = BuiltinPrices.get(model, t.input() + t.read() + t.write(), Boolean.TRUE.equals(fast));
+        if (rates == null) {
             return null;
         }
-        long[] counts = {t.input(), t.output() + t.reasoning(), t.read(), t.write()};
-        boolean premium = t.input() + t.read() + t.write()>272000 && LONG_CONTEXT.contains(key);
-        double sum = 0;
-        for (int i = 0;i<counts.length;i++) {
-            if (counts[i] == 0) {
-                continue;
-            }
-            if (p.get(i).isJsonNull()) {
-                return null;
-            }
-            sum += p.get(i).getAsDouble()*counts[i]*(premium ? (i == 1 ? 1.5 : 2) : 1);
+        Double cost = rates.cost(t.input(), t.output() + t.reasoning(), t.read(), t.write(), hourWrites);
+        if (cost != null && model.startsWith("deepseek") && TIME_PRICED.contains(BuiltinPrices.normalize(model))
+                && !(utcHour >= 1 && utcHour<4 || utcHour >= 6 && utcHour<10)) {
+            return cost * .5;
         }
-        if (TIME_PRICED.contains(key) && !(utcHour >= 1 && utcHour<4 || utcHour >= 6 && utcHour<10)) {
-            sum *= .5;
-        }
-        return sum/1_000_000;
+        return cost;
     }
 
     public void close() throws SQLException {

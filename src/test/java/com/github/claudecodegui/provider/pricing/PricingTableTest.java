@@ -1,6 +1,11 @@
 package com.github.claudecodegui.provider.pricing;
 
+import com.github.claudecodegui.provider.CustomPricingProvider;
+import org.junit.After;
+import org.junit.Before;
+import org.junit.Rule;
 import org.junit.Test;
+import org.junit.rules.TemporaryFolder;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNotNull;
@@ -12,6 +17,38 @@ import static org.junit.Assert.assertNull;
  * always returns a price.
  */
 public class PricingTableTest {
+    @Rule public TemporaryFolder temp = new TemporaryFolder();
+
+    @Before
+    public void isolatePricing() {
+        CustomPricingProvider.setInstanceForTests(CustomPricingProvider.createForTests(temp.getRoot().toPath().resolve("config.json")));
+    }
+
+    @After
+    public void resetPricing() {
+        CustomPricingProvider.setInstanceForTests(null);
+    }
+
+    @Test
+    public void fableDatesCannotBeMistakenForMinorVersions() {
+        ClaudePricing base = ClaudePricingTable.resolve("claude-fable-5");
+        assertEquals(base, ClaudePricingTable.resolve("claude-fable-5-20261101"));
+        assertEquals(base, ClaudePricingTable.resolve("claude-fable-5-2026-11-01[1m]"));
+        assertEquals(base, ClaudePricingTable.resolve("us.anthropic.claude-fable-5-20261101-v1:0"));
+        assertEquals(new ClaudePricing(16, 80, 20, 0.4), ClaudePricingTable.resolve("claude-fable-5.2-fast"));
+        assertEquals(new ClaudePricing(16, 80, 20, 0.4), ClaudePricingTable.resolve("claude-fable-5-2-fast[1m]"));
+    }
+
+    @Test
+    public void codexUsesWholeModelNamesAfterRemovingRoutesAndDates() {
+        assertCodex("openai/GPT-5.5", 5, 30, 0.5);
+        assertCodex("gpt-5.5-pro", 30, 180, 30);
+        assertCodex("gpt-5.2-pro", 21, 168, 21);
+        assertEquals(CodexPricingTable.resolve("gpt-6.2-sol"), CodexPricingTable.resolve("gpt-6.2-sol-20261201-high"));
+        assertNull(CodexPricingTable.resolve("gpt-5.5-unknown"));
+        assertNull(CodexPricingTable.resolve("gpt-6.99"));
+        assertNull(CodexPricingTable.resolve("claude-fable-5"));
+    }
 
     @Test
     public void claudeResolveReturnsNullForUnknownButDefaultOtherwise() {
@@ -45,11 +82,16 @@ public class PricingTableTest {
     }
 
     @Test
-    public void claudeResolvesFable52AtTheFableTierRate() {
-        assertEquals(10.0, ClaudePricingTable.resolve("claude-fable-5-2").inputCostPer1M(), 1e-9);
-        assertEquals(50.0, ClaudePricingTable.resolve("claude-fable-5-2").outputCostPer1M(), 1e-9);
-        assertEquals(10.0, ClaudePricingTable.resolve("claude-fable-5-2-2026-11-01").inputCostPer1M(), 1e-9);
-        assertEquals(10.0, ClaudePricingTable.resolve("claude-fable-5-1").inputCostPer1M(), 1e-9);
+    public void claudeFableReleasesHaveTheirOwnRates() {
+        // https://platform.claude.com/docs/en/about-claude/pricing
+        ClaudePricing fable52 = new ClaudePricing(8.0, 40.0, 10.0, 0.20);
+        ClaudePricing fable51 = new ClaudePricing(10.0, 50.0, 12.5, 0.25);
+        for (String suffix : new String[]{"", "-2026-11-01", "[1m]"}) {
+            assertEquals(fable52, ClaudePricingTable.resolve("claude-fable-5-2" + suffix));
+            assertEquals(fable52, ClaudePricingTable.resolve("claude-fable-5.2" + suffix));
+            assertEquals(fable51, ClaudePricingTable.resolve("claude-fable-5-1" + suffix));
+        }
+        assertEquals(new ClaudePricing(10.0, 50.0, 12.5, 1.0), ClaudePricingTable.resolve("claude-fable-5"));
     }
 
     @Test
@@ -99,7 +141,29 @@ public class PricingTableTest {
         // (which aliases to the $10/$50 gpt-6-astra) and survive dated snapshots.
         assertEquals(2.0, CodexPricingTable.resolve("gpt-6.1-sol").inputCostPer1M(), 1e-9);
         assertEquals(10.0, CodexPricingTable.resolve("gpt-6.1-sol").outputCostPer1M(), 1e-9);
-        assertEquals(0.2, CodexPricingTable.resolve("gpt-6.1-sol").cacheReadCostPer1M(), 1e-9);
+        assertEquals(0.1, CodexPricingTable.resolve("gpt-6.1-sol").cacheReadCostPer1M(), 1e-9);
         assertEquals(2.0, CodexPricingTable.resolve("gpt-6.1-sol-2026-04-01").inputCostPer1M(), 1e-9);
+    }
+
+    @Test
+    public void codexPointReleasesOutrankBareModelPrefixes() {
+        // https://developers.openai.com/api/docs/models
+        assertCodex("gpt-6.3-astra", 8.0, 40.0, 0.4);
+        assertCodex("gpt-6.2-astra", 8.0, 40.0, 0.4);
+        assertCodex("gpt-6.2-sol", 2.0, 10.0, 0.1);
+        assertCodex("gpt-6.1-terra", 1.0, 5.0, 0.05);
+        assertCodex("gpt-5.6-terra", 2.0, 12.0, 0.2);
+        assertCodex("gpt-5.6-luna", 0.2, 1.2, 0.02);
+        assertCodex("gpt-5.5", 5.0, 30.0, 0.5);
+        assertCodex("gpt-5.2", 1.75, 14.0, 0.175);
+        // The bare ids keep their own rates.
+        assertCodex("gpt-6", 10.0, 50.0, 1.0);
+        assertCodex("gpt-5", 1.25, 10.0, 0.125);
+    }
+
+    private static void assertCodex(String model, double input, double output, double cacheRead) {
+        CodexPricing expected = new CodexPricing(input, output, cacheRead);
+        assertEquals(model, expected, CodexPricingTable.resolve(model));
+        assertEquals(model, expected, CodexPricingTable.resolve(model + "-2026-04-23"));
     }
 }

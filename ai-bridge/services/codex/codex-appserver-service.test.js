@@ -1573,8 +1573,104 @@ test('native token snapshots keep context and turn accounting separate', async (
     const result = markers.find((marker) => String(marker).includes('"type":"result"'));
     const context = markers.find((marker) => String(marker).includes('token_count'));
     assert.match(result, /"input_tokens":120/);
+    assert.equal(JSON.parse(result.slice('[MESSAGE]'.length)).last_token_usage.input_tokens, 50);
     assert.match(context, /"input_tokens":50/);
     assert.match(context, /"model_context_window":1000/);
+  } finally { await service.resetRuntime(); }
+});
+
+test('native token results preserve per-call writes and effective service tier without replaying old usage', async () => {
+  const results = [];
+  const { service, getPeer } = makeService({ scenario: 'never-respond', serviceOpts: {
+    emitMarker: (_operation, marker) => {
+      if (String(marker).startsWith('[MESSAGE]')) {
+        const message = JSON.parse(marker.slice('[MESSAGE]'.length));
+        if (message.type === 'result') results.push(message);
+      }
+    },
+  } });
+  try {
+    const operation = service.enqueueOperation({ kind: 'send', settings: { serviceTier: 'fast' } });
+    await waitFor(() => operation.nativeTurnId);
+    const { threadId, nativeTurnId: turnId } = operation;
+    service.updateSettings({ serviceTier: null });
+    const notify = (tokenUsage, id = turnId) => getPeer().notify({ method: 'thread/tokenUsage/updated',
+      params: { threadId, turnId: id, tokenUsage } });
+    const first = { inputTokens: 150000, cacheWriteInputTokens: 10000, cachedInputTokens: 20000, outputTokens: 100 };
+    const last = { input_tokens: 150000, cache_write_input_tokens: 30000, cached_input_tokens: 10000, output_tokens: 200 };
+    const total = { inputTokens: 300000, cacheWriteInputTokens: 40000, cachedInputTokens: 30000, outputTokens: 300 };
+    notify({ total: first, last: first });
+    notify({ total, last });
+    notify({ total, last, serviceTier: 'default' });
+    notify({ total, last, serviceTier: 'default' });
+    notify({ total: first, last: first });
+    notify({ total: first, last: first }, 'prior-turn');
+    getPeer().notify({ method: 'turn/completed', params: { threadId,
+      turn: { id: turnId, status: 'completed', usage: { outputTokens: 305 } } } });
+    await operation.promise;
+    assert.deepEqual(results.map(result => [result.usage.input_tokens, result.usage.cache_write_input_tokens,
+      result.last_token_usage?.cache_write_input_tokens, result.service_tier, result.requested_service_tier]),
+      [[150000, 10000, 10000, undefined, 'fast'], [300000, 40000, 30000, undefined, 'fast'],
+        [300000, 40000, 30000, 'default', 'fast'],
+        [300000, 40000, undefined, undefined, 'fast']]);
+    assert.equal(results.at(-1).usage.output_tokens, 305);
+
+    const next = service.enqueueOperation({ kind: 'send', threadId, settings: { serviceTier: null } });
+    await waitFor(() => next.nativeTurnId);
+    notify({ total: { ...total, inputTokens: 310000, cacheWriteInputTokens: 42000, outputTokens: 305 } }, next.nativeTurnId);
+    assert.equal(results.at(-1).usage.output_tokens, 0);
+    assert.equal(results.at(-1).usage.cache_read_input_tokens, 0);
+    assert.equal(results.at(-1).usage.input_tokens, 10000);
+    assert.equal(results.at(-1).usage.cache_write_input_tokens, 2000);
+    assert.equal(results.at(-1).requested_service_tier, 'default');
+    getPeer().notify({ method: 'thread/settings/updated', params: { threadId, threadSettings: { serviceTier: 'priority' } } });
+    notify({ total: { ...total, inputTokens: 320000, cacheWriteInputTokens: 43000, outputTokens: 305 },
+      last: { inputTokens: 10000, cacheWriteInputTokens: 1000 } }, next.nativeTurnId);
+    assert.equal(results.at(-1).requested_service_tier, 'fast');
+  } finally { await service.resetRuntime(); }
+});
+
+test('last-only calls accumulate even when identical and reconcile with thread totals and the served tier', async () => {
+  const markers = [];
+  const { service, getPeer } = makeService({ scenario: 'never-respond',
+    serviceOpts: { emitMarker: (_operation, marker) => markers.push(marker) } });
+  try {
+    const operation = service.enqueueOperation({ kind: 'send', settings: { serviceTier: 'fast' } });
+    await waitFor(() => operation.nativeTurnId);
+    const { threadId, nativeTurnId: turnId } = operation;
+    const last = { inputTokens: 150000, cacheWriteInputTokens: 5000 };
+    const total = { inputTokens: 450000, cacheWriteInputTokens: 15000 };
+    for (const tokenUsage of [{ last }, { last }, { last, total }]) {
+      getPeer().notify({ method: 'thread/tokenUsage/updated', params: { threadId, turnId, tokenUsage } });
+    }
+    getPeer().notify({ method: 'turn/completed', params: { threadId,
+      turn: { id: turnId, status: 'completed', usage: { ...total, service_tier: 'default' } } } });
+    await operation.promise;
+    const results = markers.filter(marker => String(marker).includes('"type":"result"'))
+      .map(marker => JSON.parse(marker.slice('[MESSAGE]'.length)));
+    assert.deepEqual(results.map(result => [result.usage.input_tokens, result.usage.cache_write_input_tokens,
+      result.last_token_usage?.input_tokens, result.service_tier ?? result.requested_service_tier]), [
+      [150000, 5000, 150000, 'fast'], [300000, 10000, 150000, 'fast'],
+      [450000, 15000, 150000, 'fast'], [450000, 15000, undefined, 'default'],
+    ]);
+  } finally { await service.resetRuntime(); }
+});
+
+test('completion-only usage carries the served tier and no invented request breakdown', async () => {
+  const markers = [];
+  const { service, getPeer } = makeService({ scenario: 'never-respond',
+    serviceOpts: { emitMarker: (_operation, marker) => markers.push(marker) } });
+  try {
+    const operation = service.enqueueOperation({ kind: 'send', settings: { serviceTier: 'fast' } });
+    await waitFor(() => operation.nativeTurnId);
+    getPeer().notify({ method: 'turn/completed', params: { threadId: operation.threadId,
+      turn: { id: operation.nativeTurnId, status: 'completed', serviceTier: null,
+        usage: { input_tokens: 30000, cache_write_input_tokens: 5000 } } } });
+    await operation.promise;
+    const result = JSON.parse(markers.find(marker => marker.includes('"type":"result"')).slice('[MESSAGE]'.length));
+    assert.equal(result.service_tier, 'default');
+    assert.equal(result.usage.cache_write_input_tokens, 5000);
+    assert.equal(result.last_token_usage, undefined);
   } finally { await service.resetRuntime(); }
 });
 

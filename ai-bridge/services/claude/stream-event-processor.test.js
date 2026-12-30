@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   createTurnState,
+  emitUsageTag,
   prepareMessageOutput,
   processMessageContent,
   processStreamEvent,
@@ -36,6 +37,27 @@ function captureStdout(fn) {
 function tagLines(captured, tag) {
   return captured.filter((line) => line.startsWith(tag));
 }
+
+test('both Claude stream paths identify final request usage even when text snapshots are hidden', () => {
+  const msg = {
+    type: 'assistant',
+    message: {
+      id: 'msg-1', content: [{ type: 'text', text: 'hello' }],
+      usage: {
+        input_tokens: 20, output_tokens: 8, cache_creation_input_tokens: 10,
+        speed: 'fast', cache_creation: { ephemeral_1h_input_tokens: 6 },
+      },
+    },
+  };
+  for (const run of [() => emitUsageTag(msg), () => sender.processStreamMessage(msg, makeTurnState())]) {
+    const lines = tagLines(captureStdout(run), '[USAGE] ');
+    assert.equal(lines.length, 1);
+    assert.deepEqual(JSON.parse(lines[0].slice(8)), {
+      input_tokens: 20, output_tokens: 8, cache_creation_input_tokens: 10, cache_read_input_tokens: 0,
+      message_id: 'msg-1', speed: 'fast', cache_creation: { ephemeral_1h_input_tokens: 6 },
+    });
+  }
+});
 
 test('shouldOutputMessage: streaming assistant without tool_use returns false', () => {
   const state = makeTurnState(true);
