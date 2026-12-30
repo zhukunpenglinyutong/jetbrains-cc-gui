@@ -1,5 +1,6 @@
 import type { UseWindowCallbacksOptions } from '../../useWindowCallbacks';
 import { sendBridgeEvent } from '../../../utils/bridge';
+import { codexPermissionIdentity } from '../../codexPermissionReplay';
 import { createCliNoticeGate } from './codexCliNotice';
 import type { AskUserQuestionRequest, Question } from '../../../components/AskUserQuestionDialog';
 import {
@@ -27,8 +28,11 @@ interface CodexRuntimeEnvelope {
   itemId?: string | null;
   interactionKey?: string;
   dialogToken?: string;
+  dialogTokenVersion?: number;
   deliverySequence?: number;
   resolved?: boolean;
+  decision?: string;
+  timedOut?: boolean;
   payload?: {
     method?: string;
     params?: Record<string, unknown>;
@@ -299,6 +303,17 @@ export function registerPermissionCallbacks(options: PermissionCallbacks, getTra
         window.updateSessionTitle?.(event.threadId, event.payload.threadName);
         return;
       }
+      const permissionIdentity = event.interactionKey && typeof event.deliverySequence === 'number'
+        ? codexPermissionIdentity(event.interactionKey, event.deliverySequence)
+        : undefined;
+      // A receipt can finish a previous page's answer before a runtime close
+      // reaches this page. Retire only that delivery, without acknowledging a dialog.
+      if (event.kind === 'interactionDecisionRecorded') {
+        if (permissionIdentity) {
+          forceClosePermissionDialog(event.channelId ?? event.interactionKey, undefined, permissionIdentity);
+        }
+        return;
+      }
       const acknowledgeCodexDelivery = (phase: 'show' | 'close') => {
         if (!event.interactionKey || !event.dialogToken || typeof event.deliverySequence !== 'number') {
           return;
@@ -321,6 +336,7 @@ export function registerPermissionCallbacks(options: PermissionCallbacks, getTra
           forceClosePermissionDialog(
             event.channelId ?? event.interactionKey,
             event.dialogToken ?? `${event.interactionKey}:${event.deliverySequence ?? 0}`,
+            permissionIdentity,
           );
         }
         acknowledgeCodexDelivery('close');
@@ -336,9 +352,9 @@ export function registerPermissionCallbacks(options: PermissionCallbacks, getTra
         threadId: firstId(event.threadId, params.threadId, params.thread_id),
         turnId: firstId(event.turnId, params.turnId, params.turn_id),
       };
+      const onAccepted = () => acknowledgeCodexDelivery('show');
       if (method === 'mcpServer/elicitation/request') {
-        openAskUserQuestionDialog({ ...buildMcpQuestionRequest(event, method, params), codexOrigin });
-        acknowledgeCodexDelivery('show');
+        openAskUserQuestionDialog({ ...buildMcpQuestionRequest(event, method, params), codexOrigin }, onAccepted);
         return;
       }
       if (method.includes('requestUserInput')) {
@@ -358,8 +374,7 @@ export function registerPermissionCallbacks(options: PermissionCallbacks, getTra
           dialogToken,
           codexInteractionKey: event.interactionKey,
           codexMethod: method,
-        });
-        acknowledgeCodexDelivery('show');
+        }, onAccepted);
         return;
       }
       openPermissionDialog({
@@ -370,11 +385,12 @@ export function registerPermissionCallbacks(options: PermissionCallbacks, getTra
         suggestions: buildCodexApprovalSuggestions(params),
         deadlineMs: deadlineAt,
         dialogToken,
+        dialogTokenVersion: typeof event.dialogTokenVersion === 'number' ? event.dialogTokenVersion : undefined,
         codexInteractionKey: event.interactionKey,
+        codexDeliverySequence: typeof event.deliverySequence === 'number' ? event.deliverySequence : undefined,
         codexMethod: method,
         provider: 'codex',
-      });
-      acknowledgeCodexDelivery('show');
+      }, onAccepted);
     } catch (error) {
       console.error('[Frontend] Failed to route Codex runtime event:', error);
     }

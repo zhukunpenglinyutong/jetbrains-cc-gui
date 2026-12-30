@@ -3,6 +3,7 @@ import type { TFunction } from 'i18next';
 import type { PermissionRequest } from '../components/PermissionDialog';
 import type { AskUserQuestionRequest } from '../components/AskUserQuestionDialog';
 import type { ToastMessage } from '../components/Toast';
+import { codexPermissionSupersede } from './codexPermissionReplay';
 
 const SUBMITTED_ANSWER_LIMIT = 64;
 
@@ -10,14 +11,27 @@ export type SubmittedCodexAnswer =
   | { kind: 'permission'; request: PermissionRequest }
   | { kind: 'question'; request: AskUserQuestionRequest };
 
+interface PendingSubmission {
+  answer: SubmittedCodexAnswer;
+  replay?: { request: PermissionRequest; onAccepted?: () => void };
+  awaitingReplay?: boolean;
+}
+
+function expired(request: { deadlineMs?: number }): boolean {
+  const { deadlineMs } = request;
+  return typeof deadlineMs === 'number' && deadlineMs > 0 && deadlineMs <= Date.now();
+}
+
 interface UseCodexDeliveryRecoveryOptions {
   t: TFunction;
   addToast?: (message: string, type?: ToastMessage['type']) => void;
-  reopen: (answer: SubmittedCodexAnswer) => void;
+  reopen: (answer: SubmittedCodexAnswer, onAccepted?: () => void) => void;
 }
 
 interface DeliveryAcknowledgement {
   interactionKey: string;
+  dialogToken?: string;
+  code?: string;
   error: string | null;
   /** The runtime retired an answer it could not confirm; its close event arrives first. */
   retiredUnconfirmed: boolean;
@@ -32,6 +46,8 @@ function readAcknowledgement(detail: unknown): DeliveryAcknowledgement | null {
     if (!ack || typeof ack !== 'object' || typeof ack.interactionKey !== 'string') return null;
     return {
       interactionKey: ack.interactionKey,
+      dialogToken: typeof ack.dialogToken === 'string' ? ack.dialogToken : undefined,
+      code: typeof ack.code === 'string' ? ack.code : undefined,
       error: typeof ack.error === 'string' && ack.error ? ack.error : null,
       retiredUnconfirmed: ack.code === 'DELIVERY_UNCONFIRMED',
       retryable: ack.retryable !== false,
@@ -45,25 +61,14 @@ function readAcknowledgement(detail: unknown): DeliveryAcknowledgement | null {
 /**
  * Brings a Codex dialog back when its answer never reached the native runtime.
  *
- * Dialogs close as soon as the page hands an answer to Java. When Java then
- * fails to deliver it (stale interaction, daemon unavailable, rejected
- * result), Codex keeps waiting on a request the user can no longer see and the
- * turn looks stuck. Java reports every outcome through
- * `codex-interaction-response`; on failure the request is reopened once so the
- * user can answer again. A second failure, a failure Java marks as not
- * retryable, or a deadline that has already passed only explains what
- * happened: reopening then would just fail again or auto-deny on the spot.
- * An answer Java merely stopped waiting for (`deliveryUnconfirmed`) is never
- * reopened either: a slow daemon usually delivers it late, and a second,
- * different answer would be rejected while the first one takes effect.
- * Answers whose dialog the runtime closed in the meantime are forgotten, so a
- * late failure never resurrects a request that already ended.
- *
- * @returns callbacks that record an answer the page just sent, and forget
- *   answers whose dialog the runtime has closed
+ * A normal transport failure allows one retry. Unconfirmed answers may
+ * still land, so never repeat them. Discard retired or expired requests.
+ * STALE_DIALOG_TOKEN means Java rejected the token before dispatch. Wait for
+ * its replacement, which can arrive before or after the rejection. This
+ * replacement does not use up the transport retry.
  */
 export function useCodexDeliveryRecovery({ t, addToast, reopen }: UseCodexDeliveryRecoveryOptions) {
-  const submittedRef = useRef(new Map<string, SubmittedCodexAnswer>());
+  const submittedRef = useRef(new Map<string, PendingSubmission>());
   const reopenedRef = useRef(new Set<string>());
   const optionsRef = useRef({ t, addToast, reopen });
   useEffect(() => {
@@ -74,8 +79,8 @@ export function useCodexDeliveryRecovery({ t, addToast, reopen }: UseCodexDelive
     const handleAcknowledgement = (event: Event) => {
       const ack = readAcknowledgement((event as CustomEvent).detail);
       if (!ack) return;
-      const submitted = submittedRef.current.get(ack.interactionKey);
-      if (!submitted) {
+      const pending = submittedRef.current.get(ack.interactionKey);
+      if (!pending) {
         // Nothing can be reopened, but the user must still learn the answer may not have arrived.
         if (ack.error !== null && ack.retiredUnconfirmed) {
           const { t: translate, addToast: notify } = optionsRef.current;
@@ -83,20 +88,36 @@ export function useCodexDeliveryRecovery({ t, addToast, reopen }: UseCodexDelive
         }
         return;
       }
+      const { answer, replay } = pending;
+      if (pending.awaitingReplay || (ack.dialogToken && ack.dialogToken !== answer.request.dialogToken)) return;
       submittedRef.current.delete(ack.interactionKey);
-      if (ack.error === null) return;
+      // A file changed during review. Java already declined it and notified the user.
+      if (ack.error === null || ack.code === 'FILE_REVIEW_DECLINED') return;
 
-      const { deadlineMs } = submitted.request;
-      const expired = typeof deadlineMs === 'number' && deadlineMs > 0 && deadlineMs <= Date.now();
-      const canRetry = ack.retryable && !expired && !reopenedRef.current.has(ack.interactionKey);
+      const canReopen = !expired(replay?.request ?? answer.request) && !ack.unconfirmed && !ack.retiredUnconfirmed;
+      const rotated = canReopen && ack.code === 'STALE_DIALOG_TOKEN' && answer.kind === 'permission';
+      const retryKey = answer.kind === 'permission'
+        ? codexPermissionSupersede.identityKey(answer.request) ?? ack.interactionKey : ack.interactionKey;
+      const canRetry = canReopen && ack.retryable && !reopenedRef.current.has(retryKey);
       const { t: translate, addToast: notify, reopen: reopenDialog } = optionsRef.current;
-      const messageKey = canRetry ? 'permission.codexDeliveryRetry'
-        : ack.unconfirmed ? 'permission.codexDeliveryUnconfirmed'
+      const messageKey = rotated || canRetry ? 'permission.codexDeliveryRetry'
+        : ack.unconfirmed || ack.retiredUnconfirmed ? 'permission.codexDeliveryUnconfirmed'
           : 'permission.codexDeliveryFailed';
       notify?.(translate(messageKey, { error: ack.error }), 'error');
-      if (!canRetry) return;
-      reopenedRef.current.add(ack.interactionKey);
-      reopenDialog(submitted);
+      if (!rotated && !canRetry) return;
+      if (!rotated) {
+        const retries = reopenedRef.current;
+        retries.add(retryKey);
+        if (retries.size > SUBMITTED_ANSWER_LIMIT) retries.delete(retries.values().next().value!);
+      }
+      if (replay) {
+        reopenDialog({ kind: 'permission', request: replay.request }, replay.onAccepted);
+      } else if (rotated) {
+        pending.awaitingReplay = true;
+        submittedRef.current.set(ack.interactionKey, pending);
+      } else {
+        reopenDialog(answer);
+      }
     };
     window.addEventListener('codex-interaction-response', handleAcknowledgement);
     return () => window.removeEventListener('codex-interaction-response', handleAcknowledgement);
@@ -107,17 +128,46 @@ export function useCodexDeliveryRecovery({ t, addToast, reopen }: UseCodexDelive
     if (!key) return;
     const submitted = submittedRef.current;
     submitted.delete(key);
-    submitted.set(key, answer);
+    submitted.set(key, { answer });
     if (submitted.size > SUBMITTED_ANSWER_LIMIT) {
       submitted.delete(submitted.keys().next().value!);
     }
   }, []);
 
+  // A submitted choice may already have taken effect. Do not show or
+  // acknowledge another copy until the bridge explicitly rejects the choice.
+  const deferPermissionReplay = useCallback((request: PermissionRequest, onAccepted?: () => void) => {
+    const key = request.codexInteractionKey;
+    if (!key) return false;
+    const pending = submittedRef.current.get(key);
+    if (!pending || pending.answer.kind !== 'permission'
+        || pending.answer.request.codexDeliverySequence !== request.codexDeliverySequence) return false;
+
+    const latest = pending.replay?.request ?? pending.answer.request;
+    if (!request.dialogToken || typeof request.dialogTokenVersion !== 'number') return true;
+    const replacement = codexPermissionSupersede.merge(latest, request);
+    if (latest.dialogToken === replacement.dialogToken) {
+      // Even a delayed copy can carry the earlier deadline.
+      if (pending.replay) pending.replay.request = replacement;
+      else pending.answer.request = replacement;
+    } else if (pending.awaitingReplay) {
+      submittedRef.current.delete(key);
+      if (!expired(replacement)) {
+        optionsRef.current.reopen({ kind: 'permission', request: replacement }, onAccepted);
+      }
+    } else {
+      pending.replay = { request: replacement, onAccepted };
+    }
+    return true;
+  }, []);
+
   const forgetCodexAnswers = useCallback((matches: (answer: SubmittedCodexAnswer) => boolean) => {
-    for (const [key, answer] of submittedRef.current) {
-      if (matches(answer)) submittedRef.current.delete(key);
+    for (const [key, { answer, replay }] of submittedRef.current) {
+      if (matches(answer) || (replay && matches({ kind: 'permission', request: replay.request }))) {
+        submittedRef.current.delete(key);
+      }
     }
   }, []);
 
-  return { rememberCodexAnswer, forgetCodexAnswers };
+  return { rememberCodexAnswer, forgetCodexAnswers, deferPermissionReplay };
 }

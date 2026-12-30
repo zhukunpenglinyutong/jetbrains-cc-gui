@@ -286,8 +286,13 @@ public class CodexSDKBridge extends BaseSDKBridge {
                     params,
                     deadlineAt);
             JsonObject routed = data.deepCopy();
+            CodexInteractionRegistry.PageToken pageToken =
+                    this.interactionRegistry.currentPageToken(entry.interactionKey());
             routed.addProperty("interactionKey", entry.interactionKey());
-            routed.addProperty("dialogToken", this.interactionRegistry.pageToken(entry.interactionKey()));
+            routed.addProperty("dialogToken", pageToken == null ? "" : pageToken.token());
+            if (pageToken != null) {
+                routed.addProperty("dialogTokenVersion", pageToken.version());
+            }
             routed.addProperty("deliverySequence", entry.deliverySequence());
             routed.addProperty("resolved", false);
             data = routed;
@@ -342,8 +347,14 @@ public class CodexSDKBridge extends BaseSDKBridge {
             payload.add("params", entry.params().deepCopy());
             payload.add("rpcId", entry.rpcId() == null ? new JsonObject() : entry.rpcId().deepCopy());
             replay.add("payload", payload);
+            CodexInteractionRegistry.PageToken pageToken =
+                    this.interactionRegistry.issuePageTokenWithVersion(entry.interactionKey());
+            if (pageToken == null) {
+                continue;
+            }
             replay.addProperty("interactionKey", entry.interactionKey());
-            replay.addProperty("dialogToken", this.interactionRegistry.issuePageToken(entry.interactionKey()));
+            replay.addProperty("dialogToken", pageToken.token());
+            replay.addProperty("dialogTokenVersion", pageToken.version());
             replay.addProperty("deliverySequence", entry.deliverySequence());
             replay.addProperty("resolved", false);
             callback.onMessage("codex_runtime_event", replay.toString());
@@ -358,6 +369,18 @@ public class CodexSDKBridge extends BaseSDKBridge {
      */
     public void refreshCodexInteractionPage(String channelId, long pageGeneration) {
         replayPendingCodexInteractions(channelId);
+    }
+
+    /** Return the current page token and monotonic version for a pending interaction, or null if retired. */
+    public CodexInteractionRegistry.PageToken currentCodexInteractionPageToken(String interactionKey) {
+        return this.interactionRegistry.currentPageToken(interactionKey);
+    }
+
+    /** Select the pending file review by its registry sequence, independent of the page payload. */
+    public long pendingFileReviewSequence(String interactionKey) {
+        CodexInteractionRegistry.Entry entry = interactionRegistry.get(interactionKey);
+        return entry != null && "item/fileChange/requestApproval".equals(entry.method())
+                ? entry.deliverySequence() : -1L;
     }
 
     /** Record a page delivery acknowledgement without resolving native work. */
@@ -818,10 +841,19 @@ public class CodexSDKBridge extends BaseSDKBridge {
             String pageToken,
             JsonObject result
     ) {
+        return respondCodexInteraction(channelId, cwd, interactionKey, pageToken, result, -1L);
+    }
+
+    /** A delayed file approval must never adopt a page token belonging to a reused RPC id. */
+    public JsonObject respondCodexInteraction(String channelId, String cwd, String interactionKey,
+            String pageToken, JsonObject result, long expectedSequence) {
         CodexInteractionRegistry.Entry entry = this.interactionRegistry.get(interactionKey);
         if (entry == null || !sameChannel(channelId, entry.channelId())
-                || !this.interactionRegistry.matchesPageToken(interactionKey, pageToken)) {
+                || (expectedSequence >= 0L && entry.deliverySequence() != expectedSequence)) {
             return staleInteractionError();
+        }
+        if (!this.interactionRegistry.matchesPageToken(interactionKey, pageToken)) {
+            return stalePageTokenError();
         }
         return respondCodexInteraction(entry, cwd, result);
     }
@@ -874,9 +906,11 @@ public class CodexSDKBridge extends BaseSDKBridge {
             String message
     ) {
         CodexInteractionRegistry.Entry entry = this.interactionRegistry.get(interactionKey);
-        if (entry == null || !sameChannel(channelId, entry.channelId())
-                || !this.interactionRegistry.matchesPageToken(interactionKey, pageToken)) {
+        if (entry == null || !sameChannel(channelId, entry.channelId())) {
             return staleInteractionError();
+        }
+        if (!this.interactionRegistry.matchesPageToken(interactionKey, pageToken)) {
+            return stalePageTokenError();
         }
         if (!this.answeringInteractions.add(interactionKey)) {
             return interactionError("Codex interaction is already being answered");
@@ -931,10 +965,22 @@ public class CodexSDKBridge extends BaseSDKBridge {
         return error;
     }
 
+    /** Error code returned when a pending interaction's dialog token rotated before dispatch. */
+    public static final String STALE_DIALOG_TOKEN = "STALE_DIALOG_TOKEN";
+
     private static JsonObject staleInteractionError() {
         JsonObject error = interactionError("Unknown or stale Codex interaction");
         // Java no longer holds this request, so answering it again cannot
         // succeed; the page should explain instead of reopening the dialog.
+        error.addProperty("retryable", false);
+        return error;
+    }
+
+    private static JsonObject stalePageTokenError() {
+        JsonObject error = interactionError("Unknown or stale Codex interaction");
+        // The request is still pending on Java; only the page token rotated
+        // before dispatch, so callers can distinguish it from a retired request.
+        error.addProperty("code", STALE_DIALOG_TOKEN);
         error.addProperty("retryable", false);
         return error;
     }

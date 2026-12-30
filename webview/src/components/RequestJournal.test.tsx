@@ -4,6 +4,7 @@ import type { ReactNode } from 'react';
 import { describe, expect, it } from 'vitest';
 import { DialogContext } from '../contexts/DialogContext';
 import type { ClaudeMessage } from '../types';
+import { advanceTranscriptIdentity } from '../utils/sessionTransitionState';
 import { buildCodexPermissionApprovalResult } from '../hooks/codexDialogResults';
 import enLocale from '../i18n/locales/en.json';
 import { activityTimeline, assistantLayout, type AssistantLayout } from './MessageItem/activityTimeline';
@@ -725,5 +726,164 @@ describe('RequestRecords grouping within a RequestSlot', () => {
       { label: 'D', tool: 'D' },
       { label: 'A', tool: 'A' },
     ])).toBe('A ×2, B ×1, …');
+  });
+});
+
+describe('Native Codex decision receipts in RequestJournal', () => {
+  const codexMessage = (threadId: string, turnId: string) => ({
+    type: 'assistant',
+    raw: { codexThreadId: threadId, codexTurnId: turnId },
+  } as ClaudeMessage);
+  const rows: Rows = {
+    session: 'session:codex:thread-1',
+    keys: ['u1', 'a1', 'u2', 'a2'],
+    turns: [0, 2],
+    layouts: new Map([
+      [1, layout(call('Edit', 'fc-item-1'), call('Edit', 'fc-item-2'))],
+      [3, assistantLayout([call('file_change', 'fc-item-1')], false, 'codex')],
+    ]),
+    messages: [{} as ClaudeMessage, codexMessage('thread-1', 'turn-1'),
+      {} as ClaudeMessage, codexMessage('thread-1', 'turn-2')],
+  };
+  const restoring: Rows = { ...empty, session: 'boundary:codex:' };
+
+  function mount(initialProps: Rows = rows, initialProvider = 'codex') {
+    let provider = initialProvider;
+    const hook = renderHook(
+      (props: Rows) => useRequestRecords(props.session, props.keys, props.turns, props.layouts, props.messages),
+      {
+        initialProps,
+        wrapper: ({ children }: { children: ReactNode }) => (
+          <RequestJournalProvider provider={provider}>{children}</RequestJournalProvider>
+        ),
+      },
+    );
+    return { ...hook, restore: () => { provider = 'codex'; hook.rerender(rows); } };
+  }
+
+  function emitNativeDecision(overrides: Record<string, unknown> = {}) {
+    window.dispatchEvent(new CustomEvent('codex-runtime-event', {
+      detail: {
+        kind: 'interactionDecisionRecorded',
+        rootThreadId: 'thread-1',
+        threadId: 'thread-1',
+        turnId: 'turn-1',
+        itemId: 'fc-item-1',
+        interactionKey: 'native-fc-key',
+        deliverySequence: 1,
+        decision: 'accept',
+        payload: {
+          method: 'item/fileChange/requestApproval',
+          params: {
+            proposedChanges: [
+              { path: 'src/a.ts', kind: 'update' },
+              { path: 'src/b.ts', kind: 'add' },
+            ],
+          },
+        },
+        ...overrides,
+      },
+    }));
+  }
+
+  it.each(['before', 'same batch', 'after', 'before provider'])(
+    'matches the original call when a receipt arrives %s transcript restoration', timing => {
+      const { result, restore } = mount(timing === 'after' ? rows : restoring,
+        timing === 'before provider' ? 'claude' : 'codex');
+      act(() => {
+        emitNativeDecision();
+        if (timing === 'same batch') restore();
+      });
+      if (timing.startsWith('before')) {
+        expect(result.current.size).toBe(0);
+        restore();
+      }
+      expect([...result.current.keys()]).toEqual(['a1']);
+      expect(result.current.get('a1')?.get(0)?.records[0].target).toBe('src/a.ts (+1)');
+    },
+  );
+
+  it.each([
+    { rootThreadId: 'other' }, { threadId: 'other' }, { turnId: 'other' }, { itemId: 'other' },
+    { threadId: null }, { turnId: null }, { itemId: null },
+  ])('never falls back to an unrelated row for %o', overrides => {
+    const { result } = mount();
+    act(() => { emitNativeDecision(overrides); });
+    expect(result.current.size).toBe(0);
+  });
+
+  it('does not let a foreign root consume a delivery with the same key', () => {
+    const { result } = mount();
+    act(() => {
+      emitNativeDecision({ rootThreadId: 'other', decision: 'decline' });
+      emitNativeDecision();
+    });
+    expect(result.current.get('a1')?.get(0)?.records.map(receipt => receipt.outcome)).toEqual([undefined]);
+  });
+
+  it('waits for a child call within its own root and hides it when the session changes', () => {
+    const { result, rerender } = mount();
+    act(() => { emitNativeDecision({ threadId: 'child' }); });
+    expect(result.current.size).toBe(0);
+    const child = { ...rows, messages: [{} as ClaudeMessage, codexMessage('child', 'turn-1')] };
+    rerender(child);
+    expect(result.current.get('a1')?.get(0)?.records).toHaveLength(1);
+    rerender(rows);
+    expect(result.current.size).toBe(0);
+    rerender({ ...child, session: 'session:codex:other' });
+    expect(result.current.size).toBe(0);
+  });
+
+  it('clears delivered decisions even if the next transcript reuses the same IDs', () => {
+    const { result } = mount();
+    act(() => { emitNativeDecision(); });
+    expect(result.current.get('a1')?.get(0)?.records).toHaveLength(1);
+    act(() => { advanceTranscriptIdentity(); });
+    expect(result.current.size).toBe(0);
+    act(() => {
+      advanceTranscriptIdentity();
+      emitNativeDecision({ decision: 'decline' });
+    });
+    expect(result.current.get('a1')?.get(0)?.records.map(receipt => receipt.outcome)).toEqual(['denied']);
+  });
+
+  it.each(['decline', 'cancel'])('waits for the delivered web review outcome (%s)', decision => {
+    const { result, decide, slot } = renderRecords(rows, 'permission', {
+      provider: 'codex',
+      toolName: 'item/fileChange/requestApproval',
+      codexMethod: 'item/fileChange/requestApproval',
+      codexInteractionKey: 'native-fc-key',
+      codexOrigin: { threadId: 'thread-1', turnId: 'turn-1' },
+      toolUseId: 'fc-item-1',
+    });
+    decide('Allowed', rows);
+    expect(result.current.records.size).toBe(0);
+    act(() => { emitNativeDecision({ decision }); });
+    expect(slot('a1', 0)?.records.map(receipt => receipt.outcome)).toEqual([
+      decision === 'cancel' ? 'cancelled' : 'denied',
+    ]);
+  });
+
+  it('records settled native diff decisions once on the matching fileChange tool block without opening a dialog', () => {
+    const { result } = mount();
+    act(() => {
+      emitNativeDecision({ rootThreadId: undefined });
+      // Duplicate event for same key + deliverySequence must be deduplicated.
+      emitNativeDecision({ rootThreadId: undefined });
+    });
+
+    const slot = result.current.get('a1')?.get(0);
+    expect(slot?.pending).toBe(false);
+    expect(slot?.records).toHaveLength(1);
+    expect(slot?.records[0].target).toBe('src/a.ts (+1)');
+    expect(slot?.records[0].detailItems).toEqual(['src/a.ts', 'src/b.ts']);
+
+    // Timed-out native decision on the second fileChange item records with timedOut outcome.
+    act(() => {
+      emitNativeDecision({ itemId: 'fc-item-2', deliverySequence: 2, decision: 'decline', timedOut: true });
+    });
+    const updatedSlot = result.current.get('a1')?.get(0);
+    expect(updatedSlot?.records).toHaveLength(2);
+    expect(updatedSlot?.records[1].outcome).toBe('timedOut');
   });
 });
