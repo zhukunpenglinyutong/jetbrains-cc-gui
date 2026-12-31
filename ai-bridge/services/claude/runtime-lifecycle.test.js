@@ -1,11 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { buildRuntimeSignature, applyDynamicControls, applyPermissionModeToRuntime, createTurnSink, emitDaemonEvent, waitForReaderQuiescent, UNSTARTED_STEER_GRACE_MS } from './runtime-lifecycle.js';
+import { DaemonOutputWriter } from '../../utils/daemon-output-writer.js';
+import { resetProcessEventQueueForTests } from '../../utils/daemon-process-events.js';
 import { findRuntimeForRequest, rememberRuntime, resetRegistryState } from './runtime-registry.js';
 import { createPreToolUseHook } from './permission-mode.js';
 
@@ -968,6 +971,67 @@ test('emitDaemonEvent is exported and writes a process-level event via original 
   assert.equal(payload.steerId, 'attempt-1');
   assert.equal(payload.status, 'folded');
   assert.equal(payload.id, undefined, 'process-level event must not carry a request id');
+});
+
+test('Claude process events preserve order, coalesce state updates, and release drain listeners', async () => {
+  const chunks = [];
+  const stream = new EventEmitter();
+  stream.write = (text, _encoding, callback) => {
+    chunks.push(text);
+    callback?.();
+    return true;
+  };
+  let buffered = 65 * 1024 * 1024;
+  const writer = new DaemonOutputWriter(stream, {
+    write: stream.write,
+    getWritableLength: () => buffered,
+  });
+  const original = process.stdout._safeWriteLine;
+  const originalDrainListeners = process.stdout.listenerCount('drain');
+  process.stdout._safeWriteLine = (obj, options) => writer.writeObject(obj, options);
+  try {
+    emitDaemonEvent('claude_follow_up_activity', 'session-1', { active: true, runtimeSessionEpoch: 'epoch-1' });
+    emitDaemonEvent('session_updated', 'session-1', { runtimeSessionEpoch: 'epoch-1' });
+    emitDaemonEvent('session_updated', 'session-1', { runtimeSessionEpoch: 'epoch-1' });
+    emitDaemonEvent('inter_turn_message', 'session-1', {
+      runtimeSessionEpoch: 'epoch-1', message: { type: 'assistant', content: 'Answer A' },
+    });
+    emitDaemonEvent('task_event', 'session-1', {
+      runtimeSessionEpoch: 'epoch-1', taskEvent: { tasks: [{ task_id: 'task-a' }] },
+    });
+    emitDaemonEvent('session_resume_expired', 'session-1', { runtimeSessionEpoch: 'epoch-1' });
+    emitDaemonEvent('steer_result', 'session-1', {
+      runtimeSessionEpoch: 'epoch-1', steerId: 'steer-a', steerUuid: 'uuid-a', status: 'folded',
+    });
+    emitDaemonEvent('steer_result', 'session-1', {
+      runtimeSessionEpoch: 'epoch-1', steerId: 'steer-a', steerUuid: 'uuid-a', status: 'folded',
+    });
+    assert.equal(chunks.length, 0, 'all events wait while both budgets are exhausted');
+
+    buffered = 0;
+    process.stdout.emit('drain');
+    await new Promise(resolve => setImmediate(resolve));
+    const events = chunks.map(chunk => JSON.parse(chunk));
+    assert.deepEqual(events.map(event => event.event), [
+      'claude_follow_up_activity',
+      'session_updated',
+      'inter_turn_message',
+      'task_event',
+      'session_resume_expired',
+      'steer_result',
+    ]);
+    assert.ok(events.every(event => event.type === 'daemon'));
+    assert.ok(events.every(event => event.id === undefined));
+    assert.ok(events.every(event => event.sessionId === 'session-1'));
+    assert.ok(events.every(event => event.runtimeSessionEpoch === 'epoch-1'));
+    assert.equal(process.stdout.listenerCount('drain'), originalDrainListeners,
+      'the shared drain listener is removed after the queue drains');
+  } finally {
+    resetProcessEventQueueForTests();
+    writer.close();
+    if (original === undefined) delete process.stdout._safeWriteLine;
+    else process.stdout._safeWriteLine = original;
+  }
 });
 
 console.log('\n✅ All TurnSink tests defined. Run with: node runtime-lifecycle.test.js');

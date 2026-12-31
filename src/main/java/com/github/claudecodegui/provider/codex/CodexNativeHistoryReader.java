@@ -19,7 +19,7 @@ public final class CodexNativeHistoryReader {
 
     /** One native display page with its unchanged continuation cursor. */
     public record Page(List<JsonObject> messages, JsonObject thread, JsonElement cursor,
-                       String readMode, boolean partial) { }
+                       String readMode, boolean partial, int turnCount) { }
 
     private final CodexSDKBridge bridge;
     private final String channelId;
@@ -95,7 +95,9 @@ public final class CodexNativeHistoryReader {
         List<JsonObject> messages = normalizeMessages(response.getAsJsonArray("messages"), this.threadId);
         JsonElement next = response.get("cursor");
         boolean partial = response.has("partial") && response.get("partial").getAsBoolean();
-        return new Page(messages, thread.deepCopy(), next == null ? JsonNull.INSTANCE : next.deepCopy(), this.readMode, partial);
+        int turnCount = response.has("turnCount") ? response.get("turnCount").getAsInt() : -1;
+        return new Page(messages, thread.deepCopy(), next == null ? JsonNull.INSTANCE : next.deepCopy(),
+                this.readMode, partial, turnCount);
     }
 
     private static void checkCancellation(BooleanSupplier cancellation) {

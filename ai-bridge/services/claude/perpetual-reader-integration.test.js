@@ -1122,3 +1122,159 @@ test('D9: a steer left pending across turns is settled at the next turn start, n
 });
 
 console.log('\n✅ Perpetual reader integration tests exercise the real startPerpetualReader');
+
+test('delivery boundary: a full body queue cannot lose the final follow-up activity', async () => {
+  const { EventEmitter } = await import('node:events');
+  const { DaemonOutputWriter } = await import('../../utils/daemon-output-writer.js');
+  const { deliverProcessEvent, resetProcessEventQueueForTests } = await import('../../utils/daemon-process-events.js');
+  const original = process.stdout._safeWriteLine;
+  const events = [];
+  const stream = new EventEmitter();
+  stream.write = (line, encoding, callback) => { events.push(JSON.parse(line)); callback?.(); return true; };
+  let buffered = 0;
+  const writer = new DaemonOutputWriter(stream, { getWritableLength: () => buffered });
+  process.stdout._safeWriteLine = (obj, options) => writer.writeObject(obj, options);
+  const ctl = createControlledQuery();
+  const runtime = { sessionId: 'busy', runtimeSessionEpoch: 'epoch-busy', query: ctl.query };
+  const activity = () => events.filter(e => e.event === 'claude_follow_up_activity'
+    && e.sessionId === 'busy' && e.runtimeSessionEpoch === 'epoch-busy').map(e => e.active);
+  const reader = startPerpetualReader(runtime);
+  try {
+    ctl.deliver({ type: 'stream_event', event: { type: 'message_start' } });
+    await settle();
+    assert.deepEqual(activity(), [true]);
+    buffered = 65 * 1024 * 1024;
+    ctl.deliver({ type: 'user', message: { role: 'user', content: [
+      { type: 'tool_result', tool_use_id: 'tool', content: 'r'.repeat(1_200_000) },
+    ] } });
+    await settle();
+    for (let i = 0; i < 256; i++) {
+      deliverProcessEvent({ type: 'daemon', event: 'inter_turn_message', sessionId: 'busy',
+        runtimeSessionEpoch: 'epoch-busy', message: { type: 'assistant', content: String(i) } });
+    }
+    ctl.deliver({ type: 'result', is_error: false });
+    await settle();
+    buffered = 0;
+    process.stdout.emit('drain');
+    await settle();
+    assert.deepEqual(activity(), [true, false]);
+  } finally {
+    runtime.closed = true;
+    ctl.end();
+    await reader;
+    resetProcessEventQueueForTests();
+    writer.close();
+    if (original === undefined) delete process.stdout._safeWriteLine;
+    else process.stdout._safeWriteLine = original;
+  }
+});
+
+test('delivery boundary: expired ordinary events still leave the latest follow-up activity deliverable', async () => {
+  const { EventEmitter } = await import('node:events');
+  const { DaemonOutputWriter } = await import('../../utils/daemon-output-writer.js');
+  const {
+    deliverProcessEvent,
+    getProcessEventQueueStats,
+    resetProcessEventQueueForTests,
+    setProcessEventMaxAgeForTests,
+  } = await import('../../utils/daemon-process-events.js');
+  const original = process.stdout._safeWriteLine;
+  const events = [];
+  const stream = new EventEmitter();
+  stream.write = (line, encoding, callback) => { events.push(JSON.parse(line)); callback?.(); return true; };
+  let buffered = 0;
+  const writer = new DaemonOutputWriter(stream, { getWritableLength: () => buffered });
+  process.stdout._safeWriteLine = (obj, options) => writer.writeObject(obj, options);
+  const ctl = createControlledQuery();
+  const runtime = { sessionId: 'busy-expiry', runtimeSessionEpoch: 'epoch-expiry', query: ctl.query };
+  const activity = () => events.filter(e => e.event === 'claude_follow_up_activity'
+    && e.sessionId === 'busy-expiry' && e.runtimeSessionEpoch === 'epoch-expiry').map(e => e.active);
+  const reader = startPerpetualReader(runtime);
+  try {
+    setProcessEventMaxAgeForTests(40);
+    ctl.deliver({ type: 'stream_event', event: { type: 'message_start' } });
+    await settle();
+    assert.deepEqual(activity(), [true]);
+    buffered = 65 * 1024 * 1024;
+    ctl.deliver({ type: 'user', message: { role: 'user', content: [
+      { type: 'tool_result', tool_use_id: 'tool', content: 'r'.repeat(1_200_000) },
+    ] } });
+    await settle();
+    for (let i = 0; i < 256; i++) {
+      deliverProcessEvent({ type: 'daemon', event: 'inter_turn_message', sessionId: 'busy-expiry',
+        runtimeSessionEpoch: 'epoch-expiry', message: { type: 'assistant', content: String(i) } });
+    }
+    ctl.deliver({ type: 'result', is_error: false });
+    await settle();
+    assert.equal(getProcessEventQueueStats().ordinaryPending, 256);
+    assert.equal(getProcessEventQueueStats().stateEntries, 1);
+    await new Promise(resolve => setTimeout(resolve, 150));
+    assert.equal(getProcessEventQueueStats().ordinaryPending, 0, 'ordinary events expire while output stays blocked');
+    assert.equal(getProcessEventQueueStats().stateEntries, 1, 'latest activity state survives expiry');
+    buffered = 0;
+    process.stdout.emit('drain');
+    await settle();
+    assert.deepEqual(activity(), [true, false]);
+  } finally {
+    runtime.closed = true;
+    ctl.end();
+    await reader;
+    resetProcessEventQueueForTests();
+    writer.close();
+    if (original === undefined) delete process.stdout._safeWriteLine;
+    else process.stdout._safeWriteLine = original;
+  }
+});
+
+test('delivery boundary: terminal reserve: follow-up activity is released on drain without a second result', async () => {
+  const { EventEmitter } = await import('node:events');
+  const { DaemonOutputWriter } = await import('../../utils/daemon-output-writer.js');
+  const {
+    deliverProcessEvent,
+    getProcessEventQueueStats,
+    resetProcessEventQueueForTests,
+  } = await import('../../utils/daemon-process-events.js');
+  const original = process.stdout._safeWriteLine;
+  const events = [];
+  const stream = new EventEmitter();
+  stream.write = (line, encoding, callback) => { events.push(JSON.parse(line)); callback?.(); return true; };
+  let buffered = 0;
+  const writer = new DaemonOutputWriter(stream, { getWritableLength: () => buffered });
+  process.stdout._safeWriteLine = (obj, options) => writer.writeObject(obj, options);
+  const ctl = createControlledQuery();
+  const runtime = { sessionId: 'retry-activity', runtimeSessionEpoch: 'epoch-retry', query: ctl.query };
+  const activity = () => events.filter(e => e.event === 'claude_follow_up_activity'
+    && e.sessionId === 'retry-activity' && e.runtimeSessionEpoch === 'epoch-retry').map(e => e.active);
+  const reader = startPerpetualReader(runtime);
+  try {
+    ctl.deliver({ type: 'stream_event', event: { type: 'message_start' } });
+    await settle();
+    assert.deepEqual(activity(), [true]);
+    buffered = 65 * 1024 * 1024;
+    for (let index = 0; index < 256; index += 1) {
+      assert.equal(deliverProcessEvent({
+        type: 'daemon', event: 'durable_filler', sessionId: 'retry-activity', index,
+      }, { durable: true, dedupeKey: `durable-filler:${index}` }).accepted, true);
+    }
+    assert.equal(getProcessEventQueueStats().durablePending, 256);
+    ctl.deliver({ type: 'result', is_error: false });
+    await settle();
+    assert.deepEqual(activity(), [true], 'the inactive state waits until the writer drains');
+    buffered = 0;
+    process.stdout.emit('drain');
+    await settle();
+    assert.equal(getProcessEventQueueStats().durablePending, 0);
+    assert.deepEqual(activity(), [true, false], 'drain alone must release the composer');
+    ctl.deliver({ type: 'result', is_error: false });
+    await settle();
+    assert.deepEqual(activity(), [true, false], 'a repeated result cannot duplicate the terminal state');
+  } finally {
+    runtime.closed = true;
+    ctl.end();
+    await reader;
+    resetProcessEventQueueForTests();
+    writer.close();
+    if (original === undefined) delete process.stdout._safeWriteLine;
+    else process.stdout._safeWriteLine = original;
+  }
+});

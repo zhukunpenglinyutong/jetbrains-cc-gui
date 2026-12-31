@@ -87,6 +87,42 @@ public class CodexSDKBridgeRuntimeGenerationTest {
         }
     }
 
+    @Test
+    public void steerResultMustMatchCurrentGenerationAndOriginalTarget() throws Exception {
+        Path dir = Files.createTempDirectory("codex-steer-generation-test");
+        CodexSDKBridge bridge = new CodexSDKBridge(dir, new CodemossSettingsService(), () -> null, dir.toString());
+        bridge.setSteerChannelIdResolver(() -> "ch");
+        bridge.setSteerEpochResolver(() -> "epoch-1");
+        bridge.setSteerSessionIdResolver(() -> "session-1");
+        Field callbacks = CodexSDKBridge.class.getDeclaredField("activeCallbacks");
+        callbacks.setAccessible(true);
+        @SuppressWarnings("unchecked")
+        Map<String, MessageCallback> activeCallbacks = (Map<String, MessageCallback>) callbacks.get(bridge);
+        activeCallbacks.put("ch", new CapturingCallback());
+        Field epochs = CodexSDKBridge.class.getDeclaredField("runtimeSessionEpochs");
+        epochs.setAccessible(true);
+        @SuppressWarnings("unchecked")
+        Map<String, String> runtimeEpochs = (Map<String, String>) epochs.get(bridge);
+        runtimeEpochs.put("ch", "epoch-1");
+        List<JsonObject> receipts = new CopyOnWriteArrayList<>();
+        bridge.addSteerEventListener((event, data) -> receipts.add(data));
+        try {
+            bridge.handleCodexDaemonEvent("codex_event", runtimeEvent("ch", "epoch-1", "2"));
+            bridge.handleCodexDaemonEvent("codex_event",
+                    steerEvent("ch", "epoch-1", "1", "session-1", "turn-1", "steer-1"));
+            assertTrue("stale runtime generation must not settle the current attempt", receipts.isEmpty());
+            bridge.handleCodexDaemonEvent("codex_event",
+                    steerEvent("ch", "epoch-1", "2", "session-1", "turn-2", "steer-1"));
+            assertEquals(1, receipts.size());
+            assertEquals("steer-1", receipts.get(0).get("steerId").getAsString());
+            assertEquals("folded", receipts.get(0).get("status").getAsString());
+            assertEquals("turn-2", receipts.get(0).get("turnId").getAsString());
+            assertEquals("epoch-1", receipts.get(0).get("runtimeSessionEpoch").getAsString());
+        } finally {
+            bridge.cleanupAllProcesses();
+        }
+    }
+
     private static JsonObject event(String runtimeGeneration) {
         JsonObject event = new JsonObject();
         event.addProperty("channelId", "ch");
@@ -95,6 +131,30 @@ public class CodexSDKBridgeRuntimeGenerationTest {
         event.addProperty("kind", "runtimeStateChanged");
         JsonObject payload = new JsonObject();
         payload.addProperty("state", "idle");
+        event.add("payload", payload);
+        return event;
+    }
+
+    private static JsonObject runtimeEvent(String channelId, String epoch, String generation) {
+        JsonObject event = event(generation);
+        event.addProperty("channelId", channelId);
+        event.addProperty("sessionEpoch", epoch);
+        return event;
+    }
+
+    private static JsonObject steerEvent(String channelId, String epoch, String generation,
+                                         String sessionId, String turnId, String steerId) {
+        JsonObject event = new JsonObject();
+        event.addProperty("channelId", channelId);
+        event.addProperty("sessionEpoch", epoch);
+        event.addProperty("runtimeGeneration", generation);
+        event.addProperty("kind", "steerResult");
+        event.addProperty("sessionId", sessionId);
+        event.addProperty("threadId", sessionId);
+        event.addProperty("turnId", turnId);
+        JsonObject payload = new JsonObject();
+        payload.addProperty("steerId", steerId);
+        payload.addProperty("status", "folded");
         event.add("payload", payload);
         return event;
     }

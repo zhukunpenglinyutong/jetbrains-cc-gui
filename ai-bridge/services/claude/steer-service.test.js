@@ -1,5 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { EventEmitter } from 'node:events';
+import { DaemonOutputWriter } from '../../utils/daemon-output-writer.js';
+import {
+  deliverProcessEvent,
+  getProcessEventQueueStats,
+  resetProcessEventQueueForTests,
+} from '../../utils/daemon-process-events.js';
 import { registerRuntimeSession } from './runtime-lifecycle.js';
 import {
   steerMessagePersistent,
@@ -8,6 +15,7 @@ import {
   observeSteer,
   observeInterTurnSteer,
   settleSteersOnResult,
+  settleResidualPendingSteers,
   dumpPendingSteersAsUndeliveredOnAbort,
   STEER_REJECT,
 } from './steer-service.js';
@@ -355,6 +363,205 @@ function foldRuntime() {
     settledSteerUuids: new Set(),
   };
 }
+
+function installControlledWriter() {
+  const chunks = [];
+  const stream = new EventEmitter();
+  stream.write = (text, _encoding, callback) => {
+    chunks.push(text);
+    callback?.();
+    return true;
+  };
+  let buffered = 0;
+  const writer = new DaemonOutputWriter(stream, {
+    write: stream.write,
+    getWritableLength: () => buffered,
+  });
+  const original = process.stdout._safeWriteLine;
+  process.stdout._safeWriteLine = (obj, options) => writer.writeObject(obj, options);
+  return {
+    chunks,
+    setBuffered: (bytes) => { buffered = bytes; },
+    restore: () => {
+      resetProcessEventQueueForTests();
+      writer.close();
+      if (original === undefined) delete process.stdout._safeWriteLine;
+      else process.stdout._safeWriteLine = original;
+    },
+  };
+}
+
+function installQueueFullSink() {
+  const captured = [];
+  let accepting = false;
+  const original = process.stdout._safeWriteLine;
+  process.stdout._safeWriteLine = (obj) => {
+    if (!accepting) return { accepted: false, reason: 'queue_full' };
+    captured.push(obj);
+    return { accepted: true, queued: false };
+  };
+  return {
+    captured,
+    accept: () => { accepting = true; },
+    restore: () => {
+      resetProcessEventQueueForTests();
+      if (original === undefined) delete process.stdout._safeWriteLine;
+      else process.stdout._safeWriteLine = original;
+    },
+  };
+}
+
+function fillProcessEventQueue() {
+  for (let index = 0; index < 256; index += 1) {
+    const result = deliverProcessEvent({ type: 'daemon', event: 'task_event', sessionId: 's', index });
+    assert.equal(result.accepted, true);
+  }
+  assert.equal(getProcessEventQueueStats().pending, 256);
+}
+
+test('steer_result uses the control reserve when the normal budget is exhausted', () => {
+  const fixture = installControlledWriter();
+  const runtime = foldRuntime();
+  try {
+    fixture.setBuffered(64 * 1024 * 1024);
+    assert.equal(tryFoldSteerFromCommandLifecycle(runtime, {
+      type: 'command_lifecycle', command_uuid: 'uuid-own', state: 'completed',
+    }), true);
+    assert.equal(fixture.chunks.length, 1, 'a small terminal receipt fits the control reserve');
+    assert.equal(JSON.parse(fixture.chunks[0]).event, 'steer_result');
+    assert.equal(runtime.pendingSteers.has('uuid-own'), false);
+    assert.equal(runtime.settledSteerUuids.has('uuid-own'), true);
+  } finally {
+    fixture.restore();
+  }
+});
+
+test('steer_result survives control-budget exhaustion and drain without duplicate delivery', async () => {
+  const fixture = installControlledWriter();
+  const runtime = foldRuntime();
+  try {
+    fixture.setBuffered(65 * 1024 * 1024);
+    assert.equal(tryFoldSteerFromCommandLifecycle(runtime, {
+      type: 'command_lifecycle', command_uuid: 'uuid-own', state: 'completed',
+    }), true);
+    assert.equal(fixture.chunks.length, 0, 'the receipt is deferred while both budgets are full');
+    assert.equal(runtime.pendingSteers.has('uuid-own'), true, 'internal state waits for delivery');
+    assert.equal(runtime.settledSteerUuids.has('uuid-own'), false);
+
+    assert.equal(tryFoldSteerFromCommandLifecycle(runtime, {
+      type: 'command_lifecycle', command_uuid: 'uuid-own', state: 'completed',
+    }), true, 'repeated lifecycle frames are still recognized as steer frames');
+    assert.equal(fixture.chunks.length, 0, 'the repeated frame does not enqueue a duplicate');
+
+    fixture.setBuffered(0);
+    process.stdout.emit('drain');
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(fixture.chunks.length, 1, 'drain delivers the deferred receipt exactly once');
+    const payload = JSON.parse(fixture.chunks[0]);
+    assert.equal(payload.type, 'daemon');
+    assert.equal(payload.event, 'steer_result');
+    assert.equal(payload.id, undefined, 'process-level identity must stay independent of activeRequestId');
+    assert.equal(payload.steerUuid, 'uuid-own');
+    assert.equal(payload.runtimeSessionEpoch, 'epoch-1');
+    assert.equal(runtime.pendingSteers.has('uuid-own'), false);
+    assert.equal(runtime.settledSteerUuids.has('uuid-own'), true);
+
+    assert.equal(tryFoldSteerFromCommandLifecycle(runtime, {
+      type: 'command_lifecycle', command_uuid: 'uuid-own', state: 'completed',
+    }), true);
+    process.stdout.emit('drain');
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(fixture.chunks.length, 1, 'a lifecycle event repeated after delivery emits nothing');
+  } finally {
+    fixture.restore();
+  }
+});
+
+test('a folded steer receipt rejected by a full queue is preserved and retried', async () => {
+  resetProcessEventQueueForTests();
+  const sink = installQueueFullSink();
+  const runtime = foldRuntime();
+  try {
+    fillProcessEventQueue();
+    assert.equal(tryFoldSteerFromCommandLifecycle(runtime, {
+      type: 'command_lifecycle', command_uuid: 'uuid-own', state: 'completed',
+    }), true);
+    assert.equal(runtime.pendingSteers.has('uuid-own'), true, 'the pending entry keeps the terminal fact');
+    assert.equal(runtime.pendingSteers.get('uuid-own').terminalReceipt?.status, 'folded');
+    assert.equal(runtime.settledSteerUuids.has('uuid-own'), false);
+
+    sink.accept();
+    process.stdout.emit('drain');
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(settleResidualPendingSteers(runtime, 'cancel_refused_disposed'), false,
+      'a confirmed fold does not require disposal');
+    const receipts = sink.captured.filter(event => event.event === 'steer_result');
+    assert.equal(receipts.length, 1, 'the original folded receipt is delivered once');
+    assert.equal(receipts[0].status, 'folded');
+    assert.equal(receipts[0].reason, undefined);
+    assert.equal(receipts[0].steerUuid, 'uuid-own');
+    assert.equal(receipts[0].steerId, 'attempt-own');
+    assert.equal(runtime.pendingSteers.has('uuid-own'), false);
+    assert.equal(runtime.settledSteerUuids.has('uuid-own'), true);
+
+    assert.equal(settleResidualPendingSteers(runtime, 'cancel_refused_disposed'), false);
+    assert.equal(sink.captured.filter(event => event.event === 'steer_result').length, 1,
+      'later sweeps do not emit a duplicate receipt');
+  } finally {
+    sink.restore();
+  }
+});
+
+test('a folded pending steer is not cancelled on result or downgraded on abort', async () => {
+  resetProcessEventQueueForTests();
+  const sink = installQueueFullSink();
+  const runtime = foldRuntime();
+  const cancelCalls = [];
+  runtime.query = { cancelAsyncMessage: async (uuid) => { cancelCalls.push(uuid); return true; } };
+  try {
+    fillProcessEventQueue();
+    assert.equal(tryFoldSteerFromCommandLifecycle(runtime, {
+      type: 'command_lifecycle', command_uuid: 'uuid-own', state: 'completed',
+    }), true);
+    sink.accept();
+    process.stdout.emit('drain');
+    await new Promise(resolve => setImmediate(resolve));
+
+    const outcome = await settleSteersOnResult(runtime, { type: 'result' });
+    assert.deepEqual(cancelCalls, [], 'a confirmed folded steer is never cancelled');
+    assert.equal(outcome.needsDispose, false);
+    const folded = sink.captured.filter(event => event.event === 'steer_result');
+    assert.equal(folded.length, 1);
+    assert.equal(folded[0].status, 'folded');
+
+    // A second steer folded under backpressure that receives no delivery
+    // opportunity must still stay folded when the runtime aborts.
+    const abortRuntime = foldRuntime();
+    abortRuntime.pendingSteers = new Map([
+      ['uuid-own', { steerId: 'attempt-own', steerUuid: 'uuid-own' }],
+    ]);
+    resetProcessEventQueueForTests();
+    const abortSink = installQueueFullSink();
+    try {
+      fillProcessEventQueue();
+      assert.equal(tryFoldSteerFromCommandLifecycle(abortRuntime, {
+        type: 'command_lifecycle', command_uuid: 'uuid-own', state: 'completed',
+      }), true);
+      abortSink.accept();
+      process.stdout.emit('drain');
+      await new Promise(resolve => setImmediate(resolve));
+      dumpPendingSteersAsUndeliveredOnAbort(abortRuntime);
+      const abortReceipts = abortSink.captured.filter(event => event.event === 'steer_result');
+      assert.equal(abortReceipts.length, 1);
+      assert.equal(abortReceipts[0].status, 'folded');
+      assert.equal(abortReceipts[0].reason, undefined);
+    } finally {
+      abortSink.restore();
+    }
+  } finally {
+    sink.restore();
+  }
+});
 
 test('fold matches only the owned source_uuid; same text with a different uuid does not fold', () => {
   const runtime = foldRuntime();
