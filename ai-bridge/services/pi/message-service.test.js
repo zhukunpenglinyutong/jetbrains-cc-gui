@@ -170,7 +170,45 @@ test('createPiEventProcessor clears transient error when a retry succeeds', () =
   assert.equal(processor.flush(), false);
   assert.deepEqual(events.errors, []);
   assert.deepEqual(events.contentDeltas, ['Hi!']);
-  assert.deepEqual(events.usages, [{ input: 10, output: 2 }]);
+  assert.deepEqual(events.usages, [{
+    input_tokens: 10,
+    output_tokens: 2,
+    cache_read_input_tokens: 0,
+    cache_creation_input_tokens: 0,
+    total_tokens: 12,
+  }]);
+});
+
+test('createPiEventProcessor emits PI usage in the canonical Claude schema', () => {
+  const { events, processor } = createRecorder();
+  processor.processLine(JSON.stringify({
+    type: 'message_end',
+    message: {
+      role: 'assistant',
+      content: [],
+      stopReason: 'stop',
+      usage: {
+        input: 1200, output: 300, cacheRead: 8000, cacheWrite: 400, totalTokens: 9900, cost: { total: 0.0123 },
+      },
+    },
+  }));
+  assert.deepEqual(events.usages, [{
+    input_tokens: 1200,
+    output_tokens: 300,
+    cache_read_input_tokens: 8000,
+    cache_creation_input_tokens: 400,
+    total_tokens: 9900,
+    cost_usd: 0.0123,
+  }]);
+});
+
+test('createPiEventProcessor skips an all-zero PI usage report', () => {
+  const { events, processor } = createRecorder();
+  processor.processLine(JSON.stringify({
+    type: 'message_end',
+    message: { role: 'assistant', content: [], stopReason: 'stop', usage: { input: 0, output: 0 } },
+  }));
+  assert.deepEqual(events.usages, []);
 });
 
 test('createPiEventProcessor prefers structured JSON error over generic CLI exit error and deduplicates', () => {

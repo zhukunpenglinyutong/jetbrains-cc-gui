@@ -12,6 +12,7 @@ import com.github.claudecodegui.provider.CustomModelContextWindowProvider;
 import com.github.claudecodegui.provider.grok.GrokContextWindowResolver;
 import com.github.claudecodegui.provider.omp.OmpContextWindows;
 import com.github.claudecodegui.provider.opencode.OpenCodeContextWindowResolver;
+import com.github.claudecodegui.provider.pi.PiContextWindows;
 import com.github.claudecodegui.util.EditorFileUtils;
 import com.github.claudecodegui.util.TokenUsageUtils;
 import com.google.gson.Gson;
@@ -644,6 +645,12 @@ public class ModelProviderHandler {
         }
         if ("omp".equalsIgnoreCase(provider)) {
             Integer declared = OmpContextWindows.resolve(model);
+            if (declared != null) {
+                return declared;
+            }
+        }
+        if ("pi".equalsIgnoreCase(provider)) {
+            Integer declared = PiContextWindows.resolve(model);
             if (declared != null) {
                 return declared;
             }
