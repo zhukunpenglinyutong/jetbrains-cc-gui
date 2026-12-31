@@ -15,12 +15,13 @@ import ShieldCheckIcon from 'kubai-icons-react/line/icons/shield-check';
 import MoreHorizontalIcon from 'kubai-icons-react/line/icons/more-horizontal';
 import MessagesSquareIcon from 'kubai-icons-react/line/icons/messages-square';
 import PawIcon from 'kubai-icons-react/line/icons/paw';
+import SquareTerminalIcon from 'kubai-icons-react/line/icons/square-terminal';
 import styles from './style.module.less';
 import type { KeyboardEvent } from 'react';
 import { useTranslation } from 'react-i18next';
 import Tooltip from 'antd/es/tooltip';
 
-export type SettingsTab = 'basic' | 'providers' | 'dependencies' | 'usage' | 'permissions' | 'promptEnhancer' | 'commit' | 'mcp' | 'agents' | 'prompts' | 'skills' | 'hooks' | 'other' | 'community' | 'pets';
+export type SettingsTab = 'basic' | 'providers' | 'dependencies' | 'usage' | 'permissions' | 'promptEnhancer' | 'commit' | 'mcp' | 'agents' | 'prompts' | 'skills' | 'hooks' | 'other' | 'community' | 'pets' | 'sshConnections';
 
 interface SidebarItem {
   key: SettingsTab;
@@ -32,6 +33,7 @@ export const sidebarGroups: { key: string; items: SidebarItem[] }[] = [
   { key: 'connection', items: [
     { key: 'basic', icon: SettingsIcon, labelKey: 'settings.basic.title' },
     { key: 'providers', icon: MonitorIcon, labelKey: 'settings.providers' },
+    { key: 'sshConnections', icon: SquareTerminalIcon, labelKey: 'remoteTarget.settings.title' },
     { key: 'dependencies', icon: LayoutGridIcon, labelKey: 'settings.dependencies' },
     { key: 'usage', icon: ChartColumnIncreasingIcon, labelKey: 'settings.usage' },
   ] },

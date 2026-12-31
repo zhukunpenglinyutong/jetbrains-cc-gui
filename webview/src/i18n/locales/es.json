@@ -3227,5 +3227,77 @@
     "choose": "Selecciona un proveedor",
     "nextTurn": "Se aplica en el siguiente turno",
     "unavailable": "Proveedor no disponible. Vuelve a abrir este menú para reintentar o selecciona otro proveedor."
+  },
+  "remoteTarget": {
+    "runsOn": "Se ejecuta en",
+    "local": "Local",
+    "localDescription": "Este equipo",
+    "sshConnections": "Conexiones SSH",
+    "add": "Añadir conexión SSH",
+    "edit": "Editar conexión",
+    "missing": "Conexión no encontrada",
+    "locked": "La máquina queda fijada al empezar la sesión. Inicia una sesión nueva para cambiarla.",
+    "runsOnLocal": "Claude se ejecuta en este equipo",
+    "runsOnRemote": "Claude se ejecuta en {{target}}",
+    "auth": {
+      "defaultKey": {
+        "label": "Clave predeterminada",
+        "description": "~/.ssh/id_rsa"
+      },
+      "keyFile": {
+        "label": "Archivo de clave",
+        "description": "Otra clave privada"
+      },
+      "password": {
+        "label": "Contraseña",
+        "description": "Se guarda cifrada en este equipo"
+      },
+      "pem": {
+        "label": "Archivo PEM",
+        "description": "Por ejemplo, una clave .pem de AWS"
+      }
+    },
+    "dialog": {
+      "addTitle": "Añadir conexión SSH",
+      "editTitle": "Editar conexión SSH",
+      "name": "Nombre",
+      "namePlaceholder": "Opcional, por ejemplo Servidor de desarrollo",
+      "host": "Host",
+      "port": "Puerto",
+      "user": "Usuario",
+      "remoteDir": "Carpeta de trabajo remota",
+      "remoteDirHint": "Claude se inicia en esta carpeta de la máquina remota. ~ es la carpeta personal remota.",
+      "auth": "Iniciar sesión con",
+      "keyPath": "Archivo de clave privada",
+      "pemPath": "Archivo PEM",
+      "browse": "Examinar…",
+      "password": "Contraseña",
+      "passwordKeep": "Déjalo vacío para conservar la contraseña guardada",
+      "passwordHint": "Se guarda cifrada en el almacén de contraseñas del IDE (Llavero, Administrador de credenciales o KeePass), nunca en texto plano.",
+      "claudeCommand": "Comando de Claude remoto",
+      "claudeCommandHint": "Normalmente claude. Usa la ruta completa si no está en el PATH remoto.",
+      "envHint": "Claude Code debe estar instalado en la máquina remota. Tu configuración del proveedor (clave de API, URL base) se envía por la conexión SSH cifrada; con el inicio de sesión de la CLI se usa el inicio de sesión de la máquina remota.",
+      "test": "Probar conexión",
+      "testing": "Conectando…",
+      "testOk": "Conectado. Claude Code remoto {{version}}",
+      "testFailed": "La prueba de conexión falló.",
+      "saveFailed": "No se pudo guardar la conexión.",
+      "hostRequired": "Introduce el host.",
+      "userRequired": "Introduce el usuario.",
+      "portInvalid": "El puerto debe estar entre 1 y 65535.",
+      "remoteDirRequired": "Introduce la carpeta de trabajo remota.",
+      "keyPathRequired": "Introduce la ruta del archivo de clave.",
+      "passwordRequired": "Introduce la contraseña.",
+      "dragHint": "Arrastra para mover. Arrastra la esquina inferior derecha para cambiar el tamaño."
+    },
+    "settings": {
+      "title": "Conexiones SSH",
+      "description": "Máquinas en las que se puede ejecutar una sesión de Claude. Elige una en el menú Se ejecuta en, junto al modelo, antes de enviar el primer mensaje.",
+      "empty": "Todavía no hay conexiones SSH.",
+      "inUse": "Seleccionada en esta pestaña",
+      "passwordMissing": "contraseña no guardada",
+      "deleteTitle": "Eliminar conexión SSH",
+      "deleteMessage": "¿Eliminar \"{{name}}\"? También se borra su contraseña guardada. Las sesiones que ya se ejecutan en ella no podrán enviar más mensajes."
+    }
   }
 }

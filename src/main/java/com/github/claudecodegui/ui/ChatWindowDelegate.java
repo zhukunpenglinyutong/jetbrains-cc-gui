@@ -37,6 +37,7 @@ import com.github.claudecodegui.handler.provider.ProviderHandler;
 import com.github.claudecodegui.handler.provider.claude.ClaudePlanUsageHandler;
 import com.github.claudecodegui.handler.provider.gemini.GeminiPlanUsageHandler;
 import com.github.claudecodegui.handler.provider.grok.GrokPlanUsageHandler;
+import com.github.claudecodegui.handler.SshConnectionHandler;
 import com.github.claudecodegui.handler.provider.omp.OmpApprovalModeHandler;
 import com.github.claudecodegui.handler.provider.omp.OmpPlanUsageHandler;
 import com.github.claudecodegui.handler.QueueRecoveryHandler;
@@ -726,6 +727,7 @@ public class ChatWindowDelegate {
         messageDispatcher.registerHandler(new GrokPlanUsageHandler(handlerContext));
         messageDispatcher.registerHandler(new OmpPlanUsageHandler(handlerContext));
         messageDispatcher.registerHandler(new OmpApprovalModeHandler(handlerContext, host::persistTabSessionState));
+        messageDispatcher.registerHandler(new SshConnectionHandler(handlerContext, host::persistTabSessionState));
         messageDispatcher.registerHandler(new CustomModelPricingHandler(handlerContext, settingsService));
         messageDispatcher.registerHandler(new McpServerHandler(handlerContext));
         messageDispatcher.registerHandler(new McpMarketplaceHandler(handlerContext));
@@ -1091,6 +1093,7 @@ public class ChatWindowDelegate {
         }
         host.getSessionLifecycleManager().sendCurrentPermissionMode();
         host.getSessionLifecycleManager().sendCurrentOmpApprovalMode();
+        host.getSessionLifecycleManager().sendRemoteTargetState();
         // A page (re)load can silently drop the one-shot dialog-show injection,
         // leaving the future blocked until the safety net fires with the dialog
         // never shown. The webview is now ready, so replay whatever is pending.

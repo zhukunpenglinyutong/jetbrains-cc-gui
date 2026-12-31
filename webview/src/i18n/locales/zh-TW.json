@@ -3622,5 +3622,77 @@
     "choose": "請選擇供應商",
     "nextTurn": "下一輪生效",
     "unavailable": "供應商無法使用，請重新開啟選單重試或選擇其他供應商。"
+  },
+  "remoteTarget": {
+    "runsOn": "執行位置",
+    "local": "本機",
+    "localDescription": "這台電腦",
+    "sshConnections": "SSH 連線",
+    "add": "新增 SSH 連線",
+    "edit": "編輯連線",
+    "missing": "連線已不存在",
+    "locked": "工作階段開始後執行位置即固定。如需變更，請建立新的工作階段。",
+    "runsOnLocal": "Claude 在這台電腦上執行",
+    "runsOnRemote": "Claude 在 {{target}} 上執行",
+    "auth": {
+      "defaultKey": {
+        "label": "預設金鑰",
+        "description": "~/.ssh/id_rsa"
+      },
+      "keyFile": {
+        "label": "金鑰檔案",
+        "description": "其他私密金鑰"
+      },
+      "password": {
+        "label": "密碼",
+        "description": "在本機加密儲存"
+      },
+      "pem": {
+        "label": "PEM 檔案",
+        "description": "例如 AWS 的 .pem 金鑰"
+      }
+    },
+    "dialog": {
+      "addTitle": "新增 SSH 連線",
+      "editTitle": "編輯 SSH 連線",
+      "name": "名稱",
+      "namePlaceholder": "選填，例如 開發機",
+      "host": "主機",
+      "port": "連接埠",
+      "user": "使用者名稱",
+      "remoteDir": "遠端工作資料夾",
+      "remoteDirHint": "Claude 會在遠端機器的此資料夾中啟動。~ 代表遠端使用者主目錄。",
+      "auth": "登入方式",
+      "keyPath": "私密金鑰檔案",
+      "pemPath": "PEM 檔案",
+      "browse": "瀏覽…",
+      "password": "密碼",
+      "passwordKeep": "留空則保留已儲存的密碼",
+      "passwordHint": "密碼加密儲存在 IDE 的密碼庫中（鑰匙圈、認證管理員或 KeePass），不會以明文儲存。",
+      "claudeCommand": "遠端 Claude 指令",
+      "claudeCommandHint": "通常為 claude。如果它不在遠端 PATH 中，請填寫完整路徑。",
+      "envHint": "遠端機器上需要已安裝 Claude Code。你的服務商設定（API 金鑰、Base URL）會透過加密的 SSH 連線傳送過去；使用 CLI 登入時則使用遠端機器自己的登入。",
+      "test": "測試連線",
+      "testing": "正在連線…",
+      "testOk": "已連線。遠端 Claude Code {{version}}",
+      "testFailed": "連線測試失敗。",
+      "saveFailed": "無法儲存連線。",
+      "hostRequired": "請輸入主機。",
+      "userRequired": "請輸入使用者名稱。",
+      "portInvalid": "連接埠必須介於 1 到 65535 之間。",
+      "remoteDirRequired": "請輸入遠端工作資料夾。",
+      "keyPathRequired": "請輸入金鑰檔案路徑。",
+      "passwordRequired": "請輸入密碼。",
+      "dragHint": "拖曳標題列以移動，拖曳右下角以調整大小。"
+    },
+    "settings": {
+      "title": "SSH 連線",
+      "description": "Claude 工作階段可執行的機器。傳送第一則訊息前，在模型旁的「執行位置」選單中選擇。",
+      "empty": "尚無 SSH 連線。",
+      "inUse": "目前分頁已選",
+      "passwordMissing": "未儲存密碼",
+      "deleteTitle": "刪除 SSH 連線",
+      "deleteMessage": "刪除「{{name}}」？其儲存的密碼也會一併移除。已在此連線上執行的工作階段將無法再傳送訊息。"
+    }
   }
 }

@@ -85,6 +85,7 @@ import { projectTrustFor, settingSourcesFor } from './project-trust.js';
 import { resolveStallTimeoutMs, takeWithStallTimeout, trackToolActivity } from './turn-stall-watchdog.js';
 import { generateSessionTitle } from '../session-title-service.js';
 import { getClaudeCliPathOverride, claudeCliSdkOptions } from '../../utils/claude-cli-path.js';
+import { describeRemoteTarget, normalizeRemoteTarget, testRemoteConnection } from '../../utils/ssh-remote.js';
 import { withUltracodeSetting } from './ultracode.js';
 
 const SUPPORTED_EFFORT_LEVELS = new Set(['low', 'medium', 'high', 'xhigh', 'max']);
@@ -262,11 +263,15 @@ async function buildRequestContext(params, withAttachments, overrides = {}) {
     ? params.runtimeSessionEpoch.trim()
     : null;
 
-  const workingDirectory = selectWorkingDirectory(params.cwd || null);
-  try {
-    process.chdir(workingDirectory);
-  } catch (error) {
-    console.error('[WARNING] Failed to change process.cwd():', error.message);
+  // A remote session works in a folder of the SSH host, which does not exist here.
+  const remoteTarget = normalizeRemoteTarget(params.remoteTarget);
+  const workingDirectory = remoteTarget ? remoteTarget.remoteDir : selectWorkingDirectory(params.cwd || null);
+  if (!remoteTarget) {
+    try {
+      process.chdir(workingDirectory);
+    } catch (error) {
+      console.error('[WARNING] Failed to change process.cwd():', error.message);
+    }
   }
 
   const settings = overrides.settings ?? supplier?.settings ?? loadClaudeSettings();
@@ -280,8 +285,14 @@ async function buildRequestContext(params, withAttachments, overrides = {}) {
   const maxThinkingTokens = resolveThinkingTokens(params, settings);
   const systemPromptAppend = buildSystemPromptAppend(params);
 
-  const projectTrusted = projectTrustFor(params.projectTrusted, params.cwd, workingDirectory);
-  const mcpServers = await loadMcpServersConfigAsRecord(workingDirectory, projectTrusted);
+  // Trust follows the IDE project in both cases, so every request of a session
+  // (send, context usage, side question) agrees on the CLI's setting sources.
+  const projectTrusted = remoteTarget
+    ? projectTrustFor(params.projectTrusted, params.cwd, selectWorkingDirectory(params.cwd || null))
+    : projectTrustFor(params.projectTrusted, params.cwd, workingDirectory);
+  // Local MCP servers would be started on the remote host, where their commands
+  // and paths do not exist. The remote CLI loads its own MCP configuration.
+  const mcpServers = remoteTarget ? undefined : await loadMcpServersConfigAsRecord(workingDirectory, projectTrusted);
 
   const options = buildQueryOptions(
     workingDirectory, sdkModelName, permissionMode,
@@ -289,14 +300,21 @@ async function buildRequestContext(params, withAttachments, overrides = {}) {
     mcpServers, modelId, settings?.env, resolvedModelId, params.ultracode, supplier?.env, projectTrusted
   );
   options.settings = buildSessionClaudeSettingsOverride(supplier, options.settings);
+  if (remoteTarget) {
+    // IDE project folders are local paths; the remote CLI only gets its own folder.
+    options.additionalDirectories = [workingDirectory];
+    delete options.pathToClaudeCodeExecutable;
+    delete options.spawnClaudeCodeProcess;
+  }
 
   const userMessage = await buildUserMessage(params, withAttachments, requestedSessionId);
 
   const runtimeSignature = buildRuntimeSignature(
-    options, systemPromptAppend, streamingEnabled, runtimeSessionEpoch, modelId, supplier?.revision
+    options, systemPromptAppend, streamingEnabled, runtimeSessionEpoch, modelId, supplier?.revision, remoteTarget
   );
   console.log('[LIFECYCLE] buildRequestContext sessionId=' + (requestedSessionId || '(new)')
     + ' epoch=' + (runtimeSessionEpoch || '(none)')
+    + (remoteTarget ? ' remote=' + describeRemoteTarget(remoteTarget) : '')
     + ' signature=' + runtimeSignature);
 
   return {
@@ -314,6 +332,7 @@ async function buildRequestContext(params, withAttachments, overrides = {}) {
     maxThinkingTokens,
     reasoningEffort,
     ultracode: typeof params.ultracode === 'boolean' ? params.ultracode : undefined,
+    remoteTarget,
     runtimeSignature
   };
 }
@@ -701,6 +720,8 @@ function shouldRecreateRuntimeForModel(runtime, modelId) {
  */
 function shouldRecreateRuntimeForTrust(runtime, params) {
   if (!runtime || runtime.closed) return false;
+  // A status read without the target must not rebuild a remote runtime locally.
+  if (runtime.remoteTarget && !params?.remoteTarget) return false;
   const workingDirectory = selectWorkingDirectory(params?.cwd || null);
   const requested = settingSourcesFor(projectTrustFor(params?.projectTrusted, params?.cwd, workingDirectory));
   const current = Array.isArray(runtime.settingSources) ? runtime.settingSources : [];
@@ -1390,6 +1411,16 @@ export async function askSideQuestionPersistent(params = {}, controller = new Ab
 
   const runtime = await acquireSideQuestionRuntime(safeParams, { sessionId, epoch, modelId });
   return runSideQuestion(runtime, question, history, controller);
+}
+
+/**
+ * "Test connection" for an SSH connection: connect, enter the remote folder and
+ * read the remote CLI version. Prints one JSON line for Java.
+ */
+export async function testRemotePersistent(params = {}) {
+  const result = await testRemoteConnection(params?.remoteTarget);
+  console.log(JSON.stringify(result));
+  return result;
 }
 
 export async function shutdownPersistentRuntimes() {

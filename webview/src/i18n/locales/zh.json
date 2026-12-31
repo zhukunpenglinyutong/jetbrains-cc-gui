@@ -4146,5 +4146,77 @@
     "noAnswer": "没有收到回答，请重试或在主对话中提问。",
     "failed": "旁问失败，请重试。",
     "send": "发送"
+  },
+  "remoteTarget": {
+    "runsOn": "运行位置",
+    "local": "本地",
+    "localDescription": "这台电脑",
+    "sshConnections": "SSH 连接",
+    "add": "添加 SSH 连接",
+    "edit": "编辑连接",
+    "missing": "连接已不存在",
+    "locked": "会话开始后运行位置即固定。如需更改，请新建会话。",
+    "runsOnLocal": "Claude 在这台电脑上运行",
+    "runsOnRemote": "Claude 在 {{target}} 上运行",
+    "auth": {
+      "defaultKey": {
+        "label": "默认密钥",
+        "description": "~/.ssh/id_rsa"
+      },
+      "keyFile": {
+        "label": "密钥文件",
+        "description": "其他私钥"
+      },
+      "password": {
+        "label": "密码",
+        "description": "在本机加密保存"
+      },
+      "pem": {
+        "label": "PEM 文件",
+        "description": "例如 AWS 的 .pem 密钥"
+      }
+    },
+    "dialog": {
+      "addTitle": "添加 SSH 连接",
+      "editTitle": "编辑 SSH 连接",
+      "name": "名称",
+      "namePlaceholder": "可选，例如 开发机",
+      "host": "主机",
+      "port": "端口",
+      "user": "用户名",
+      "remoteDir": "远程工作目录",
+      "remoteDirHint": "Claude 会在远程机器的此目录中启动。~ 表示远程用户主目录。",
+      "auth": "登录方式",
+      "keyPath": "私钥文件",
+      "pemPath": "PEM 文件",
+      "browse": "浏览…",
+      "password": "密码",
+      "passwordKeep": "留空则保留已保存的密码",
+      "passwordHint": "密码加密保存在 IDE 的密码库中（钥匙串、凭据管理器或 KeePass），不会以明文保存。",
+      "claudeCommand": "远程 Claude 命令",
+      "claudeCommandHint": "通常为 claude。如果它不在远程 PATH 中，请填写完整路径。",
+      "envHint": "远程机器上需要已安装 Claude Code。你的服务商设置（API 密钥、Base URL）会通过加密的 SSH 连接发送过去；使用 CLI 登录时则使用远程机器自己的登录。",
+      "test": "测试连接",
+      "testing": "正在连接…",
+      "testOk": "已连接。远程 Claude Code {{version}}",
+      "testFailed": "连接测试失败。",
+      "saveFailed": "无法保存连接。",
+      "hostRequired": "请输入主机。",
+      "userRequired": "请输入用户名。",
+      "portInvalid": "端口必须在 1 到 65535 之间。",
+      "remoteDirRequired": "请输入远程工作目录。",
+      "keyPathRequired": "请输入密钥文件路径。",
+      "passwordRequired": "请输入密码。",
+      "dragHint": "拖动标题栏移动，拖动右下角调整大小。"
+    },
+    "settings": {
+      "title": "SSH 连接",
+      "description": "Claude 会话可以运行的机器。发送第一条消息前，在模型旁的「运行位置」菜单中选择。",
+      "empty": "还没有 SSH 连接。",
+      "inUse": "当前标签页已选",
+      "passwordMissing": "未保存密码",
+      "deleteTitle": "删除 SSH 连接",
+      "deleteMessage": "删除「{{name}}」？其保存的密码也会被移除。已在该连接上运行的会话将无法再发送消息。"
+    }
   }
 }

@@ -8,6 +8,7 @@ import {
   preconnectPersistent,
   resetRuntimePersistent,
   getContextUsagePersistent,
+  testRemotePersistent,
 } from '../services/claude/persistent-query-service.js';
 import {
   sendMessagePersistent as grokSendPersistent,
@@ -48,6 +49,7 @@ const commandHandlers = new Map([
   ['claude.preconnect', preconnectPersistent],
   ['claude.resetRuntime', resetRuntimePersistent],
   ['claude.getContextUsage', getContextUsagePersistent],
+  ['claude.testRemote', testRemotePersistent],
   ['grok.getContextUsage', grokGetContextUsagePersistent],
   ['grok.getUsage', grokGetUsagePersistent],
   ['grok.send', grokSendPersistent],

@@ -22,6 +22,38 @@ class ClaudeRequestParamsBuilder {
     private final Gson gson;
     private volatile Predicate<String> projectTrust = UNTRUSTED;
     private java.util.function.Supplier<String> sessionSupplierResolver = () -> null;
+    private RemoteTargetResolver remoteTargetResolver = () -> null;
+
+    /** Resolves the session's SSH target, password included; null runs locally. */
+    @FunctionalInterface
+    interface RemoteTargetResolver {
+        JsonObject resolve() throws java.io.IOException;
+    }
+
+    void setRemoteTargetResolver(RemoteTargetResolver resolver) {
+        remoteTargetResolver = resolver != null ? resolver : () -> null;
+    }
+
+    /** The session's SSH target, or null when the session runs on this machine. */
+    JsonObject resolveRemoteTarget() {
+        try {
+            return remoteTargetResolver.resolve();
+        } catch (java.io.IOException e) {
+            throw new IllegalStateException("Cannot read the SSH connection of this session: " + e.getMessage(), e);
+        }
+    }
+
+    /**
+     * Adds the session's SSH target to a request that may start a Claude runtime.
+     * Without it the daemon would start the CLI locally and fail to resume a session
+     * whose transcript lives on the remote machine.
+     */
+    void addRemoteTarget(JsonObject params) {
+        JsonObject target = resolveRemoteTarget();
+        if (target != null) {
+            params.add("remoteTarget", target);
+        }
+    }
 
     void setSessionSupplierResolver(java.util.function.Supplier<String> resolver) {
         sessionSupplierResolver = resolver;
@@ -84,6 +116,7 @@ class ClaudeRequestParamsBuilder {
     ) {
         JsonObject params = new JsonObject();
         addSessionSupplier(params);
+        addRemoteTarget(params);
         params.addProperty("message", message);
         params.addProperty("sessionId", sessionId != null ? sessionId : "");
         params.addProperty("runtimeSessionEpoch", runtimeSessionEpoch != null ? runtimeSessionEpoch : "");
@@ -96,7 +129,8 @@ class ClaudeRequestParamsBuilder {
             params.add("attachments", attachmentArray);
         }
 
-        if (openedFiles != null && openedFiles.size() > 0) {
+        // Open editor files are local paths, which mean nothing to a remote CLI.
+        if (openedFiles != null && openedFiles.size() > 0 && !params.has("remoteTarget")) {
             params.add("openedFiles", openedFiles);
         }
         if (agentPrompt != null && !agentPrompt.isEmpty()) {

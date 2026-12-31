@@ -209,6 +209,8 @@ public class SessionState {
     private volatile String dshPreset = "";
     // OMP --approval-mode override; "" = follow OMP's own tools.approvalMode.
     private volatile String ompApprovalMode = "";
+    // Saved SSH connection the Claude CLI runs on; "" = this machine.
+    private volatile String remoteTargetId = "";
 
     // Slash commands — volatile for cross-thread visibility (same reason as permissionMode/model/provider)
     private volatile List<String> slashCommands = new ArrayList<>();
@@ -467,6 +469,15 @@ public class SessionState {
         return ompApprovalMode;
     }
 
+    /** Id of the SSH connection this session runs on, or "" for this machine. */
+    public String getRemoteTargetId() {
+        return remoteTargetId;
+    }
+
+    public boolean isRemote() {
+        return !remoteTargetId.isEmpty();
+    }
+
     public String getRuntimeSessionEpoch() {
         return runtimeSessionEpoch;
     }
@@ -722,6 +733,10 @@ public class SessionState {
 
     public void setOmpApprovalMode(String mode) {
         this.ompApprovalMode = normalizeOmpApprovalMode(mode);
+    }
+
+    public void setRemoteTargetId(String id) {
+        this.remoteTargetId = id == null ? "" : id.trim();
     }
 
     public void setRuntimeSessionEpoch(String runtimeSessionEpoch) {

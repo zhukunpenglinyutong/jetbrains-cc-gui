@@ -285,6 +285,8 @@ public final class TabStateService implements PersistentStateComponent<TabStateS
         public String codexSupplierId;
         /** OMP approval mode chosen in this tab; empty or null follows OMP's own setting. */
         public String ompApprovalMode;
+        /** SSH connection the session runs on; empty or null runs on this machine. */
+        public String remoteTargetId;
         public boolean unread;
         public boolean claudeUltracode;
         public Boolean geminiSandbox;
@@ -304,6 +306,7 @@ public final class TabStateService implements PersistentStateComponent<TabStateS
             copy.claudeSupplierId = this.claudeSupplierId;
             copy.codexSupplierId = this.codexSupplierId;
             copy.ompApprovalMode = this.ompApprovalMode;
+            copy.remoteTargetId = this.remoteTargetId;
             copy.unread = this.unread;
             copy.claudeUltracode = this.claudeUltracode;
             copy.geminiSandbox = this.geminiSandbox;

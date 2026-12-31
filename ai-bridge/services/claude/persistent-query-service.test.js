@@ -600,3 +600,44 @@ test('notifyExpiredResume ignores old stderr when the current failure is unrelat
     capture.restore();
   }
 });
+
+test('a remote target runs the CLI over ssh in the remote folder and gets its own runtime', async () => {
+  const remoteTarget = { id: 'conn-1', host: 'dev.example.com', user: 'ubuntu', remoteDir: '/srv/app', authMethod: 'password', password: 'pw' };
+  const local = await __testing.buildRequestContext(
+    { cwd: process.cwd(), message: 'hi' }, false, { settings: { env: {} } });
+  const remote = await __testing.buildRequestContext(
+    { cwd: process.cwd(), message: 'hi', remoteTarget }, false, { settings: { env: {} } });
+
+  assert.equal(remote.options.cwd, '/srv/app');
+  assert.deepEqual(remote.options.additionalDirectories, ['/srv/app']);
+  assert.equal(remote.options.mcpServers, undefined);
+  assert.notEqual(remote.runtimeSignature, local.runtimeSignature);
+  assert.equal(remote.runtimeSignature.includes('dev.example.com'), true);
+  assert.equal(remote.runtimeSignature.includes('pw'), false);
+  // Trust follows the IDE project for both, so status reads agree with sends.
+  assert.deepEqual(remote.options.settingSources, local.options.settingSources);
+
+  const child = new EventEmitter();
+  Object.assign(child, { stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(), exitCode: null, signalCode: null });
+  const spawned = [];
+  const runtime = { stderrLines: [] };
+  const options = buildRuntimeQueryOptions(runtime, remote.options,
+    { spawnFn: (file, args, opts) => { spawned.push({ file, args, opts }); return child; }, askpassHelper: () => '/tmp/askpass' },
+    remote.remoteTarget);
+  assert.equal(options.pathToClaudeCodeExecutable, 'claude');
+  options.spawnClaudeCodeProcess({ command: 'claude', args: ['--input-format', 'stream-json'], env: {} });
+  assert.equal(spawned[0].file, 'ssh');
+  assert.equal(spawned[0].opts.env.CCGUI_SSH_PASSWORD, 'pw');
+  assert.equal(spawned[0].args.join(' ').includes('pw'), false);
+  child.stderr.write('Connection closed by remote host\n');
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(runtime.stderrLines, ['Connection closed by remote host']);
+});
+
+test('an invalid remote target fails the request instead of running locally', async () => {
+  await assert.rejects(
+    __testing.buildRequestContext(
+      { cwd: process.cwd(), message: 'hi', remoteTarget: { host: '-oProxyCommand=x', user: 'u', remoteDir: '/' } },
+      false, { settings: { env: {} } }),
+    /Invalid SSH host/);
+});

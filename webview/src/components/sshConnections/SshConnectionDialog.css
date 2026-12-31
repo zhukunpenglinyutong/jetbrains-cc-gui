@@ -1,0 +1,126 @@
+/* SSH connection dialog, shared by the "Runs on" picker and Settings > SSH connections */
+
+/* Portaled to <body>, so it is centered on the whole panel, not on the composer. */
+.ssh-connection-dialog {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  box-sizing: border-box;
+  width: min(480px, calc(100vw - 16px));
+  height: min(640px, calc(100vh - 16px));
+  min-width: 300px;
+  min-height: 220px;
+  max-width: calc(100vw - 16px);
+  max-height: calc(100vh - 16px);
+  background: var(--bg-secondary);
+  border: 1px solid var(--border-secondary);
+  border-radius: 8px;
+  box-shadow: var(--shadow-lg);
+  /* Drag the bottom-right corner to resize. */
+  resize: both;
+  overflow: hidden;
+}
+
+.ssh-connection-dialog .dialog-header {
+  flex-shrink: 0;
+}
+
+.ssh-dialog-drag-handle {
+  cursor: move;
+  user-select: none;
+  touch-action: none;
+}
+
+.ssh-connection-dialog .dialog-body {
+  flex: 1;
+  min-height: 0;
+  max-height: none;
+  overflow-y: auto;
+}
+
+.ssh-connection-dialog .dialog-footer {
+  flex-shrink: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  /* Leave room for the resize grip. */
+  padding-right: 20px;
+}
+
+.ssh-form-row {
+  display: flex;
+  gap: 8px;
+  align-items: flex-start;
+}
+
+.ssh-form-grow {
+  flex: 1;
+  min-width: 0;
+}
+
+.ssh-form-port {
+  width: 104px;
+  flex-shrink: 0;
+}
+
+.ssh-form-label {
+  display: block;
+  margin-bottom: 6px;
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.ssh-auth-options {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(190px, 1fr));
+  gap: 6px;
+}
+
+.ssh-auth-option {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 8px;
+  border: 1px solid var(--dropdown-border);
+  border-radius: 6px;
+  cursor: pointer;
+  font-size: 12px;
+}
+
+.ssh-auth-option input {
+  position: absolute;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.ssh-auth-option.selected {
+  border-color: var(--accent-primary);
+}
+
+.ssh-auth-option:focus-within {
+  outline: 1px solid var(--accent-primary);
+}
+
+.ssh-auth-text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  white-space: normal;
+}
+
+.ssh-test-result {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  margin: 8px 0 0;
+  font-size: 12px;
+  word-break: break-word;
+}
+
+.ssh-test-ok {
+  color: var(--success-color, #3fb950);
+}
+
+.ssh-test-failed {
+  color: var(--error-color, #f85149);
+}

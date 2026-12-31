@@ -18,6 +18,7 @@ import {
   OtherPanel,
   PetsPanel,
   CommunityPanel,
+  SshConnectionsPanel,
   type SettingsTabPanelProps,
 } from './SettingsTabPanels';
 import type {
@@ -46,6 +47,7 @@ const TAB_PANELS: Record<SettingsTab, ComponentType<SettingsTabPanelProps>> = {
   other: OtherPanel,
   pets: PetsPanel,
   community: CommunityPanel,
+  sshConnections: SshConnectionsPanel,
 };
 
 interface SettingsContentProps {
