@@ -101,6 +101,87 @@ public class ClaudeSDKBridge extends BaseSDKBridge {
     }
 
     /**
+     * Resolves the SSH connection the session's Claude CLI runs on, password included,
+     * or null for this machine. Called for every request that may start a runtime.
+     */
+    public void setRemoteTargetResolver(java.util.concurrent.Callable<JsonObject> resolver) {
+        this.requestParamsBuilder.setRemoteTargetResolver(() -> {
+            try {
+                return resolver.call();
+            } catch (java.io.IOException | RuntimeException e) {
+                throw e;
+            } catch (Exception e) {
+                throw new java.io.IOException(e.getMessage(), e);
+            }
+        });
+    }
+
+    /**
+     * "Test connection" for an SSH connection: the daemon connects, enters the remote
+     * folder and asks the remote CLI for its version.
+     *
+     * @param remoteTarget the {@code remoteTarget} request parameter, password included
+     * @return {@code {success, version?, error?}}
+     */
+    public CompletableFuture<JsonObject> testRemoteConnection(JsonObject remoteTarget) {
+        DaemonBridge db = this.daemonCoordinator.getDaemonBridge();
+        if (db == null) {
+            JsonObject error = new JsonObject();
+            error.addProperty("success", false);
+            error.addProperty("error", "The background bridge is not running yet. Try again in a few seconds.");
+            return CompletableFuture.completedFuture(error);
+        }
+        JsonObject params = new JsonObject();
+        params.add("remoteTarget", remoteTarget);
+        AtomicReference<JsonObject> resultRef = new AtomicReference<>();
+        CompletableFuture<JsonObject> resultFuture = new CompletableFuture<>();
+        DaemonBridge.DaemonOutputCallback callback = new DaemonBridge.DaemonOutputCallback() {
+            @Override
+            public void onLine(String line) {
+                try {
+                    JsonObject parsed = ClaudeSDKBridge.this.gson.fromJson(line, JsonObject.class);
+                    if (parsed != null && parsed.has("success")) {
+                        resultRef.set(parsed);
+                    }
+                } catch (Exception ignored) {
+                }
+            }
+            @Override
+            public void onStderr(String text) { }
+            @Override
+            public void onError(String error) {
+                JsonObject err = new JsonObject();
+                err.addProperty("success", false);
+                err.addProperty("error", error);
+                resultFuture.complete(err);
+            }
+            @Override
+            public void onComplete(boolean success) {
+                JsonObject result = resultRef.get();
+                if (result == null) {
+                    result = new JsonObject();
+                    result.addProperty("success", false);
+                    result.addProperty("error", "No response from the connection test.");
+                }
+                resultFuture.complete(result);
+            }
+        };
+        try {
+            db.sendCommand("claude.testRemote", params, callback);
+        } catch (Exception e) {
+            callback.onError(e.getMessage());
+        }
+        return resultFuture.completeOnTimeout(timeoutResult(), 60, TimeUnit.SECONDS);
+    }
+
+    private static JsonObject timeoutResult() {
+        JsonObject err = new JsonObject();
+        err.addProperty("success", false);
+        err.addProperty("error", "The connection test timed out.");
+        return err;
+    }
+
+    /**
      * Register a listener for custom daemon events (e.g., AI title generation).
      * Multiple listeners may coexist; callers MUST pair this with
      * {@link #removeDaemonEventListener} on disposal to avoid leaks.
@@ -510,6 +591,16 @@ public class ClaudeSDKBridge extends BaseSDKBridge {
                     streaming, disableThinking, reasoningEffort, ultracode, projectTrusted, callback);
         }
 
+        // The per-process script has no SSH launcher: it would silently run the CLI here.
+        String remoteRefusal = remoteSessionRefusal();
+        if (remoteRefusal != null) {
+            SDKResult refused = new SDKResult();
+            refused.success = false;
+            refused.error = remoteRefusal;
+            callback.onError(remoteRefusal);
+            return CompletableFuture.completedFuture(refused);
+        }
+
         // Fallback: per-process mode (spawns a new Node.js process per request)
         LOG.info("[ClaudeSDKBridge] Using per-process mode (daemon not available)");
         return processInvoker.sendMessage(
@@ -597,6 +688,19 @@ public class ClaudeSDKBridge extends BaseSDKBridge {
      * @return CompletableFuture with the result
      */
     public CompletableFuture<JsonObject> rewindFiles(String sessionId, String userMessageId, String cwd) {
+        // Rewind restores local files from a local checkpoint; a remote session has neither.
+        boolean remote;
+        try {
+            remote = requestParamsBuilder.resolveRemoteTarget() != null;
+        } catch (IllegalStateException e) {
+            remote = true;
+        }
+        if (remote) {
+            JsonObject response = new JsonObject();
+            response.addProperty("success", false);
+            response.addProperty("error", "Rewinding files is not available for sessions on an SSH connection.");
+            return CompletableFuture.completedFuture(response);
+        }
         return rewindService.rewindFiles(sessionId, userMessageId, cwd);
     }
 
@@ -629,6 +733,14 @@ public class ClaudeSDKBridge extends BaseSDKBridge {
         ClaudeRequestParamsBuilder.RequestCwd requestCwd = resolveRequestCwd(cwd);
         JsonObject params = buildContextUsageParams(sessionId, requestCwd, model);
         this.requestParamsBuilder.addSessionSupplier(params);
+        try {
+            this.requestParamsBuilder.addRemoteTarget(params);
+        } catch (IllegalStateException e) {
+            JsonObject error = new JsonObject();
+            error.addProperty("success", false);
+            error.addProperty("error", e.getMessage());
+            return CompletableFuture.completedFuture(error);
+        }
 
         AtomicReference<JsonObject> resultRef = new AtomicReference<>();
         CompletableFuture<JsonObject> resultFuture = new CompletableFuture<>();
@@ -718,6 +830,11 @@ public class ClaudeSDKBridge extends BaseSDKBridge {
         JsonObject params = gson.toJsonTree(request).getAsJsonObject();
         params.addProperty("cwd", cwd.nodeCwd());
         params.addProperty("projectTrusted", cwd.projectTrusted());
+        try {
+            requestParamsBuilder.addRemoteTarget(params);
+        } catch (IllegalStateException e) {
+            return CompletableFuture.completedFuture(sideQuestionError("remote_unavailable", e.getMessage()));
+        }
         String id = UUID.randomUUID().toString();
         params.addProperty("sideQuestionId", id);
         CompletableFuture<JsonObject> answer = new CompletableFuture<>();
@@ -1290,6 +1407,22 @@ public class ClaudeSDKBridge extends BaseSDKBridge {
                 projectTrusted,
                 callback
         );
+    }
+
+    /**
+     * Why a remote session cannot use the per-process fallback, or null when the session
+     * runs locally.
+     */
+    private String remoteSessionRefusal() {
+        try {
+            if (requestParamsBuilder.resolveRemoteTarget() == null) {
+                return null;
+            }
+        } catch (IllegalStateException e) {
+            return e.getMessage();
+        }
+        return "Sessions on an SSH connection need the background bridge, which is not running. "
+                + "Wait a moment and send again, or restart the IDE.";
     }
 
     /** The cwd Node runs in, with trust decided on the IDE's form of the same path. */

@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState, useEffect, useRef } from 'react';
+import { useCallback, useMemo, useState, useEffect, useRef, useSyncExternalStore } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { ButtonAreaProps, CodexFastMode, ModelInfo, OmpApprovalMode, PermissionMode, ReasoningEffort } from './types';
 import { DEFAULT_CLAUDE_MODEL_ID, strip1MContextSuffix } from './types';
@@ -11,6 +11,8 @@ import { useToolbarSelectorCompact } from './hooks/useToolbarSelectorCompact';
 import { resolveProviderModels } from './resolveProviderModels';
 import { resolveVanishedGeminiSelection } from './geminiCatalog';
 import { useModelConfigToggles } from '../../contexts/ModelConfigTogglesContext';
+import { RunTargetSelect } from './remote/RunTargetSelect';
+import { remoteTargetsStore } from '../sshConnections/remoteTargetsStore';
 
 /**
  * Get custom Codex model list from localStorage
@@ -296,6 +298,12 @@ export const ButtonArea = ({
   const buttonAreaRef = useRef<HTMLDivElement>(null);
   const buttonAreaLeftRef = useRef<HTMLDivElement>(null);
   const buttonAreaRightRef = useRef<HTMLDivElement>(null);
+  // Only Claude sessions can run over SSH: the bridge starts the Claude CLI there.
+  const showRunTarget = currentProvider === 'claude';
+  const remoteTargets = useSyncExternalStore(remoteTargetsStore.subscribe, remoteTargetsStore.getSnapshot);
+  const runTargetLabel = showRunTarget
+    ? `${remoteTargets.selectedId}:${remoteTargets.connections.find((c) => c.id === remoteTargets.selectedId)?.name ?? ''}`
+    : '';
   const selectorContentKey = [
     currentProvider,
     selectedModel,
@@ -308,6 +316,7 @@ export const ButtonArea = ({
     ompApprovalMode,
     selectedAgent?.id ?? '',
     cliModelsLoading ? 'loading' : 'ready',
+    runTargetLabel,
   ].join('|');
   const selectorsCompact = useToolbarSelectorCompact(
     buttonAreaRef,
@@ -373,6 +382,7 @@ export const ButtonArea = ({
           ompApprovalMode={ompApprovalMode}
           onOmpApprovalModeChange={handleOmpApprovalModeChange}
         />
+        {showRunTarget && <RunTargetSelect />}
       </div>
 
       {/* Right side: tool buttons */}

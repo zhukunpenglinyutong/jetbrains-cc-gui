@@ -3221,5 +3221,77 @@
     "choose": "Sélectionnez un fournisseur",
     "nextTurn": "S'applique au prochain tour",
     "unavailable": "Fournisseur indisponible. Rouvrez ce menu pour réessayer ou sélectionnez un autre fournisseur."
+  },
+  "remoteTarget": {
+    "runsOn": "Exécution sur",
+    "local": "Local",
+    "localDescription": "Cet ordinateur",
+    "sshConnections": "Connexions SSH",
+    "add": "Ajouter une connexion SSH",
+    "edit": "Modifier la connexion",
+    "missing": "Connexion introuvable",
+    "locked": "La machine est fixée dès le début de la session. Démarrez une nouvelle session pour la changer.",
+    "runsOnLocal": "Claude s'exécute sur cet ordinateur",
+    "runsOnRemote": "Claude s'exécute sur {{target}}",
+    "auth": {
+      "defaultKey": {
+        "label": "Clé par défaut",
+        "description": "~/.ssh/id_rsa"
+      },
+      "keyFile": {
+        "label": "Fichier de clé",
+        "description": "Une autre clé privée"
+      },
+      "password": {
+        "label": "Mot de passe",
+        "description": "Stocké chiffré sur cet ordinateur"
+      },
+      "pem": {
+        "label": "Fichier PEM",
+        "description": "Par exemple une clé .pem AWS"
+      }
+    },
+    "dialog": {
+      "addTitle": "Ajouter une connexion SSH",
+      "editTitle": "Modifier la connexion SSH",
+      "name": "Nom",
+      "namePlaceholder": "Facultatif, par exemple Serveur de dev",
+      "host": "Hôte",
+      "port": "Port",
+      "user": "Utilisateur",
+      "remoteDir": "Dossier de travail distant",
+      "remoteDirHint": "Claude démarre dans ce dossier sur la machine distante. ~ désigne le dossier personnel distant.",
+      "auth": "Se connecter avec",
+      "keyPath": "Fichier de clé privée",
+      "pemPath": "Fichier PEM",
+      "browse": "Parcourir…",
+      "password": "Mot de passe",
+      "passwordKeep": "Laissez vide pour conserver le mot de passe enregistré",
+      "passwordHint": "Enregistré chiffré dans le coffre de mots de passe de l'IDE (Trousseau, Gestionnaire d'identification ou KeePass), jamais en clair.",
+      "claudeCommand": "Commande Claude distante",
+      "claudeCommandHint": "En général claude. Indiquez le chemin complet s'il n'est pas dans le PATH distant.",
+      "envHint": "Claude Code doit être installé sur la machine distante. Vos paramètres de fournisseur (clé API, URL de base) lui sont envoyés via la connexion SSH chiffrée ; avec la connexion CLI, c'est la connexion propre à la machine distante qui est utilisée.",
+      "test": "Tester la connexion",
+      "testing": "Connexion…",
+      "testOk": "Connecté. Claude Code distant {{version}}",
+      "testFailed": "Le test de connexion a échoué.",
+      "saveFailed": "Impossible d'enregistrer la connexion.",
+      "hostRequired": "Saisissez l'hôte.",
+      "userRequired": "Saisissez le nom d'utilisateur.",
+      "portInvalid": "Le port doit être compris entre 1 et 65535.",
+      "remoteDirRequired": "Saisissez le dossier de travail distant.",
+      "keyPathRequired": "Saisissez le chemin du fichier de clé.",
+      "passwordRequired": "Saisissez le mot de passe.",
+      "dragHint": "Faites glisser pour déplacer. Faites glisser le coin inférieur droit pour redimensionner."
+    },
+    "settings": {
+      "title": "Connexions SSH",
+      "description": "Machines sur lesquelles une session Claude peut s'exécuter. Choisissez-en une dans le menu Exécution sur, à côté du modèle, avant d'envoyer le premier message.",
+      "empty": "Aucune connexion SSH pour l'instant.",
+      "inUse": "Sélectionnée dans cet onglet",
+      "passwordMissing": "mot de passe non enregistré",
+      "deleteTitle": "Supprimer la connexion SSH",
+      "deleteMessage": "Supprimer « {{name}} » ? Son mot de passe enregistré est aussi supprimé. Les sessions qui s'exécutent déjà dessus ne pourront plus envoyer de messages."
+    }
   }
 }

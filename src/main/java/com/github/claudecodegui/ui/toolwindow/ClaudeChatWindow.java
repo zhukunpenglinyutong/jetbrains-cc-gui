@@ -30,6 +30,7 @@ import com.github.claudecodegui.session.SessionState;
 import com.github.claudecodegui.session.StreamMessageCoalescer;
 import com.github.claudecodegui.settings.CodemossSettingsService;
 import com.github.claudecodegui.settings.TabStateService;
+import com.github.claudecodegui.ssh.SshConnectionService;
 import com.github.claudecodegui.ui.ChatWindowDelegate;
 import com.github.claudecodegui.ui.DraftCacheKeys;
 import com.github.claudecodegui.ui.EditorContextTracker;
@@ -431,6 +432,9 @@ public class ClaudeChatWindow {
                 project, claudeSDKBridge, codexSDKBridge, cliBridges, grokSDKBridge, zcodeSDKBridge);
         // Bind to the installed session, never to temporary lifecycle/default sessions.
         this.claudeSDKBridge.setSessionSupplierResolver(() -> this.session.getState().getRuntimeSupplierId("claude"));
+        this.claudeSDKBridge.setRemoteTargetResolver(() -> this.session.getState().isRemote()
+                ? SshConnectionService.getInstance().buildRemoteTarget(this.session.getState().getRemoteTargetId())
+                : null);
         this.codexSDKBridge.setSessionSupplierResolver(() -> this.session.getState().getRuntimeSupplierId("codex"));
         this.codexSDKBridge.setSteerSessionIdResolver(() -> this.session != null ? this.session.getSessionId() : null);
         this.codexSDKBridge.setSteerChannelIdResolver(() -> this.session != null ? this.session.getChannelId() : null);
@@ -1861,6 +1865,7 @@ public class ClaudeChatWindow {
         target.setClaudeUltracode(source.isClaudeUltracode());
         target.setGeminiSandbox(source.getGeminiSandbox());
         target.setOmpApprovalMode(source.getOmpApprovalMode());
+        target.setRemoteTargetId(source.getRemoteTargetId());
     }
 
     public SessionLifecycleManager getSessionLifecycleManager() {
@@ -1913,6 +1918,7 @@ public class ClaudeChatWindow {
             session.setGeminiSandbox(savedState.geminiSandbox);
         }
         session.getState().setOmpApprovalMode(savedState.ompApprovalMode);
+        session.getState().setRemoteTargetId(savedState.remoteTargetId);
 
         boolean sameProject = TabSessionRestorePolicy.matchesProjectIdentity(
                 savedState,
@@ -3379,6 +3385,7 @@ public class ClaudeChatWindow {
         snapshot.claudeSupplierId = session.getState().getSupplierId("claude");
         snapshot.codexSupplierId = session.getState().getSupplierId("codex");
         snapshot.ompApprovalMode = session.getState().getOmpApprovalMode();
+        snapshot.remoteTargetId = session.getState().getRemoteTargetId();
         snapshot.unread = chatWindowDelegate.hasUnread();
         snapshot.claudeUltracode = session.isClaudeUltracode();
         snapshot.geminiSandbox = session.getGeminiSandbox();

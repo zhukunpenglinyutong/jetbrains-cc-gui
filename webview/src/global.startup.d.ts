@@ -65,6 +65,22 @@ interface Window {
   __pendingOmpApprovalMode?: string;
 
   // ============================================================================
+  // "Runs on" picker: SSH connections (SshConnectionHandler)
+  // ============================================================================
+
+  /** Saved SSH connections, the session's machine and whether it can change ({@link RemoteTargetsState}). */
+  updateRemoteTargets?: (json: string) => void;
+
+  /** Result of save_ssh_connection ({@link SshConnectionSaveResult}). */
+  onSshConnectionSaved?: (json: string) => void;
+
+  /** Result of test_ssh_connection ({@link SshConnectionTestResult}). */
+  onSshConnectionTestResult?: (json: string) => void;
+
+  /** Path picked by choose_ssh_key_file. */
+  onSshKeyFileChosen?: (path: string) => void;
+
+  // ============================================================================
   // Provider settings panel callbacks (registered by ProviderList)
   // ============================================================================
 

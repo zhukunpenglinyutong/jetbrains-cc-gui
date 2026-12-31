@@ -3206,5 +3206,77 @@
     "choose": "プロバイダーを選択",
     "nextTurn": "次のターンから適用",
     "unavailable": "プロバイダーを利用できません。メニューを開き直して再試行するか、別のプロバイダーを選択してください。"
+  },
+  "remoteTarget": {
+    "runsOn": "実行場所",
+    "local": "ローカル",
+    "localDescription": "このコンピューター",
+    "sshConnections": "SSH 接続",
+    "add": "SSH 接続を追加",
+    "edit": "接続を編集",
+    "missing": "接続が見つかりません",
+    "locked": "セッション開始後は実行場所を変更できません。変更するには新しいセッションを開始してください。",
+    "runsOnLocal": "Claude はこのコンピューターで実行されます",
+    "runsOnRemote": "Claude は {{target}} で実行されます",
+    "auth": {
+      "defaultKey": {
+        "label": "既定の鍵",
+        "description": "~/.ssh/id_rsa"
+      },
+      "keyFile": {
+        "label": "鍵ファイル",
+        "description": "別の秘密鍵"
+      },
+      "password": {
+        "label": "パスワード",
+        "description": "このコンピューターに暗号化して保存"
+      },
+      "pem": {
+        "label": "PEM ファイル",
+        "description": "例: AWS の .pem 鍵"
+      }
+    },
+    "dialog": {
+      "addTitle": "SSH 接続を追加",
+      "editTitle": "SSH 接続を編集",
+      "name": "名前",
+      "namePlaceholder": "任意（例: 開発サーバー）",
+      "host": "ホスト",
+      "port": "ポート",
+      "user": "ユーザー名",
+      "remoteDir": "リモート作業フォルダー",
+      "remoteDirHint": "Claude はリモートマシンのこのフォルダーで起動します。~ はリモートのホームフォルダーです。",
+      "auth": "サインイン方法",
+      "keyPath": "秘密鍵ファイル",
+      "pemPath": "PEM ファイル",
+      "browse": "参照…",
+      "password": "パスワード",
+      "passwordKeep": "空欄のままにすると保存済みのパスワードを使います",
+      "passwordHint": "IDE のパスワードストア（キーチェーン、資格情報マネージャー、KeePass）に暗号化して保存され、平文では保存されません。",
+      "claudeCommand": "リモートの Claude コマンド",
+      "claudeCommandHint": "通常は claude です。リモートの PATH にない場合はフルパスを指定してください。",
+      "envHint": "リモートマシンに Claude Code がインストールされている必要があります。プロバイダー設定（API キー、ベース URL）は暗号化された SSH 接続で送信されます。CLI ログインの場合はリモートマシン自身のログインを使います。",
+      "test": "接続をテスト",
+      "testing": "接続中…",
+      "testOk": "接続しました。リモートの Claude Code {{version}}",
+      "testFailed": "接続テストに失敗しました。",
+      "saveFailed": "接続を保存できませんでした。",
+      "hostRequired": "ホストを入力してください。",
+      "userRequired": "ユーザー名を入力してください。",
+      "portInvalid": "ポートは 1〜65535 の範囲で指定してください。",
+      "remoteDirRequired": "リモート作業フォルダーを入力してください。",
+      "keyPathRequired": "鍵ファイルのパスを入力してください。",
+      "passwordRequired": "パスワードを入力してください。",
+      "dragHint": "タイトルバーをドラッグして移動、右下の角をドラッグしてサイズ変更できます。"
+    },
+    "settings": {
+      "title": "SSH 接続",
+      "description": "Claude セッションを実行できるマシンです。最初のメッセージを送る前に、モデルの横の「実行場所」メニューで選択します。",
+      "empty": "SSH 接続はまだありません。",
+      "inUse": "このタブで選択中",
+      "passwordMissing": "パスワード未保存",
+      "deleteTitle": "SSH 接続を削除",
+      "deleteMessage": "「{{name}}」を削除しますか？保存されたパスワードも削除されます。この接続で実行中のセッションはメッセージを送信できなくなります。"
+    }
   }
 }

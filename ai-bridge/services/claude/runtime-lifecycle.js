@@ -28,6 +28,7 @@ export function setSteerObserver(fn) {
 }
 
 import { withExecutionScope } from '../../utils/execution-scope.js';
+import { remoteSdkOptions, remoteTargetSignature } from '../../utils/ssh-remote.js';
 import { claudeCliSdkOptions } from '../../utils/claude-cli-path.js';
 
 /**
@@ -90,6 +91,12 @@ export function notifyExpiredResume(requestContext, error, runtime = null) {
 }
 
 export function emitInterTurnEvent(runtime) {
+  // Java answers session_updated by reloading the local transcript. A remote
+  // session's transcript lives on the SSH host, so the reload would empty the view.
+  if (runtime?.remoteTarget) {
+    console.log('[LIFECYCLE] Remote runtime: skipping session_updated reload for sessionId=' + runtime.sessionId);
+    return;
+  }
   emitInterTurnOutput(runtime, 'session_updated');
 }
 
@@ -244,10 +251,12 @@ export function createTurnSink() {
   };
 }
 
-export function buildRuntimeSignature(options, systemPromptAppend, streamingEnabled, runtimeSessionEpoch, modelId, supplierRevision) {
+export function buildRuntimeSignature(options, systemPromptAppend, streamingEnabled, runtimeSessionEpoch, modelId, supplierRevision, remoteTarget = null) {
   const material = {
     // Inside the JSON so canUpdateRuntimeSignature can still parse and compare it.
     ...(supplierRevision ? { supplierRevision } : {}),
+    // The machine the CLI runs on. Never contains the password.
+    ...(remoteTarget ? { remote: remoteTargetSignature(remoteTarget) } : {}),
     cwd: options.cwd || '',
     additionalDirectories: options.additionalDirectories || [],
     systemPromptAppend: systemPromptAppend || '',
@@ -420,7 +429,7 @@ export async function disposeRuntime(runtime, callbacks) {
  * launcher started by a custom spawner (Windows .cmd/.bat) gets the same
  * handler passed to that spawner.
  */
-export function buildRuntimeQueryOptions(runtime, baseOptions, claudeCliTestHooks = {}) {
+export function buildRuntimeQueryOptions(runtime, baseOptions, claudeCliTestHooks = {}, remoteTarget = null) {
   const stderr = (data) => {
     try {
       const text = (data ?? '').toString().trim();
@@ -434,7 +443,9 @@ export function buildRuntimeQueryOptions(runtime, baseOptions, claudeCliTestHook
     }
   };
   const options = { ...baseOptions, stderr };
-  if (baseOptions.pathToClaudeCodeExecutable) {
+  if (remoteTarget) {
+    Object.assign(options, remoteSdkOptions(remoteTarget, { ...claudeCliTestHooks, stderr }));
+  } else if (baseOptions.pathToClaudeCodeExecutable) {
     Object.assign(options, claudeCliSdkOptions(baseOptions.pathToClaudeCodeExecutable, { ...claudeCliTestHooks, stderr }));
   }
   return options;
@@ -489,10 +500,12 @@ async function createRuntime(requestContext, callbacks) {
     // the CLI's real failure. resumeExpired dedups the
     // session_resume_expired event once per runtime — see notifyExpiredResume.
     terminalError: null,
-    resumeExpired: false
+    resumeExpired: false,
+    // Set when the CLI runs on an SSH host (no password, see remoteTargetSignature).
+    remoteTarget: remoteTargetSignature(requestContext.remoteTarget)
   };
 
-  const options = buildRuntimeQueryOptions(runtime, requestContext.options);
+  const options = buildRuntimeQueryOptions(runtime, requestContext.options, {}, requestContext.remoteTarget);
 
   const originalCanUseTool = options.canUseTool;
   if (typeof originalCanUseTool === 'function') {

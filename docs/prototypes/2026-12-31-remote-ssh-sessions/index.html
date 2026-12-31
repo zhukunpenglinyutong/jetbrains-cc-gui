@@ -1,0 +1,188 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<title>Remote SSH sessions · CC GUI prototype</title>
+<style>
+:root {
+  font: 14px/1.55 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;
+  --mono: ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
+  --blue:#285ed2; --muted:#626b7b; --line:#dce0e6;
+  color:#1c2028; background:#f5f6f8;
+}
+* {box-sizing:border-box}
+body,h1,p {margin:0}
+body {background:radial-gradient(#7586a11a .75px,transparent .85px) 0 0/16px 16px}
+button,input {font:inherit;color:inherit}
+button {cursor:pointer}
+main {min-height:100vh;padding:38px 28px;display:grid;grid-template-columns:330px minmax(0,520px);align-items:center;justify-content:center;column-gap:clamp(40px,7vw,100px)}
+h1 {font-size:32px;line-height:1.25;letter-spacing:-.8px;font-weight:680;margin:0 0 14px}
+.lead {color:#555d6a;line-height:1.75;margin-bottom:22px}
+.scenes {display:flex;flex-direction:column;gap:6px;border-top:1px solid var(--line);padding-top:18px}
+.scenes button {text-align:left;border:1px solid #d2d7e0;background:#fff;border-radius:9px;padding:9px 12px}
+.scenes button[aria-pressed=true] {border-color:#98b4f0;background:#e7eeff;color:#2357c3;font-weight:600}
+.note {color:var(--muted);font-size:12px;margin-top:16px;line-height:1.7}
+code {font:12px var(--mono);background:#e9ecf1;border-radius:4px;padding:1px 4px}
+
+#ide {--fg:#d6d8dd;--dim:#9a9ca3;--rule:#3a3c41;--bg:#1e1f22;--panel:#2b2d30;--accent:#90bbff;
+  position:relative;height:620px;background:var(--bg);color:var(--fg);border-radius:12px;box-shadow:0 20px 50px #10172a40;overflow:hidden;font-size:12px}
+.chat {position:absolute;inset:0 0 120px;display:grid;place-items:center;color:var(--dim);font-size:15px}
+.composer {position:absolute;left:12px;right:12px;bottom:12px;border:1px solid #4a7bd0;border-radius:8px;background:#232427}
+.composer .input {height:58px;padding:10px 12px;color:#6f7177}
+.toolbar {display:flex;align-items:center;gap:4px;padding:6px 8px;border-top:1px solid var(--rule)}
+.sel {display:flex;align-items:center;gap:5px;padding:3px 7px;border-radius:5px;border:0;background:none;color:var(--fg);font-size:12px}
+.sel:hover,.sel.open {background:#ffffff12}
+.sel.auto {color:#cc8400}
+.sel.remote {color:var(--accent)}
+.chev {font-size:9px;opacity:.7}
+.send {margin-left:auto;width:28px;height:24px;border-radius:5px;background:#3a3c41;border:0;color:var(--dim)}
+.menu {position:absolute;bottom:52px;width:300px;background:var(--panel);border:1px solid #43454a;border-radius:6px;padding:4px 0;box-shadow:0 4px 12px #0006}
+.heading {padding:6px 12px 2px;font-size:10px;font-weight:600;letter-spacing:.04em;text-transform:uppercase;color:var(--dim)}
+.locked {padding:2px 12px 6px;color:var(--dim);font-size:11px}
+.opt {display:flex;align-items:center;gap:8px;padding:6px 12px}
+.opt:hover {background:#ffffff10}
+.opt.disabled {opacity:.5}
+.opt .txt {display:flex;flex-direction:column;flex:1;min-width:0}
+.opt .sub {color:var(--dim);font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.opt .edit {opacity:0;color:var(--dim)}
+.opt:hover .edit {opacity:1}
+.check {color:var(--accent)}
+.divider {height:1px;background:var(--rule);margin:4px 0}
+.overlay {position:absolute;inset:0;background:#0008;display:grid;place-items:center}
+.dialog {width:420px;max-height:580px;overflow:auto;background:var(--panel);border:1px solid #43454a;border-radius:8px}
+.dialog h3 {margin:0;padding:12px 14px;border-bottom:1px solid var(--rule);font-size:13px}
+.body {padding:12px 14px;display:flex;flex-direction:column;gap:10px}
+.field label {display:block;margin-bottom:4px;color:var(--fg)}
+.field input {width:100%;background:#1e1f22;border:1px solid #4b4d52;border-radius:4px;padding:5px 7px;color:var(--fg)}
+.hint {color:var(--dim);font-size:11px;margin-top:3px;line-height:1.5}
+.row {display:flex;gap:8px}
+.row .grow {flex:1}
+.auth {display:grid;grid-template-columns:1fr 1fr;gap:6px}
+.auth div {border:1px solid #4b4d52;border-radius:6px;padding:7px;cursor:pointer}
+.auth div.on {border-color:var(--accent)}
+.auth small {display:block;color:var(--dim)}
+.result {font-size:12px}
+.ok {color:#3fb950} .bad {color:#f85149}
+.foot {display:flex;gap:6px;padding:10px 14px;border-top:1px solid var(--rule)}
+.foot button {border:1px solid #4b4d52;background:#2f3135;color:var(--fg);border-radius:4px;padding:4px 10px}
+.foot .primary {background:#3574f0;border-color:#3574f0;color:#fff}
+.foot .end {margin-left:auto}
+</style>
+</head>
+<body>
+<main>
+  <section>
+    <h1>Run a Claude session on another machine</h1>
+    <p class="lead">A <b>Runs on</b> picker after the model selector. Pick <b>Local</b> or a saved SSH connection before the first message. The bridge then starts the Claude CLI over SSH in the remote working folder and streams everything back to the chat.</p>
+    <div class="scenes" id="scenes">
+      <button data-scene="picker" aria-pressed="true">1 · Picker: Local or SSH connection</button>
+      <button data-scene="add">2 · Add SSH connection (default key)</button>
+      <button data-scene="password">3 · Password auth, connection test passed</button>
+      <button data-scene="failed">4 · PEM key, connection test failed</button>
+      <button data-scene="locked">5 · Session started: machine is locked</button>
+    </div>
+    <p class="note">Sign-in options: <code>~/.ssh/id_rsa</code> (default), another key file, a password kept in the IDE password store (encrypted, never in <code>config.json</code>), or a PEM file. Demo data only.</p>
+  </section>
+
+  <section id="ide" aria-label="Chat panel mock">
+    <div class="chat" id="chat">Send message to Claude Code</div>
+    <div class="composer">
+      <div class="input">@reference files, #invoke agents, !insert prompts, Enter to send</div>
+      <div class="toolbar">
+        <button class="sel">⚙</button>
+        <button class="sel">✳</button>
+        <button class="sel auto">⚡ Full Auto <span class="chev">▾</span></button>
+        <button class="sel">✳ Opus 5.5 1M Medium <span class="chev">▾</span></button>
+        <button class="sel" id="runsOn">🖥 Local <span class="chev">▾</span></button>
+        <button class="send">➤</button>
+      </div>
+    </div>
+    <div id="layer"></div>
+  </section>
+</main>
+<script>
+const CONNECTIONS = [
+  { id: 'dev', name: 'Dev box', sub: 'ubuntu@203.0.113.10 · ~/projects/app' },
+  { id: 'gpu', name: 'GPU runner', sub: 'ci@gpu.example.com:2222 · /srv/work' },
+];
+const layer = document.getElementById('layer');
+const runsOn = document.getElementById('runsOn');
+
+function menu({ selected, locked }) {
+  const option = (id, icon, name, sub, edit) => `
+    <div class="opt${locked ? ' disabled' : ''}">
+      <span>${icon}</span><span class="txt"><span>${name}</span><span class="sub">${sub}</span></span>
+      ${edit ? '<span class="edit">✎</span>' : ''}${selected === id ? '<span class="check">✓</span>' : ''}
+    </div>`;
+  return `<div class="menu" style="left:300px">
+    <div class="heading">Runs on</div>
+    ${locked ? '<div class="locked">🔒 The machine is fixed once the session starts. Start a new session to change it.</div>' : ''}
+    ${option('', '🖥', 'Local', 'This computer', false)}
+    <div class="heading">SSH connections</div>
+    ${CONNECTIONS.map((c) => option(c.id, '⌨', c.name, c.sub, true)).join('')}
+    <div class="divider"></div>
+    <div class="opt"><span>＋</span><span>Add SSH connection</span></div>
+  </div>`;
+}
+
+function dialog({ title, auth, password, keyPath, result }) {
+  const methods = [
+    ['defaultKey', 'Default key', '~/.ssh/id_rsa'], ['keyFile', 'Key file', 'Another private key'],
+    ['password', 'Password', 'Stored encrypted on this computer'], ['pem', 'PEM file', 'For example an AWS .pem key'],
+  ];
+  return `<div class="overlay"><div class="dialog">
+    <h3>${title}</h3>
+    <div class="body">
+      <div class="field"><label>Name</label><input value="Dev box"></div>
+      <div class="row"><div class="field grow"><label>Host *</label><input value="203.0.113.10"></div>
+        <div class="field" style="width:80px"><label>Port</label><input value="22"></div></div>
+      <div class="field"><label>User *</label><input value="ubuntu"></div>
+      <div class="field"><label>Remote working folder *</label><input value="~/projects/app">
+        <div class="hint">Claude starts in this folder on the remote machine. ~ is the remote home folder.</div></div>
+      <div class="field"><label>Sign in with</label><div class="auth">
+        ${methods.map(([id, l, s]) => `<div class="${auth === id ? 'on' : ''}">${l}<small>${s}</small></div>`).join('')}</div></div>
+      ${keyPath ? `<div class="field"><label>PEM file *</label><div class="row"><input class="grow" value="${keyPath}"><div class="foot" style="padding:0;border:0"><button>Browse…</button></div></div></div>` : ''}
+      ${password ? `<div class="field"><label>Password</label><input type="password" value="password">
+        <div class="hint">Saved encrypted in your IDE's password store (Keychain, Credential Manager or KeePass), never in plain text.</div></div>` : ''}
+      <div class="field"><label>Remote Claude command</label><input value="claude">
+        <div class="hint">Usually claude. Use the full path if it is not on the remote PATH.</div></div>
+      ${result || ''}
+    </div>
+    <div class="foot"><button>🔌 Test connection</button><span class="end"></span><button>Cancel</button><button class="primary">Save</button></div>
+  </div></div>`;
+}
+
+const SCENES = {
+  picker: () => { runsOn.classList.add('open'); return menu({ selected: '', locked: false }); },
+  add: () => dialog({ title: 'Add SSH connection', auth: 'defaultKey' }),
+  password: () => dialog({ title: 'Edit SSH connection', auth: 'password', password: true,
+    result: '<div class="result ok">✓ Connected. Remote Claude Code 2.1.299 (Claude Code)</div>' }),
+  failed: () => dialog({ title: 'Add SSH connection', auth: 'pem', keyPath: '~/keys/server.pem',
+    result: '<div class="result bad">✕ ssh refused the key file because its permissions are too open. Run chmod 600 on it.</div>' }),
+  locked: () => {
+    runsOn.classList.add('open', 'remote');
+    runsOn.innerHTML = '⇄ Dev box <span class="chev">▾</span>';
+    document.getElementById('chat').textContent = 'Working in ubuntu@203.0.113.10:~/projects/app …';
+    return menu({ selected: 'dev', locked: true });
+  },
+};
+
+function show(scene) {
+  runsOn.className = 'sel';
+  runsOn.innerHTML = '🖥 Local <span class="chev">▾</span>';
+  document.getElementById('chat').textContent = 'Send message to Claude Code';
+  layer.innerHTML = SCENES[scene]();
+  document.querySelectorAll('#scenes button').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.scene === scene)));
+  history.replaceState(null, '', `?scene=${scene}`);
+}
+
+document.getElementById('scenes').addEventListener('click', (e) => {
+  const scene = e.target.closest('button')?.dataset.scene;
+  if (scene) show(scene);
+});
+show(new URLSearchParams(location.search).get('scene') in SCENES ? new URLSearchParams(location.search).get('scene') : 'picker');
+</script>
+</body>
+</html>

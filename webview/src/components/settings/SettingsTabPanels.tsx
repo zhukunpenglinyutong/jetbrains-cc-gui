@@ -15,6 +15,7 @@ import OtherSettingsSection from './OtherSettingsSection';
 import PetSettingsSection from './PetSettingsSection';
 import { SkillsSettingsSection } from '../skills/SkillsSettingsSection';
 import HooksSettingsSection from './HooksSettingsSection';
+import SshConnectionsSection from './SshConnectionsSection';
 import type {
   UseSettingsThemeSyncReturn,
   UseSettingsBasicActionsReturn,
@@ -72,6 +73,8 @@ export const DependenciesPanel = ({ addToast }: SettingsTabPanelProps) => (
 );
 
 export const UsagePanel = () => <UsageSection />;
+
+export const SshConnectionsPanel = () => <SshConnectionsSection />;
 
 export const McpPanel = ({ currentProvider }: SettingsTabPanelProps) => (
   <PlaceholderSection type="mcp" currentProvider={currentProvider} />

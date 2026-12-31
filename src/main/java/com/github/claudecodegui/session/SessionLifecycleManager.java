@@ -13,6 +13,9 @@ import com.github.claudecodegui.skill.OmpSlashCommandService;
 import com.github.claudecodegui.skill.SlashCommandRegistry;
 import com.github.claudecodegui.util.JsUtils;
 import com.intellij.ide.util.PropertiesComponent;
+import com.github.claudecodegui.ssh.RemoteTargetState;
+import com.github.claudecodegui.ssh.SshConnectionService;
+import com.google.gson.Gson;
 import com.intellij.openapi.application.ApplicationManager;
 import com.intellij.openapi.diagnostic.Logger;
 import com.intellij.openapi.project.Project;
@@ -147,6 +150,7 @@ public class SessionLifecycleManager {
                 newSession.setGeminiSandbox(previousGeminiSandbox);
             }
             keepOmpApprovalMode(oldSession, newSession);
+            keepRemoteTarget(oldSession, newSession);
             LOG.info("Restored session state to new session: mode=" + previousPermissionMode
                              + ", provider=" + newSession.getProvider() + ", model=" + previousModel);
 
@@ -204,6 +208,7 @@ public class SessionLifecycleManager {
             newSession.setClaudeUltracode(template.isClaudeUltracode());
             newSession.getState().setPsiContextEnabled(template.isPsiContextEnabled());
             keepOmpApprovalMode(oldSession, newSession);
+            keepRemoteTarget(oldSession, newSession);
 
             LOG.info("Applied template settings to new session: provider=" + template.getProvider()
                     + ", model=" + template.getModel() + ", mode=" + template.getPermissionMode());
@@ -297,12 +302,15 @@ public class SessionLifecycleManager {
                 newSession.setGeminiSandbox(oldSession.getGeminiSandbox());
             }
             keepOmpApprovalMode(oldSession, newSession);
+            // History lists local transcripts only, so a loaded session ran on this machine.
+            newSession.getState().setRemoteTargetId("");
             LOG.info("Restored session state to loaded session: mode=" + previousPermissionMode
                              + ", provider=" + newSession.getProvider() + ", model=" + modelToRestore);
 
             host.setSession(newSession);
             host.getHandlerContext().setSession(newSession);
             host.setupSessionCallbacks();
+            sendRemoteTargetState();
             acceptTransition(transition, clearBarrierSeq);
 
             String workingDir = (projectPath != null && !projectPath.isEmpty())
@@ -602,6 +610,38 @@ public class SessionLifecycleManager {
         }
     }
 
+    /**
+     * Send the "Runs on" picker state: saved SSH connections, the session's machine
+     * and whether it can still change.
+     */
+    public void sendRemoteTargetState() {
+        try {
+            // Off the EDT: listing connections reads config.json and the password store.
+            ApplicationManager.getApplication().executeOnPooledThread(() -> {
+                try {
+                    String json = new Gson().toJson(RemoteTargetState.build(host.getSession(), SshConnectionService.getInstance()));
+                    ApplicationManager.getApplication().invokeLater(() -> {
+                        if (!host.isDisposed() && host.getBrowser() != null) {
+                            host.callJavaScript("window.updateRemoteTargets", JsUtils.escapeJs(json));
+                        }
+                    });
+                } catch (Exception e) {
+                    LOG.warn("Failed to send SSH connection state: " + e.getMessage(), e);
+                }
+            });
+        } catch (Exception e) {
+            // The picker asks again when it mounts, so a missed push only delays its label.
+            LOG.warn("Failed to schedule SSH connection state: " + e.getMessage(), e);
+        }
+    }
+
+    /** A new session in the tab starts on the machine the previous one used. */
+    private static void keepRemoteTarget(ClaudeSession from, ClaudeSession to) {
+        if (from != null) {
+            to.getState().setRemoteTargetId(from.getState().getRemoteTargetId());
+        }
+    }
+
     /** A tab keeps its OMP approval mode when its session is replaced. */
     private static void keepOmpApprovalMode(ClaudeSession from, ClaudeSession to) {
         if (from != null) {
@@ -708,6 +748,7 @@ public class SessionLifecycleManager {
             if (!isCurrentTransition(transition) || host.getSession() != newSession) { return; }
             // Unsaved sessions both have a null id, so publish the new binding explicitly.
             host.callJavaScript("notifySessionSupplierBindingChanged");
+            sendRemoteTargetState();
             host.callJavaScript("onStreamEnd");
             host.callJavaScript("showLoading", "false");
             // Release the frontend session transition guard so updateMessages works again.

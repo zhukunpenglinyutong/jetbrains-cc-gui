@@ -4149,5 +4149,77 @@
     "noAnswer": "No answer received. Try again, or ask in the main conversation.",
     "failed": "Could not answer the side question. Please try again.",
     "send": "Send"
+  },
+  "remoteTarget": {
+    "runsOn": "Runs on",
+    "local": "Local",
+    "localDescription": "This computer",
+    "sshConnections": "SSH connections",
+    "add": "Add SSH connection",
+    "edit": "Edit connection",
+    "missing": "Missing connection",
+    "locked": "The machine is fixed once the session starts. Start a new session to change it.",
+    "runsOnLocal": "Claude runs on this computer",
+    "runsOnRemote": "Claude runs on {{target}}",
+    "auth": {
+      "defaultKey": {
+        "label": "Default key",
+        "description": "~/.ssh/id_rsa"
+      },
+      "keyFile": {
+        "label": "Key file",
+        "description": "Another private key"
+      },
+      "password": {
+        "label": "Password",
+        "description": "Stored encrypted on this computer"
+      },
+      "pem": {
+        "label": "PEM file",
+        "description": "For example an AWS .pem key"
+      }
+    },
+    "dialog": {
+      "addTitle": "Add SSH connection",
+      "editTitle": "Edit SSH connection",
+      "name": "Name",
+      "namePlaceholder": "Optional, for example Dev box",
+      "host": "Host",
+      "port": "Port",
+      "user": "User",
+      "remoteDir": "Remote working folder",
+      "remoteDirHint": "Claude starts in this folder on the remote machine. ~ is the remote home folder.",
+      "auth": "Sign in with",
+      "keyPath": "Private key file",
+      "pemPath": "PEM file",
+      "browse": "Browse…",
+      "password": "Password",
+      "passwordKeep": "Leave empty to keep the saved password",
+      "passwordHint": "Saved encrypted in your IDE's password store (Keychain, Credential Manager or KeePass), never in plain text.",
+      "claudeCommand": "Remote Claude command",
+      "claudeCommandHint": "Usually claude. Use the full path if it is not on the remote PATH.",
+      "envHint": "Claude Code must be installed on the remote machine. Your provider settings (API key, base URL) are sent to it over the encrypted SSH connection; with CLI login it uses the remote machine's own login.",
+      "test": "Test connection",
+      "testing": "Connecting…",
+      "testOk": "Connected. Remote Claude Code {{version}}",
+      "testFailed": "The connection test failed.",
+      "saveFailed": "Could not save the connection.",
+      "hostRequired": "Enter the host.",
+      "userRequired": "Enter the user name.",
+      "portInvalid": "The port must be between 1 and 65535.",
+      "remoteDirRequired": "Enter the remote working folder.",
+      "keyPathRequired": "Enter the path of the key file.",
+      "passwordRequired": "Enter the password.",
+      "dragHint": "Drag to move. Drag the bottom-right corner to resize."
+    },
+    "settings": {
+      "title": "SSH connections",
+      "description": "Machines a Claude session can run on. Pick one in the Runs on menu next to the model before sending the first message.",
+      "empty": "No SSH connections yet.",
+      "inUse": "Selected in this tab",
+      "passwordMissing": "password not saved",
+      "deleteTitle": "Delete SSH connection",
+      "deleteMessage": "Delete \"{{name}}\"? Its saved password is removed too. Sessions that already run on it can no longer send messages."
+    }
   }
 }
