@@ -58,3 +58,32 @@ test('windows scenario end-to-end: table on stderr still parses', () => {
   const models = parsePiModelsOutput(pickParseSource('', TABLE));
   assert.equal(models.length, 3);
 });
+
+test('context column is carried as a numeric contextWindow', () => {
+  const models = parsePiModelsOutput([
+    'provider     model                context  max-out  thinking  images',
+    'strata       qwen4-35b-a3b-ud    131.1K   16.4K    yes       no',
+    'anthropic    claude-sonnet-5     200.0K   64.0K    yes       yes',
+    'big          huge-model          1.0M     64.0K    yes       yes',
+    'plain        exact-tokens        32768    8.2K     no        no',
+  ].join('\n'));
+
+  assert.deepEqual(
+    models.map((m) => m.contextWindow),
+    [131_100, 200_000, 1_000_000, 32_768],
+  );
+  assert.equal(models[0].description, 'ctx 131.1K · thinking');
+});
+
+test('a missing or malformed context column omits contextWindow', () => {
+  const models = parsePiModelsOutput([
+    'provider     model        context  max-out  thinking  images',
+    'a            no-context   -        16.4K    no        no',
+    'b            garbled      lots     8.2K     no        no',
+  ].join('\n'));
+
+  assert.equal(models.length, 2);
+  for (const model of models) {
+    assert.equal('contextWindow' in model, false);
+  }
+});

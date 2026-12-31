@@ -19,9 +19,33 @@ function stripAnsi(input) {
 }
 
 /**
+ * Parse the `context` column of `pi --list-models` into a token count.
+ *
+ * PI prints a compact display string such as `128K`, `131.1K`, `16.4K` or `1.0M`;
+ * the context ring needs the numeric window as its denominator.
+ *
+ * @param {unknown} value raw context column
+ * @returns {number|null} positive integer token count, or null when unusable
+ */
+export function parsePiContextWindow(value) {
+  if (typeof value === 'number') {
+    return Number.isFinite(value) && value > 0 ? Math.round(value) : null;
+  }
+  if (typeof value !== 'string') return null;
+  const match = /^(\d+(?:\.\d+)?)\s*([kKmM])?$/.exec(value.trim());
+  if (!match) return null;
+  const base = Number(match[1]);
+  if (!Number.isFinite(base) || base <= 0) return null;
+  const unit = (match[2] || '').toLowerCase();
+  const scale = unit === 'm' ? 1_000_000 : unit === 'k' ? 1_000 : 1;
+  const tokens = Math.round(base * scale);
+  return Number.isSafeInteger(tokens) && tokens > 0 ? tokens : null;
+}
+
+/**
  * Parse `pi --list-models` stdout into model entries.
  * @param {string} stdout
- * @returns {{ id: string, label: string, description?: string }[]}
+ * @returns {{ id: string, label: string, description?: string, contextWindow?: number }[]}
  */
 export function parsePiModelsOutput(stdout) {
   const clean = stripAnsi(stdout);
@@ -44,11 +68,17 @@ export function parsePiModelsOutput(stdout) {
     if (context) details.push(`ctx ${context}`);
     if (thinking === 'yes') details.push('thinking');
     if (images === 'yes') details.push('vision');
-    models.push({
+    const modelEntry = {
       id,
       label: id,
       description: details.length > 0 ? details.join(' · ') : maxOut || id,
-    });
+    };
+    // Session files do not record the window, so the context ring looks it up from this list.
+    const contextWindow = parsePiContextWindow(context);
+    if (contextWindow !== null) {
+      modelEntry.contextWindow = contextWindow;
+    }
+    models.push(modelEntry);
   }
   return models;
 }

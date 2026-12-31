@@ -1575,8 +1575,10 @@ public class CodexMessageHandler implements MessageCallback {
         try {
             com.google.gson.Gson gson = new com.google.gson.Gson();
             com.google.gson.JsonObject usage = gson.fromJson(jsonContent, com.google.gson.JsonObject.class);
-            // Raw shapes with no snake_case figures (Pi sends input/output/cacheRead)
-            // would push a 0 ring over the last real reading.
+            // Usage markers arrive in the canonical snake_case schema; PI's raw
+            // input/output/cacheRead report is normalized in ai-bridge before it is
+            // emitted, so a shape without figures here would still push a 0 ring
+            // over the last real reading and is dropped.
             if (usage == null || !hasPositiveDisplayableFigure(usage)) {
                 return;
             }
@@ -1592,7 +1594,11 @@ public class CodexMessageHandler implements MessageCallback {
             }
 
             int usedTokens = TokenUsageUtils.extractContextTokens(usage, state.getProvider());
-            int maxTokens = com.github.claudecodegui.handler.SettingsHandler.getModelContextLimit(state.getModel());
+            // Provider-aware window: PI resolves it from `pi --list-models` (PiContextWindows),
+            // while Kimi/MiniMax keep their registered/custom limits. The Claude-only lookup
+            // used before could not see those providers' windows.
+            int maxTokens = com.github.claudecodegui.handler.provider.ModelProviderHandler.resolveContextLimit(
+                    state.getProvider(), state.getModel(), state.getCwd());
             callbackHandler.notifyUsageUpdate(usedTokens, maxTokens);
             LOG.debug("Codex usage push: usedTokens=" + usedTokens + ", maxTokens=" + maxTokens);
         } catch (Exception e) {

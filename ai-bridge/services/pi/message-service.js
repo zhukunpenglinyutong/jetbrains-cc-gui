@@ -172,6 +172,42 @@ function findLastAssistantMessage(messages) {
 }
 
 /**
+ * Normalize PI token reports onto the Claude usage schema the `[USAGE]` marker carries.
+ *
+ * PI shares the pi-ai usage shape with OMP:
+ *   { input, output, cacheRead, cacheWrite, totalTokens, cost: { total } }
+ * `input` excludes cached tokens, so the context ring adds the cache figures.
+ * Java drops raw PI keys (it only recognises the snake_case schema), which is why
+ * PI never showed a context bar; emitting canonical keys fixes the numerator.
+ *
+ * @param {object} usage assistant-message usage from PI
+ * @returns {object|null} usage in the Claude schema, or null without positive figures
+ */
+export function normalizePiUsage(usage) {
+  if (!usage || typeof usage !== 'object') return null;
+  const toCount = (value) => Math.max(0, Math.floor(Number(value) || 0));
+  const input = toCount(usage.input);
+  const output = toCount(usage.output);
+  const cacheRead = toCount(usage.cacheRead);
+  const cacheWrite = toCount(usage.cacheWrite);
+  const total = toCount(usage.totalTokens) || input + output + cacheRead + cacheWrite;
+  if (total <= 0) return null;
+
+  const normalized = {
+    input_tokens: input,
+    output_tokens: output,
+    cache_read_input_tokens: cacheRead,
+    cache_creation_input_tokens: cacheWrite,
+    total_tokens: total,
+  };
+  const cost = usage.cost && typeof usage.cost === 'object' ? usage.cost.total : undefined;
+  if (typeof cost === 'number' && Number.isFinite(cost) && cost >= 0) {
+    normalized.cost_usd = cost;
+  }
+  return normalized;
+}
+
+/**
  * Stateful processor for PI CLI `--print --mode json` NDJSON events.
  *
  * PI exits with code 0 even when provider requests fail (including after
@@ -279,7 +315,8 @@ export function createPiEventProcessor(emit = {}, {
       return;
     }
     if (emitUsageOnSuccess && msg.usage && typeof msg.usage === 'object') {
-      emit.usage?.(msg.usage);
+      const normalized = normalizePiUsage(msg.usage);
+      if (normalized) emit.usage?.(normalized);
     }
     clearPendingError();
     truncatedByLength = msg.stopReason === 'length';

@@ -2,6 +2,7 @@ package com.github.claudecodegui.session;
 
 import com.github.claudecodegui.handler.core.HandlerContext;
 import com.github.claudecodegui.provider.common.SDKResult;
+import com.github.claudecodegui.provider.pi.PiContextWindows;
 import com.github.claudecodegui.session.ClaudeSession.Message;
 import com.github.claudecodegui.permission.PermissionRequest;
 import com.github.claudecodegui.util.MessageJsonConverter;
@@ -1016,6 +1017,35 @@ public class CodexMessageHandlerTest {
 
         assertEquals(0, callback.usageUpdateCount);
         assertFalse(state.getMessages().get(0).raw.has("usage"));
+    }
+
+    /** PI's canonical [USAGE] snapshot (normalized in ai-bridge) drives the context ring with the listed window. */
+    @Test
+    public void piCanonicalUsagePushesTheRegisteredModelWindow() {
+        SessionState state = new SessionState();
+        state.setProvider("pi");
+        state.setModel("strata/qwen4-35b-a3b-ud-iq4_xs");
+
+        PiContextWindows.update(JsonParser.parseString(
+                "{\"success\":true,\"models\":[{\"id\":\"strata/qwen4-35b-a3b-ud-iq4_xs\",\"contextWindow\":131100}]}"
+        ).getAsJsonObject());
+        try {
+            CallbackHandler callbackHandler = new CallbackHandler();
+            RecordingCallback callback = new RecordingCallback();
+            callbackHandler.setCallback(callback);
+
+            CodexMessageHandler handler = new CodexMessageHandler(state, callbackHandler);
+            handler.onMessage("assistant", "{\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"done\"}]}}");
+            handler.onMessage("usage", "{\"input_tokens\":1200,\"output_tokens\":300,"
+                    + "\"cache_read_input_tokens\":8000,\"cache_creation_input_tokens\":400,\"total_tokens\":9900}");
+
+            assertEquals(1, callback.usageUpdateCount);
+            assertEquals(1200 + 8000 + 400, callback.usageUpdates.get(0)[0]);
+            assertEquals(131_100, callback.usageUpdates.get(0)[1]);
+            assertTrue(state.getMessages().get(0).raw.has("usage"));
+        } finally {
+            PiContextWindows.reset();
+        }
     }
 
     /** Native controls keep the failure in the transcript without requesting a second status toast. */
