@@ -1,6 +1,7 @@
 import { act, renderHook } from '@testing-library/react';
 import type { TFunction } from 'i18next';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { AddToast } from '../../../components/Toast';
 import { useDialogManagement } from '../../useDialogManagement';
 import { registerPermissionCallbacks } from './permissionCallbacks';
 import { sendBridgeEvent } from '../../../utils/bridge';
@@ -138,62 +139,154 @@ it.each([
 });
 
 describe('Codex CLI version notice', () => {
+  beforeEach(() => localStorage.clear());
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+    localStorage.clear();
+  });
+
   const translated = ((key: string, options: { version?: string; minimumVersion?: string }) =>
     `${key}|${options.version}|${options.minimumVersion}`) as unknown as TFunction;
 
   const setup = () => {
     const { result } = renderHook(() => useDialogManagement({ t }));
-    const addToast = vi.fn();
+    const display = vi.fn().mockResolvedValue(true);
+    let delivery: Promise<boolean> | undefined;
+    const addToast: AddToast = (message, type, _action, gate) => {
+      delivery = gate?.(() => display(message, type), new AbortController().signal);
+    };
     const currentProviderRef = { current: 'codex' };
     act(() => registerPermissionCallbacks({ ...result.current, addToast,
       currentProviderRef, currentSessionIdRef: { current: 'root' } }, () => translated));
-    const emit = (version: string, { channelId = 'C', sessionEpoch = 'epoch', rootThreadId = null as string | null } = {}) =>
+    const emit = async (version: string, { channelId = 'C', sessionEpoch = 'epoch', rootThreadId = null as string | null,
+      minimumVersion = '0.160.0', noticeShown = false } = {}) => {
+      delivery = undefined;
       act(() => window.onCodexRuntimeEvent?.(JSON.stringify({ kind: 'nativeWarning', channelId, sessionEpoch,
-        rootThreadId, payload: { method: 'cliVersionOutdated', version, minimumVersion: '0.160.0',
-          message: `Codex CLI ${version} is older than 0.160.0.` } })));
-    return { addToast, emit, currentProviderRef };
+        rootThreadId, payload: { method: 'cliVersionOutdated', version, minimumVersion, noticeShown,
+          message: `Codex CLI ${version} is older than ${minimumVersion}.` } })));
+      await delivery;
+    };
+    return { display, emit, currentProviderRef };
   };
 
-  it('is not scoped to a conversation, since the service can still report an earlier root', () => {
-    const { addToast, emit } = setup();
-    emit('0.159.0', { rootThreadId: 'earlier-root' });
-    expect(addToast).toHaveBeenCalledTimes(1);
+  it('is not scoped to a conversation, since the service can still report an earlier root', async () => {
+    const { display, emit } = setup();
+    await emit('0.159.0', { rootThreadId: 'earlier-root' });
+    expect(display).toHaveBeenCalledTimes(1);
   });
 
-  it('waits for Codex to be the selected provider without consuming the notice', () => {
-    const { addToast, emit, currentProviderRef } = setup();
+  it('waits for Codex to be the selected provider without consuming the notice', async () => {
+    const { display, emit, currentProviderRef } = setup();
     currentProviderRef.current = 'claude';
-    emit('0.159.0');
-    expect(addToast).not.toHaveBeenCalled();
+    await emit('0.159.0');
+    expect(display).not.toHaveBeenCalled();
     currentProviderRef.current = 'codex';
-    emit('0.159.0');
-    expect(addToast).toHaveBeenCalledTimes(1);
+    await emit('0.159.0');
+    expect(display).toHaveBeenCalledTimes(1);
   });
 
-  it('shows a localized notice with the versions', () => {
-    const { addToast, emit } = setup();
-    emit('0.159.0');
-    expect(addToast).toHaveBeenCalledExactlyOnceWith('chat.codexCliOutdated|0.159.0|0.160.0', 'warning');
-    expect(sendBridgeEvent).not.toHaveBeenCalled();
+  it('shows a localized notice with the versions', async () => {
+    const { display, emit } = setup();
+    await emit('0.159.0');
+    expect(display).toHaveBeenCalledExactlyOnceWith('chat.codexCliOutdated|0.159.0|0.160.0', 'warning');
+    expect(sendBridgeEvent).toHaveBeenCalledExactlyOnceWith('codex_cli_notice_shown', '0.159.0/0.160.0');
   });
 
-  it('does not repeat when the runtime restarts with the same CLI, however much later', () => {
-    const { addToast, emit } = setup();
+  it('does not repeat when the runtime restarts with the same CLI, however much later', async () => {
+    const { display, emit } = setup();
     vi.useFakeTimers();
     vi.setSystemTime(new Date('2026-11-04T00:00:00Z'));
-    emit('0.159.0');
-    emit('0.159.0');
+    await emit('0.159.0');
+    await emit('0.159.0');
     vi.advanceTimersByTime(24 * 60 * 60 * 1000);
-    emit('0.159.0', { sessionEpoch: 'next-epoch' });
-    expect(addToast).toHaveBeenCalledTimes(1);
+    await emit('0.159.0', { sessionEpoch: 'next-epoch' });
+    expect(display).toHaveBeenCalledTimes(1);
   });
 
-  it('notices a different CLI and stays scoped to its chat window', () => {
-    const { addToast, emit } = setup();
-    emit('0.159.0');
-    emit('0.158.0');
-    emit('0.159.0', { channelId: 'other-channel' });
-    expect(addToast).toHaveBeenCalledTimes(3);
+  it('does not repeat in other chat tabs', async () => {
+    const first = setup();
+    await first.emit('0.159.0');
+    const second = setup();
+    await second.emit('0.159.0', { channelId: 'other-channel' });
+    expect(first.display).toHaveBeenCalledTimes(1);
+    expect(second.display).not.toHaveBeenCalled();
+  });
+
+  it('notices a different CLI or a raised minimum version', async () => {
+    const { display, emit } = setup();
+    await emit('0.159.0');
+    await emit('0.158.0');
+    await emit('0.159.0', { minimumVersion: '0.170.0' });
+    expect(display).toHaveBeenCalledTimes(3);
+  });
+
+  it('does not persist a cancelled display and allows another attempt', async () => {
+    const { display, emit } = setup();
+    display.mockResolvedValueOnce(false);
+    await emit('0.159.0');
+    expect(localStorage.length).toBe(0);
+    expect(sendBridgeEvent).not.toHaveBeenCalled();
+    await emit('0.159.0');
+    expect(display).toHaveBeenCalledTimes(2);
+    expect(sendBridgeEvent).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not record a notice if the provider changes before the first visible frame', async () => {
+    const { display, emit, currentProviderRef } = setup();
+    display.mockImplementationOnce(async () => {
+      currentProviderRef.current = 'claude';
+      return true;
+    });
+    await emit('0.159.0');
+    expect(sendBridgeEvent).not.toHaveBeenCalled();
+    currentProviderRef.current = 'codex';
+    await emit('0.159.0');
+    expect(display).toHaveBeenCalledTimes(2);
+    expect(sendBridgeEvent).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps concurrent deliveries distinct within a tab when Web Locks are denied', async () => {
+    const { display, emit } = setup();
+    vi.stubGlobal('navigator', { locks: { request: vi.fn().mockRejectedValue(new Error('denied')) } });
+    await Promise.all([emit('0.159.0'), emit('0.159.0'), emit('0.158.0')]);
+    expect(display).toHaveBeenCalledTimes(2);
+    expect(JSON.parse(localStorage.getItem('codex-cli-notices:v1')!))
+      .toEqual(['0.159.0/0.160.0', '0.158.0/0.160.0']);
+  });
+
+  it('honors the IDE receipt in a new browser and still publishes the runtime event', async () => {
+    const { display, emit } = setup();
+    const listener = vi.fn();
+    window.addEventListener('codex-runtime-event', listener, { once: true });
+    await emit('0.159.0', { noticeShown: true });
+    expect(listener).toHaveBeenCalledTimes(1);
+    expect(display).not.toHaveBeenCalled();
+    expect(sendBridgeEvent).not.toHaveBeenCalled();
+    await emit('0.159.0', { minimumVersion: '0.170.0' });
+    expect(display).toHaveBeenCalledTimes(1);
+  });
+
+  it('bounds both histories and recovers from a malformed cache', async () => {
+    const { display, emit } = setup();
+    localStorage.setItem('codex-cli-notices:v1', '{');
+    await emit('invalid');
+    expect(display).not.toHaveBeenCalled();
+    for (let patch = 0; patch < 65; patch++) await emit('0.153.' + patch);
+    expect(localStorage.length).toBe(1);
+    expect(JSON.parse(localStorage.getItem('codex-cli-notices:v1')!)).toHaveLength(64);
+    await emit('0.153.1');
+    expect(display).toHaveBeenCalledTimes(65);
+    await emit('0.153.0');
+    expect(display).toHaveBeenCalledTimes(66);
+  });
+
+  it.each(['getItem', 'setItem'] as const)('still shows once per window when %s fails', async method => {
+    vi.spyOn(Storage.prototype, method).mockImplementation(() => { throw new Error('denied'); });
+    const { display, emit } = setup();
+    await emit('0.159.0');
+    await emit('0.159.0');
+    expect(display).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -393,4 +486,275 @@ describe('Codex command approval suggestions', () => {
       proposedExecpolicyAmendment: ['git', 'status'],
     })).toEqual(['accept', 'acceptForSession', 'decline', ruleDecision]);
   });
+
+  it('binds a Codex item to its native thread and turn, preferring the event over params', () => {
+    const { result } = renderHook(() => useDialogManagement({ t }));
+    act(() => { registerDialogCallbacks(result.current); });
+    act(() => {
+      window.onCodexRuntimeEvent?.(JSON.stringify({
+        kind: 'interactionRequested',
+        channelId: 'C',
+        itemId: 'codex-item-42',
+        threadId: 'thread-A',
+        interactionKey: 'approval-key',
+        dialogToken: 'approval-token',
+        deliverySequence: 1,
+        payload: { method: 'item/commandExecution/requestApproval', params: {
+          command: 'npm test', turn_id: 'turn-7', threadId: 'thread-B',
+        } },
+      }));
+    });
+    expect(result.current.currentPermissionRequest?.toolUseId).toBe('codex-item-42');
+    expect(result.current.currentPermissionRequest?.codexOrigin).toEqual({ threadId: 'thread-A', turnId: 'turn-7' });
+  });
+
+  it('keeps a single web card across page replacement in both arrival orders and preserves the earlier deadline', () => {
+    // Order 1: old fallback token arrives first, then fresh replay token arrives second.
+    const first = renderHook(() => useDialogManagement({ t }));
+    act(() => { registerDialogCallbacks(first.result.current); });
+    act(() => {
+      window.onCodexRuntimeEvent?.(JSON.stringify({
+        kind: 'interactionRequested',
+        channelId: 'C',
+        interactionKey: 'file-key',
+        dialogToken: 'old-token',
+        dialogTokenVersion: 1,
+        deliverySequence: 3,
+        payload: { method: 'item/fileChange/requestApproval', params: { deadlineAt: 10_000 } },
+      }));
+      window.onCodexRuntimeEvent?.(JSON.stringify({
+        kind: 'interactionRequested',
+        channelId: 'C',
+        interactionKey: 'file-key',
+        dialogToken: 'fresh-token',
+        dialogTokenVersion: 2,
+        deliverySequence: 3,
+        payload: { method: 'item/fileChange/requestApproval', params: { deadlineAt: 50_000 } },
+      }));
+    });
+    expect(first.result.current.currentPermissionRequest?.dialogToken).toBe('fresh-token');
+    expect(first.result.current.currentPermissionRequest?.deadlineMs).toBe(10_000);
+    act(() => { first.result.current.handlePermissionSkip('C'); });
+    expect(first.result.current.currentPermissionRequest).toBeNull();
+
+    // Order 2: fresh replay token arrives first, then delayed old fallback token arrives second.
+    const second = renderHook(() => useDialogManagement({ t }));
+    act(() => { registerDialogCallbacks(second.result.current); });
+    act(() => {
+      window.onCodexRuntimeEvent?.(JSON.stringify({
+        kind: 'interactionRequested',
+        channelId: 'C',
+        interactionKey: 'file-key',
+        dialogToken: 'fresh-token',
+        dialogTokenVersion: 2,
+        deliverySequence: 4,
+        payload: { method: 'item/fileChange/requestApproval', params: { deadlineAt: 50_000 } },
+      }));
+      window.onCodexRuntimeEvent?.(JSON.stringify({
+        kind: 'interactionRequested',
+        channelId: 'C',
+        interactionKey: 'file-key',
+        dialogToken: 'old-token',
+        dialogTokenVersion: 1,
+        deliverySequence: 4,
+        payload: { method: 'item/fileChange/requestApproval', params: { deadlineAt: 10_000 } },
+      }));
+    });
+    expect(second.result.current.currentPermissionRequest?.dialogToken).toBe('fresh-token');
+    expect(second.result.current.currentPermissionRequest?.deadlineMs).toBe(10_000);
+    act(() => { second.result.current.handlePermissionSkip('C'); });
+    expect(second.result.current.currentPermissionRequest).toBeNull();
+
+    // Delayed old copy arriving AFTER the user already denied the fresh card must not reopen a duplicate.
+    act(() => {
+      window.onCodexRuntimeEvent?.(JSON.stringify({
+        kind: 'interactionRequested',
+        channelId: 'C',
+        interactionKey: 'file-key',
+        dialogToken: 'late-old-token',
+        dialogTokenVersion: 1,
+        deliverySequence: 4,
+        payload: { method: 'item/fileChange/requestApproval', params: { deadlineAt: 10_000 } },
+      }));
+    });
+    expect(second.result.current.currentPermissionRequest).toBeNull();
+  });
+
+  it('forwards interactionDecisionRecorded without opening a permission dialog or sending delivery ack', () => {
+    const { result } = renderHook(() => useDialogManagement({ t }));
+    const received = vi.fn();
+    window.addEventListener('codex-runtime-event', received);
+    try {
+      act(() => { registerDialogCallbacks(result.current); });
+      act(() => {
+        window.onCodexRuntimeEvent?.(JSON.stringify({
+          kind: 'interactionDecisionRecorded',
+          channelId: 'C',
+          threadId: 'thread-1',
+          turnId: 'turn-1',
+          itemId: 'item-1',
+          interactionKey: 'native-key',
+          deliverySequence: 5,
+          decision: 'accept',
+          timedOut: false,
+          payload: {
+            method: 'item/fileChange/requestApproval',
+            params: { proposedChanges: [{ path: 'src/app.ts', kind: 'update' }] },
+          },
+        }));
+      });
+      expect(result.current.currentPermissionRequest).toBeNull();
+      expect(received).toHaveBeenCalledTimes(1);
+      expect(sendBridgeEvent).not.toHaveBeenCalled();
+    } finally {
+      window.removeEventListener('codex-runtime-event', received);
+    }
+  });
+});
+
+describe('Codex permission delivery during page replacement', () => {
+  const emit = (key: string, version: number, resolved = false, deadlineAt = Date.now() + 90_000, sequence = 3) =>
+    window.onCodexRuntimeEvent?.(JSON.stringify({
+      kind: resolved ? 'interactionResolved' : 'interactionRequested', resolved,
+      channelId: 'C', interactionKey: key, dialogToken: key + version, dialogTokenVersion: version,
+      deliverySequence: sequence, payload: { method: 'item/fileChange/requestApproval', params: { deadlineAt } },
+    }));
+  const acknowledge = (fields: Record<string, unknown>) => {
+    act(() => {
+      window.dispatchEvent(new CustomEvent('codex-interaction-response', {
+        detail: JSON.stringify({ interactionKey: 'B', dialogToken: 'B1', ...fields }),
+      }));
+    });
+  };
+  const stale = { error: 'Unknown or stale Codex interaction', code: 'STALE_DIALOG_TOKEN', retryable: false };
+  const shown = () => vi.mocked(sendBridgeEvent).mock.calls
+    .filter(([event]) => event === 'codex_interaction_delivery_ack')
+    .map(([, payload]) => JSON.parse(payload!))
+    .filter(ack => ack.phase === 'show')
+    .map(ack => ack.dialogToken);
+  function submit() {
+    const deadline = Date.now() + 20_000;
+    const { result } = renderHook(() => useDialogManagement({ t }));
+    act(() => {
+      registerDialogCallbacks(result.current);
+      emit('B', 1, false, deadline);
+    });
+    act(() => { result.current.handlePermissionSkip('C'); });
+    return { result, deadline };
+  }
+
+  it.each(['before', 'after'])('recovers a rotated token arriving %s rejection of the old answer', order => {
+    const { result, deadline } = submit();
+    if (order === 'before') act(() => { emit('B', 3); emit('B', 2); });
+    expect(result.current.currentPermissionRequest).toBeNull();
+    expect(shown()).toEqual(['B1']);
+    acknowledge(stale);
+    if (order === 'after') act(() => { emit('B', 1); emit('B', 3); emit('B', 2); });
+
+    expect(result.current.currentPermissionRequest).toMatchObject({ dialogToken: 'B3', deadlineMs: deadline });
+    expect(shown()).toEqual(['B1', 'B3']);
+    act(() => { result.current.handlePermissionSkip('C'); });
+    acknowledge(stale);
+    acknowledge({ dialogToken: 'B3' });
+    act(() => { emit('B', 4); });
+    expect(result.current.currentPermissionRequest).toBeNull();
+    expect(shown()).toEqual(['B1', 'B3']);
+  });
+
+  it.each([
+    {},
+    { error: 'retired', retryable: false },
+    { error: 'timeout', deliveryUnconfirmed: true, retryable: false },
+    { error: 'file changed', code: 'FILE_REVIEW_DECLINED', retryable: false },
+  ])('discards the buffered replay after a terminal result %j', outcome => {
+    const { result } = submit();
+    act(() => { emit('B', 2); });
+    acknowledge(outcome);
+    act(() => { emit('B', 3); });
+    expect(result.current.currentPermissionRequest).toBeNull();
+    expect(shown()).toEqual(['B1']);
+  });
+
+  it('preserves an earlier deadline on a delayed copy while waiting for the old response', () => {
+    const { result } = submit();
+    const deadline = Date.now() + 10_000;
+    act(() => { emit('B', 3); emit('B', 2, false, deadline); });
+    acknowledge(stale);
+    expect(result.current.currentPermissionRequest).toMatchObject({ dialogToken: 'B3', deadlineMs: deadline });
+    expect(shown()).toEqual(['B1', 'B3']);
+  });
+
+  it('prefers a newer token when retrying a failed transport', () => {
+    const { result } = submit();
+    act(() => { emit('B', 2); });
+    acknowledge({ error: 'daemon is unavailable' });
+    expect(result.current.currentPermissionRequest?.dialogToken).toBe('B2');
+    expect(shown()).toEqual(['B1', 'B2']);
+  });
+
+  it.each(['before', 'after'])('respects a runtime close delivered %s the refreshed token', order => {
+    const { result } = submit();
+    if (order === 'before') act(() => { emit('B', 2, true); });
+    act(() => { emit('B', 2); });
+    if (order === 'after') act(() => { emit('B', 2, true); });
+    acknowledge(stale);
+    act(() => { emit('B', 3); });
+    expect(result.current.currentPermissionRequest).toBeNull();
+    expect(shown()).toEqual(['B1']);
+    // A new delivery sequence is independent even when the interaction key is reused.
+    act(() => { emit('B', 4, false, Date.now() + 90_000, 4); });
+    expect(result.current.currentPermissionRequest?.dialogToken).toBe('B4');
+  });
+
+  it.each(['before', 'after'])('retires the exact replay when its receipt arrives %s it on a fresh page', order => {
+    const { result } = renderHook(() => useDialogManagement({ t }));
+    const receipt = () => window.onCodexRuntimeEvent?.(JSON.stringify({
+      kind: 'interactionDecisionRecorded', interactionKey: 'B', channelId: 'C', deliverySequence: 3,
+      decision: 'accept', payload: { method: 'item/fileChange/requestApproval' },
+    }));
+    act(() => { registerDialogCallbacks(result.current); });
+    if (order === 'before') act(() => { receipt(); });
+    act(() => { emit('B', 2); });
+    if (order === 'after') {
+      expect(result.current.currentPermissionRequest?.dialogToken).toBe('B2');
+      act(() => { receipt(); });
+    }
+    act(() => { emit('B', 3); });
+    expect(result.current.currentPermissionRequest).toBeNull();
+    expect(sendBridgeEvent).toHaveBeenCalledTimes(order === 'before' ? 0 : 1);
+    expect(shown()).toEqual(order === 'before' ? [] : ['B2']);
+
+    act(() => { emit('B', 4, false, Date.now() + 90_000, 4); receipt(); });
+    expect(result.current.currentPermissionRequest?.dialogToken).toBe('B4');
+  });
+
+  it('does not revive a stale submission after its original deadline', () => {
+    const { result, deadline } = submit();
+    acknowledge(stale);
+    vi.useFakeTimers();
+    vi.setSystemTime(deadline + 1);
+    act(() => { emit('B', 2); });
+    expect(result.current.currentPermissionRequest).toBeNull();
+    expect(shown()).toEqual(['B1']);
+  });
+
+  it.each([[1, 2], [2, 1]])('keeps queue order when A retires and B (%i then %i) and C refresh in one batch',
+    (first, second) => {
+      const { result } = renderHook(() => useDialogManagement({ t }));
+      act(() => {
+        registerDialogCallbacks(result.current);
+        emit('A', 1);
+        emit('B', first);
+        emit('C', 1);
+        emit('A', 1, true);
+        emit('C', 2);
+        emit('B', second);
+      });
+      expect(result.current.currentPermissionRequest?.dialogToken).toBe('B2');
+      act(() => { result.current.handlePermissionSkip('C'); });
+      expect(result.current.currentPermissionRequest?.dialogToken).toBe('C2');
+      act(() => { result.current.handlePermissionSkip('C'); });
+      expect(result.current.currentPermissionRequest).toBeNull();
+      expect(shown()).toEqual(first === 1 ? ['A1', 'B1', 'C1', 'C2', 'B2'] : ['A1', 'B2', 'C1', 'C2']);
+    });
 });

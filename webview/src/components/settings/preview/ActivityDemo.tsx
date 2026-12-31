@@ -1,7 +1,7 @@
 import { useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { SceneProps } from './ChatDemo';
-import { Icon, Line, MockWindow } from './MockWindow';
+import { Editor, Icon, Line, MockWindow } from './MockWindow';
 
 function Disclosure({ open, title, children }: { open: boolean; title: string; children: ReactNode }) {
   const [expanded, setExpanded] = useState(open);
@@ -16,6 +16,13 @@ function Disclosure({ open, title, children }: { open: boolean; title: string; c
 export function ActivityDemo({ id, on }: SceneProps) {
   const { t } = useTranslation('translation', { keyPrefix: 'preview' });
   switch (id) {
+    case 'selectionToolbar': return <MockWindow title="auth.ts" icon="file-code">
+      <Editor selected />
+      {on && <div className="sp-selection-toolbar sp-arrive">
+        <span>{t('selectionToolbar.send')}</span>
+        <span>{t('selectionToolbar.ask')}</span>
+      </div>}
+    </MockWindow>;
     case 'diff': return <MockWindow title={t('changed')} icon="file-diff" variant="sp-inset">
       <Disclosure open={on} title="auth.ts    +1  −1">
         <div className="sp-code"><p className="sp-red">− return null</p><p className="sp-green">+ return session.user</p></div>

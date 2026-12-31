@@ -1,10 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type { CodexRequestOrigin } from '../types';
 import { useTranslation } from 'react-i18next';
 import { formatCountdown } from '../utils/helpers';
 import { useDialogCountdownTimeout } from '../hooks/useDialogCountdownTimeout';
 import { DEFAULT_PERMISSION_DIALOG_TIMEOUT_SECONDS } from '../utils/permissionDialogTimeout';
 import MarkdownBlock from './MarkdownBlock';
 import { useSheetControl } from './RequestJournal';
+import { formatPermissionToolName, resolveNativeDecisionReceipt } from './permissionReceipt';
+import { readCodexApprovalPermissions } from '../hooks/codexDialogResults';
 import { useDialogResize } from '../hooks/useDialogResize';
 import { useRequestKeyGuard } from '../hooks/useRequestKeyGuard';
 import { clearDialogDraft, readDialogDraft, writeDialogDraft } from '../utils/dialogStateStorage';
@@ -16,14 +19,19 @@ import EditDiffView, { computeTextDiff } from './toolBlocks/EditDiffView';
 export interface PermissionRequest {
   channelId: string;
   toolName: string;
-  /** Claude's transcript call ID survives regrouping of assistant messages. */
+  /** Provider call ID survives regrouping of assistant messages. */
   toolUseId?: string;
+  codexOrigin?: CodexRequestOrigin;
   inputs: Record<string, unknown>;
   suggestions?: unknown;
   deadlineMs?: number;
   dialogToken?: string;
+  /** Monotonic version issued by the bridge so out-of-order replays never downgrade a fresher token. */
+  dialogTokenVersion?: number;
   /** Opaque key for a native Codex server request. */
   codexInteractionKey?: string;
+  /** Monotonic delivery sequence paired with {@code codexInteractionKey}. */
+  codexDeliverySequence?: number;
   /** Native method retained so the response adapter can preserve its union. */
   codexMethod?: string;
   provider?: 'claude' | 'codex' | string;
@@ -174,11 +182,7 @@ function getProposedChanges(inputs: Record<string, unknown>): Array<Record<strin
 }
 
 function getRequestedPermissions(inputs: Record<string, unknown>): Record<string, unknown> | null {
-  const value = inputs.permissions ?? inputs.additionalPermissions
-    ?? inputs.additional_permissions ?? inputs.requestedPermissions;
-  return value && typeof value === 'object' && !Array.isArray(value)
-    ? value as Record<string, unknown>
-    : null;
+  return readCodexApprovalPermissions(inputs);
 }
 
 const PermissionDialog = ({
@@ -210,7 +214,7 @@ const PermissionDialog = ({
       const record = entry as Record<string, unknown>;
       const kind = Object.keys(record)[0] as NativeDecision | undefined;
       return kind && (kind === 'acceptWithExecpolicyAmendment' || kind === 'applyNetworkPolicyAmendment')
-        ? [{ kind, decision: { decision: { [kind]: record[kind] } }, detail: describeRuleAmendment(kind, record[kind]) }]
+        ? [{ decision: { decision: { [kind]: record[kind] } }, detail: describeRuleAmendment(kind, record[kind]) }]
         : [];
     });
   }, [request]);
@@ -265,9 +269,7 @@ const PermissionDialog = ({
         action: 'native',
         decision: suggestion.decision,
         detail: suggestion.detail,
-        label: suggestion.kind === 'acceptWithExecpolicyAmendment'
-          ? t('permission.allowWithRule', 'Allow with this command rule')
-          : t('permission.allowWithNetworkRule', 'Allow with this network rule'),
+        label: resolveNativeDecisionReceipt(suggestion.decision, t).label,
       });
     }
     return options;
@@ -445,13 +447,11 @@ const PermissionDialog = ({
 
   // Map tool name to display title
   const getToolTitle = (toolName: string): string => {
-    const key = `permission.tools.${toolName}`;
-    const translated = t(key);
-    // If translation key does not exist, return default template
-    if (translated === key) {
-      return t('permission.tools.execute', { toolName });
+    const mapped = formatPermissionToolName(toolName, t);
+    if (mapped !== toolName) {
+      return mapped;
     }
-    return translated;
+    return t('permission.tools.execute', { toolName });
   };
 
   if (collapsed) return (

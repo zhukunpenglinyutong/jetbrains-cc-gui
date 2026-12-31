@@ -11,13 +11,36 @@
 export const PROCESS_EVENT_MAX_PENDING_EVENTS = 256;
 export const PROCESS_EVENT_MAX_PENDING_BYTES = 8 * 1024 * 1024;
 export const PROCESS_EVENT_MAX_AGE_MS = 30_000;
+export const PROCESS_EVENT_MAX_DURABLE_EVENTS = 256;
+export const PROCESS_EVENT_MAX_DURABLE_BYTES = 4 * 1024 * 1024;
+// Only completion receipts may spill into this reserve. Keep one FIFO so a
+// terminal cannot overtake an accepted start or an earlier transcript body.
+export const PROCESS_EVENT_TERMINAL_RESERVE_EVENTS = 64;
+export const PROCESS_EVENT_TERMINAL_RESERVE_BYTES = 1024 * 1024;
+export const PROCESS_EVENT_MAX_DELIVERED_DEDUPE = 4096;
+export const PROCESS_EVENT_MAX_DELIVERED_STATES = 256;
 
 const pending = [];
 let head = 0;
 let pendingBytes = 0;
+let ordinaryPending = 0;
+let ordinaryPendingBytes = 0;
+let durablePending = 0;
+let durablePendingBytes = 0;
 let queuedDedupeEntries = new Map();
+let queuedStateEntries = new Map();
+let deliveredStates = new Map();
+let stateCacheComplete = true;
+let fatalDeliveryHandler = null;
+
+/** The daemon must fail pending host requests if even a terminal cannot be retained. */
+export function setFatalProcessEventHandler(handler) {
+  fatalDeliveryHandler = handler;
+}
+let deliveredDedupeKeys = new Map();
 let flushing = false;
 let listenersBound = false;
+let writerNeedsDrain = false;
 let expiryTimer = null;
 let defaultMaxAgeMs = PROCESS_EVENT_MAX_AGE_MS;
 
@@ -34,10 +57,16 @@ function tryWrite(payload, priority, allowRawStdout, isValid) {
   const safeWrite = process.stdout._safeWriteLine;
   if (typeof safeWrite === 'function') {
     try {
-      const options = { priority };
+      // write() may return true and still fail in its asynchronous callback.
+      const options = { priority, onWritten: handleProcessWrite };
       if (typeof isValid === 'function') options.isValid = isValid;
       const result = safeWrite(payload, options);
       if (result && typeof result.then === 'function') return { accepted: true, queued: false };
+      if (result?.accepted !== false && (result?.queued === true || result?.buffered === true)) {
+        // A drain can move the last event into a still-blocked writer.
+        writerNeedsDrain = true;
+        bindListeners();
+      }
       return result ?? { accepted: true, queued: false };
     } catch (error) {
       return { accepted: false, reason: 'stream_error', error: error?.message || String(error) };
@@ -86,14 +115,65 @@ function compactQueue() {
   }
 }
 
+function sameStateValue(left, right) {
+  if (Object.is(left, right)) return true;
+  if (left == null || right == null || typeof left !== 'object' || typeof right !== 'object') return false;
+  try {
+    return JSON.stringify(left) === JSON.stringify(right);
+  } catch {
+    return false;
+  }
+}
+
+function recordStateDelivered(entry) {
+  if (!entry?.stateKey) return;
+  const terminal = entry.hasTerminalStateValue
+    && sameStateValue(entry.stateValue, entry.terminalStateValue);
+  deliveredStates.delete(entry.stateKey);
+  if (terminal) return;
+  deliveredStates.set(entry.stateKey, entry.stateValue);
+  while (deliveredStates.size > PROCESS_EVENT_MAX_DELIVERED_STATES) {
+    // A missing key no longer proves that the consumer is in the default state.
+    stateCacheComplete = false;
+    deliveredStates.delete(deliveredStates.keys().next().value);
+  }
+}
+
+function clearDeliveredState(entry) {
+  if (entry?.stateKey) deliveredStates.delete(entry.stateKey);
+}
+
+function rememberDeliveredDedupe(dedupeKey) {
+  if (!dedupeKey) return;
+  deliveredDedupeKeys.delete(dedupeKey);
+  deliveredDedupeKeys.set(dedupeKey, true);
+  while (deliveredDedupeKeys.size > PROCESS_EVENT_MAX_DELIVERED_DEDUPE) {
+    deliveredDedupeKeys.delete(deliveredDedupeKeys.keys().next().value);
+  }
+}
+
+function accountRemoved(item) {
+  pendingBytes = Math.max(0, pendingBytes - item.bytes);
+  if (item.durable) {
+    durablePending = Math.max(0, durablePending - 1);
+    durablePendingBytes = Math.max(0, durablePendingBytes - item.bytes);
+  } else {
+    ordinaryPending = Math.max(0, ordinaryPending - 1);
+    ordinaryPendingBytes = Math.max(0, ordinaryPendingBytes - item.bytes);
+  }
+  if (item.dedupeKey && queuedDedupeEntries.get(item.dedupeKey) === item) {
+    queuedDedupeEntries.delete(item.dedupeKey);
+  }
+  if (item.stateKey && queuedStateEntries.get(item.stateKey) === item) {
+    queuedStateEntries.delete(item.stateKey);
+  }
+}
+
 function removeHead() {
   const item = pending[head];
   pending[head] = null;
   head += 1;
-  pendingBytes = Math.max(0, pendingBytes - item.bytes);
-  if (item.dedupeKey && queuedDedupeEntries.get(item.dedupeKey) === item) {
-    queuedDedupeEntries.delete(item.dedupeKey);
-  }
+  accountRemoved(item);
   compactQueue();
   return item;
 }
@@ -102,10 +182,7 @@ function removeEntry(entry) {
   const index = pending.indexOf(entry, head);
   if (index < 0) return false;
   pending.splice(index, 1);
-  pendingBytes = Math.max(0, pendingBytes - entry.bytes);
-  if (entry.dedupeKey && queuedDedupeEntries.get(entry.dedupeKey) === entry) {
-    queuedDedupeEntries.delete(entry.dedupeKey);
-  }
+  accountRemoved(entry);
   compactQueue();
   return true;
 }
@@ -134,7 +211,12 @@ function bindListeners() {
   process.stdout.once('close', handleTransportClose);
 }
 
+function handleProcessWrite(error) {
+  if (error) handleTransportFailure();
+}
+
 function handleDrain() {
+  writerNeedsDrain = false;
   flushPending();
 }
 
@@ -147,29 +229,40 @@ function handleTransportClose() {
 }
 
 function failAll(reason) {
+  writerNeedsDrain = false;
   while (head < pending.length) {
     const item = removeHead();
     if (!entryStillValid(item)) continue;
+    clearDeliveredState(item);
     callSafely(item.onDropped, reason);
   }
+  deliveredStates.clear();
+  deliveredDedupeKeys.clear();
   unbindListeners();
 }
 
 function scheduleExpiry() {
   clearExpiryTimer();
-  if (head >= pending.length) return;
-  const item = pending[head];
-  const delay = Math.max(0, item.enqueuedAt + item.maxAgeMs - Date.now());
+  let nextExpiry = Infinity;
+  for (let index = head; index < pending.length; index += 1) {
+    const candidate = pending[index];
+    if (!candidate || candidate.durable) continue;
+    nextExpiry = Math.min(nextExpiry, candidate.enqueuedAt + candidate.maxAgeMs);
+  }
+  if (!Number.isFinite(nextExpiry)) return;
+  const delay = Math.max(0, nextExpiry - Date.now());
   expiryTimer = setTimeout(() => {
     expiryTimer = null;
-    while (head < pending.length) {
-      const current = pending[head];
+    const now = Date.now();
+    for (const current of pending.slice(head)) {
+      if (!current || current.durable) continue;
+      if (now - current.enqueuedAt < current.maxAgeMs) continue;
       if (!entryStillValid(current)) {
-        removeHead();
+        removeEntry(current);
         continue;
       }
-      if (Date.now() - current.enqueuedAt < current.maxAgeMs) break;
-      removeHead();
+      removeEntry(current);
+      clearDeliveredState(current);
       callSafely(current.onDropped, 'timeout');
     }
     flushPending();
@@ -186,6 +279,7 @@ function flushPending() {
       const item = pending[head];
       if (!item) break;
       if (!entryStillValid(item)) {
+        clearDeliveredState(item);
         removeHead();
         continue;
       }
@@ -193,12 +287,15 @@ function flushPending() {
       // A synchronous transport failure may clear the queue while tryWrite runs.
       if (pending[head] !== item) continue;
       if (result?.accepted !== false) {
+        recordStateDelivered(item);
+        if (item.rememberDedupe && item.dedupeKey) rememberDeliveredDedupe(item.dedupeKey);
         removeHead();
         callSafely(item.onDelivered);
         continue;
       }
       const reason = result?.reason || 'stream_error';
       if (reason === 'invalid') {
+        clearDeliveredState(item);
         removeHead();
         continue;
       }
@@ -211,12 +308,13 @@ function flushPending() {
         scheduleExpiry();
         return;
       }
+      clearDeliveredState(item);
       removeHead();
       if (entryStillValid(item)) callSafely(item.onDropped, reason);
     }
   } finally {
     flushing = false;
-    if (head >= pending.length) unbindListeners();
+    if (head >= pending.length && !writerNeedsDrain) unbindListeners();
   }
 }
 
@@ -233,6 +331,13 @@ function flushPending() {
  * @param {number} [options.maxAgeMs]
  * @param {boolean} [options.allowRawStdout]
  * @param {() => boolean} [options.isValid] Rechecked before send and delayed callbacks.
+ * @param {boolean} [options.terminal] Use reserved admission for completion receipts.
+ * @param {boolean} [options.durable] Keep through ordinary-queue expiry; uses the durable budget.
+ * @param {string|null} [options.stateKey] Coalesce the latest state per key independently of body retention.
+ * @param {*} [options.stateValue] Serializable state value for stateKey coalescing.
+ * @param {*} [options.terminalStateValue] State value that releases the delivered-state entry.
+ * @param {*} [options.defaultStateValue] Baseline state before any delivery.
+ * @param {boolean} [options.rememberDedupe] Keep dedupeKey after delivery (bounded).
  * @returns {{accepted: boolean, queued?: boolean, duplicate?: boolean, coalesced?: boolean, reason?: string}}
  */
 export function deliverProcessEvent(payload, options = {}) {
@@ -241,7 +346,15 @@ export function deliverProcessEvent(payload, options = {}) {
   const dedupeKey = options.dedupeKey ?? null;
   const allowRawStdout = options.allowRawStdout === true;
   const isValid = typeof options.isValid === 'function' ? options.isValid : null;
-  const maxAgeMs = Number.isFinite(options.maxAgeMs)
+  const stateKey = options.stateKey == null ? null : String(options.stateKey);
+  const hasState = stateKey !== null;
+  const durable = options.durable === true || hasState || options.terminal === true;
+  const hasTerminalStateValue = hasState && Object.hasOwn(options, 'terminalStateValue');
+  const terminal = options.terminal === true || (hasTerminalStateValue
+    && sameStateValue(options.stateValue, options.terminalStateValue));
+  const hasDefaultStateValue = stateCacheComplete && hasState && Object.hasOwn(options, 'defaultStateValue');
+  const rememberDedupe = options.rememberDedupe === true;
+  const maxAgeMs = durable ? Infinity : Number.isFinite(options.maxAgeMs)
     ? Math.max(1, options.maxAgeMs)
     : defaultMaxAgeMs;
 
@@ -258,9 +371,40 @@ export function deliverProcessEvent(payload, options = {}) {
     return { accepted: false, reason: 'invalid' };
   }
 
+  if (hasState) {
+    const queued = queuedStateEntries.get(stateKey) ?? null;
+    if (queued && sameStateValue(queued.stateValue, options.stateValue)) {
+      return { accepted: true, queued: true, duplicate: true };
+    }
+    if (queued) {
+      removeEntry(queued);
+      if (queueCount() === 0 && !writerNeedsDrain) unbindListeners();
+    }
+    const hasDelivered = deliveredStates.has(stateKey);
+    const current = hasDelivered
+      ? deliveredStates.get(stateKey)
+      : (hasDefaultStateValue ? options.defaultStateValue : undefined);
+    if ((hasDelivered || hasDefaultStateValue) && sameStateValue(options.stateValue, current)) {
+      return { accepted: true, queued: false, duplicate: true, coalesced: true };
+    }
+  }
+
+  if (rememberDedupe && dedupeKey && deliveredDedupeKeys.has(dedupeKey)) {
+    return { accepted: true, queued: false, duplicate: true };
+  }
+
   if (queueCount() === 0) {
     const direct = tryWrite(payload, priority, allowRawStdout, isValid);
     if (direct?.accepted !== false) {
+      if (hasState) {
+        recordStateDelivered({
+          stateKey,
+          stateValue: options.stateValue,
+          hasTerminalStateValue,
+          terminalStateValue: options.terminalStateValue,
+        });
+      }
+      if (rememberDedupe && dedupeKey) rememberDeliveredDedupe(dedupeKey);
       callSafely(options.onDelivered);
       return { accepted: true, queued: false };
     }
@@ -268,6 +412,8 @@ export function deliverProcessEvent(payload, options = {}) {
       return { accepted: false, reason: 'invalid' };
     }
     if (direct?.reason === 'closed' || direct?.reason === 'unavailable') {
+      deliveredStates.clear();
+      deliveredDedupeKeys.clear();
       callSafely(options.onDropped, direct.reason);
       return { accepted: false, reason: direct.reason };
     }
@@ -287,23 +433,33 @@ export function deliverProcessEvent(payload, options = {}) {
   }
   if (coalesceKey) {
     const tail = pending[pending.length - 1];
-    if (tail && tail.coalesceKey === coalesceKey && entryStillValid(tail)) {
+    if (!durable && tail && !tail.durable && tail.coalesceKey === coalesceKey && entryStillValid(tail)) {
       const delta = bytes - tail.bytes;
-      if (pendingBytes + delta <= PROCESS_EVENT_MAX_PENDING_BYTES) {
+      if (ordinaryPendingBytes + delta <= PROCESS_EVENT_MAX_PENDING_BYTES) {
         tail.payload = payload;
         tail.bytes = bytes;
         pendingBytes += delta;
+        ordinaryPendingBytes += delta;
         return { accepted: true, queued: true, coalesced: true };
       }
     }
   }
-  if (queueCount() >= PROCESS_EVENT_MAX_PENDING_EVENTS
-      || pendingBytes + bytes > PROCESS_EVENT_MAX_PENDING_BYTES) {
+  if (durable) {
+    const maxEvents = PROCESS_EVENT_MAX_DURABLE_EVENTS + (terminal ? PROCESS_EVENT_TERMINAL_RESERVE_EVENTS : 0);
+    const maxBytes = PROCESS_EVENT_MAX_DURABLE_BYTES + (terminal ? PROCESS_EVENT_TERMINAL_RESERVE_BYTES : 0);
+    if (durablePending >= maxEvents || durablePendingBytes + bytes > maxBytes) {
+      const reason = terminal ? 'terminal_capacity' : 'durable_queue_full';
+      if (terminal) callSafely(fatalDeliveryHandler, new Error('Daemon process terminal delivery capacity exhausted'));
+      callSafely(options.onDropped, reason);
+      return { accepted: false, reason };
+    }
+  } else if (ordinaryPending >= PROCESS_EVENT_MAX_PENDING_EVENTS
+      || ordinaryPendingBytes + bytes > PROCESS_EVENT_MAX_PENDING_BYTES) {
     callSafely(options.onDropped, 'event_queue_full');
     return { accepted: false, reason: 'event_queue_full' };
   }
 
-  pending.push({
+  const entry = {
     payload,
     bytes,
     priority,
@@ -311,13 +467,28 @@ export function deliverProcessEvent(payload, options = {}) {
     dedupeKey,
     allowRawStdout,
     isValid,
+    durable,
     maxAgeMs,
+    stateKey,
+    stateValue: options.stateValue,
+    hasTerminalStateValue,
+    terminalStateValue: options.terminalStateValue,
+    rememberDedupe,
     enqueuedAt: Date.now(),
     onDelivered: options.onDelivered,
     onDropped: options.onDropped,
-  });
+  };
+  pending.push(entry);
   pendingBytes += bytes;
-  if (dedupeKey) queuedDedupeEntries.set(dedupeKey, pending[pending.length - 1]);
+  if (durable) {
+    durablePending += 1;
+    durablePendingBytes += bytes;
+  } else {
+    ordinaryPending += 1;
+    ordinaryPendingBytes += bytes;
+  }
+  if (dedupeKey) queuedDedupeEntries.set(dedupeKey, entry);
+  if (stateKey) queuedStateEntries.set(stateKey, entry);
   bindListeners();
   scheduleExpiry();
   return { accepted: true, queued: true };
@@ -328,6 +499,13 @@ export function getProcessEventQueueStats() {
   return {
     pending: queueCount(),
     pendingBytes,
+    ordinaryPending,
+    ordinaryPendingBytes,
+    durablePending,
+    durablePendingBytes,
+    stateEntries: queuedStateEntries.size,
+    deliveredStates: deliveredStates.size,
+    deliveredDedupe: deliveredDedupeKeys.size,
     listenersBound,
     flushing,
   };
@@ -342,10 +520,19 @@ export function setProcessEventMaxAgeForTests(maxAgeMs) {
 
 /** Test-only cleanup so one test cannot leak queued events into the next. */
 export function resetProcessEventQueueForTests() {
+  writerNeedsDrain = false;
   pending.length = 0;
   head = 0;
   pendingBytes = 0;
+  ordinaryPending = 0;
+  ordinaryPendingBytes = 0;
+  durablePending = 0;
+  durablePendingBytes = 0;
   queuedDedupeEntries = new Map();
+  queuedStateEntries = new Map();
+  deliveredStates = new Map();
+  stateCacheComplete = true;
+  deliveredDedupeKeys = new Map();
   flushing = false;
   defaultMaxAgeMs = PROCESS_EVENT_MAX_AGE_MS;
   unbindListeners();

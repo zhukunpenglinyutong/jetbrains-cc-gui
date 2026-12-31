@@ -14,7 +14,8 @@ and delete through the same shared history UI every other provider uses.
 ## Architecture Highlights
 
 ```text
-Gemini: Java -> GeminiCliBridge (MarkerCliBridge) -> ai-bridge gemini-channel -> agy CLI
+Gemini: Java -> GeminiCliBridge -> dedicated daemon -> persistent-agy-service -> agy acp
+Fallback: daemon or gemini-channel -> message-service -> agy print
 ```
 
 Key boundaries:
@@ -28,7 +29,8 @@ Key boundaries:
 
 ## Tool Surface
 
-agy's tool calls retain their native argument names: the live bridge merges
+agy's tool calls retain their native argument names. ACP reads `args` and
+`rawInput` from tool notifications. The print bridge merges
 `step_update.tool_info.parameters` with complete stored call arguments, and the
 history reader parses stored call arguments as-is. Later sparse events retain
 previously received fields. Database writes can lag behind a tool's DONE event,
@@ -98,7 +100,7 @@ before storing usage on messages.
 | `run_command` | `{CommandLine, Cwd, WaitMsBeforeAsync, toolSummary, NotificationTimeoutSeconds}` | command card (command + summary) |
 | `search_web` | `{Query}` | web-search card |
 | `read_url_content` | `{Url}` | web-fetch card (URL as the summary) |
-| `manage_task` | `{Action: list\|kill\|status\|send_input, TaskId, Input}` | background-task control card — **not** a plan entry |
+| `manage_task` | `{Action: list\|kill\|status\|send_input, TaskId, Input}` | The panel shows live jobs. Chat keeps failures, actions and query receipts when no list is available. |
 | `invoke_subagent`, `manage_subagents` | `{Subagents:[{TypeName, Role, Prompt}]}`, conversation ids | subagent rows |
 
 A plain create is recorded as an addition, including when the file is empty.
@@ -141,11 +143,52 @@ clears it, and pending or failed calls leave the previous list in place. The
 panel maps `done` to completed and preserves `pending`, `in_progress`,
 `skipped`, and `failed` even after the turn settles.
 
-`manage_task` is *not* a todo tool — it lists, kills, reads the status of, or
-writes input to **backgrounded** work (`run_command` past `WaitMsBeforeAsync`,
-crons, timers). It stays a tool card: the print stream only emits
-`init` / `step_update` / `result`, so there is no background-task snapshot to
-drive a list. Adding such a list would need its own stream event.
+### Background tasks
+
+The [CLI task manager](https://antigravity.google/docs/cli/reference/) tracks
+background work such as long commands, timers and recurring jobs.
+`manage_task` operates on these jobs. Keep native calls and results paired in
+the transcript data. Hide pending checks and successful `list` and `status`
+receipts that only repeat the same task IDs and states shown in the live list.
+Keep exit codes, extra output and unmatched receipts available in chat. Always
+show failed calls, `kill` and `send_input` with action labels. Subagent history
+pairs calls with results in the child's own transcript. Leave other providers
+and MCP tools with the same names alone.
+
+When ACP reports a terminal `manage_task` without output, check SQLite again
+after a short delay and at turn end. Keep the call ID and failure flag so a
+delayed explanation appears once under the right action.
+
+The Gemini daemon builds the live list from the conversation database. In agy
+1.6.1, a tool step (132) keeps its `task_details` after completion. Include only
+running (2) and waiting (9) steps. A waiting schedule is not an error in
+history. The panel counts only running jobs as running and shows elapsed time
+since the job moved to the background.
+TaskDetails fields 1, 4, 7 and 8 supply the ID, description, title and time
+moved to the background. Do not forward the log tail or infer execution from
+`WaitMsBeforeAsync`. ACP accepts only calls observed by the owning process,
+even when the initial database read fails. The daemon combines ACP and print
+jobs across working directories for the same session and runtime epoch before
+publishing. Reconnects use both identifiers to restore the list.
+
+ACP checks the database and WAL signature while relevant tools or jobs are
+active, including between prompts. New commands never postpone a scheduled
+check. For late writes after a command or schedule,
+it retries empty or failed reads at intervals of 1, 2, 4 and 8 seconds. It
+rechecks before the five-minute idle cleanup. A running or waiting job keeps
+its ACP process alive. Daemon print mode watches for jobs after a command
+finishes even with thinking disabled. On resume it uses the latest user step
+and the pre-send snapshot to exclude older work. Until it can identify the
+turn boundary it accepts only tool steps observed on the stream. Stream end
+removes only that print turn's jobs.
+
+Each changed list travels as a `task_event` with subtype
+`gemini_background_tasks_changed`. The window checks the provider, session ID
+and runtime epoch. The daemon bridge replays active tasks when the page
+reconnects, including an empty list after idle shutdown. The shared panel is read-only
+for agy because ACP prompt cancellation targets the foreground request.
+A completed job disappears from the panel. The original command stays visible.
+History and standalone print without the daemon do not create a live list.
 
 ## Runtime Ownership
 

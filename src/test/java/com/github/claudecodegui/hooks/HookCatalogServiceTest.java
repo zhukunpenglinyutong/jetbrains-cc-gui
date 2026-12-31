@@ -2,6 +2,7 @@ package com.github.claudecodegui.hooks;
 
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
 import org.junit.Rule;
 import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
@@ -9,6 +10,7 @@ import org.junit.rules.TemporaryFolder;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.List;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
@@ -130,6 +132,164 @@ public class HookCatalogServiceTest {
         assertFalse(codexTomlCapability.has("sourceControlSupported"));
         assertEquals("CODEX_CONFIG_HOOKS_SUPPORTED",
                 codexTomlCapability.get("reasonCode").getAsString());
+    }
+
+    @Test
+    public void scanRedactsNestedExtensionsAndPreservesOtherValuesInOrder() throws Exception {
+        Path home = temporaryFolder.getRoot().toPath();
+        Path settings = Files.createDirectories(home.resolve(".claude")).resolve("settings.json");
+        String original = """
+                {"hooks":{"Stop":[{
+                  "type":"command","command":"echo ready","matcher":"Bash",
+                  "custom":{"mode":"safe","serverApi_Key":{"value":"fixture"},
+                            "steps":[{"REFRESH-TOKEN":["fixture"],"count":17},
+                                     ["Bearer sample-1",false,null,"","label=green"],
+                                     {"note":"password: sample-2; continue"}]},
+                  "enabled":false,"labels":["one","two"],"timeout":2.5,"extra":null
+                }]}}
+                """;
+        Files.writeString(settings, original);
+
+        JsonObject item = new HookCatalogService(home).scan(null).getAsJsonArray("items").get(0).getAsJsonObject();
+
+        JsonObject expected = JsonParser.parseString("""
+                {"custom":{"mode":"safe","serverApi_Key":"<redacted>",
+                           "steps":[{"REFRESH-TOKEN":"<redacted>","count":17},
+                                    ["Bearer <redacted>",false,null,"","label=green"],
+                                    {"note":"password: <redacted>; continue"}]},
+                 "enabled":false,"labels":["one","two"],"timeout":2.5,"extra":null}
+                """).getAsJsonObject();
+        assertEquals(expected.toString(), item.getAsJsonObject("extensions").toString());
+        assertEquals(original, Files.readString(settings));
+    }
+
+    @Test
+    public void claudePreviewRedactsSensitiveJsonFieldsAndPreservesEscapedMetadata() throws Exception {
+        Path home = temporaryFolder.getRoot().toPath();
+        Path settings = Files.createDirectories(home.resolve(".claude")).resolve("settings.json");
+        String original = """
+                {"hooks":{"Stop":[{"type":"command","command":"echo ok",
+                  "custom":{"apiKey":"key-fixture","label":"say \\"hello\\" <&>",
+                            "nested":[{"refresh_token":["array-fixture"],"count":17},null],"extra":null}
+                }]}}
+                """;
+        Files.writeString(settings, original);
+
+        JsonObject item = new HookCatalogService(home).scan(null).getAsJsonArray("items").get(0).getAsJsonObject();
+        String preview = item.get("rawPreview").getAsString();
+
+        assertFalse(preview.contains("fixture"));
+        assertTrue(preview.contains("\"label\":\"say \\\"hello\\\" \\u003c\\u0026\\u003e\""));
+        assertEquals(JsonParser.parseString("""
+                {"type":"command","command":"echo ok",
+                 "custom":{"apiKey":"<redacted>","label":"say \\"hello\\" <&>",
+                           "nested":[{"refresh_token":"<redacted>","count":17},null]}}
+                """), JsonParser.parseString(preview));
+        assertEquals(original, Files.readString(settings));
+    }
+
+    @Test
+    public void codexJsonAndTomlPreviewsRedactSensitiveFieldsAndKeepOtherBytes() throws Exception {
+        Path home = temporaryFolder.getRoot().toPath();
+        Path codex = Files.createDirectories(home.resolve(".codex"));
+        Files.writeString(codex.resolve("config.toml"), """
+                [[hooks.Stop]]
+                hooks = [{ type = "command", command = "echo ready", config = { password = "toml-fixture", count = 3 } }]
+                """);
+        Files.writeString(codex.resolve("hooks.json"), """
+                {"hooks":{"Stop":[{"hooks":[{"type":"command","command":"echo ok",
+                  "data":[{"Authorization":{"value":"json-fixture"},"text":"say \\"hello\\" <&>","extra":null}]
+                }]}]}}
+                """);
+
+        JsonArray items = new HookCatalogService(home).scan(null).getAsJsonArray("items");
+
+        assertEquals(2, items.size());
+        assertEquals("""
+                {"type":"command","command":"echo ready","config":{"password":"<redacted>","count":3}}\
+                """, items.get(0).getAsJsonObject().get("rawPreview").getAsString());
+        assertEquals("""
+                {"type":"command","command":"echo ok","data":[{"Authorization":"<redacted>","text":"say \\"hello\\" <&>","extra":null}]}\
+                """, items.get(1).getAsJsonObject().get("rawPreview").getAsString());
+    }
+
+    @Test
+    public void previewRedactsTextWithinEachJsonStringAndKeepsTokenMetadata() throws Exception {
+        Path home = temporaryFolder.getRoot().toPath();
+        String original = """
+                {"hooks":{"Stop":[{"hooks":[{
+                  "type":"command","command":"echo TOKEN=fixture",
+                  "details":["Bearer\\tfixture==","Bearer fixture==","<redacted>","safe","Bearer <REDACTED>"],
+                  "options":{"max_tokens":123,"tokenizer":"word","accessToken":"fixture"}
+                }]}]}}
+                """;
+        Files.writeString(Files.createDirectories(home.resolve(".claude")).resolve("settings.json"), original);
+        Files.writeString(Files.createDirectories(home.resolve(".codex")).resolve("hooks.json"), original);
+
+        JsonArray items = new HookCatalogService(home).scan(null).getAsJsonArray("items");
+        assertEquals(2, items.size());
+        for (var item : items) {
+            String preview = item.getAsJsonObject().get("rawPreview").getAsString();
+            assertFalse(preview.contains("fixture"));
+            assertEquals(JsonParser.parseString("""
+                    {"type":"command","command":"echo TOKEN=<redacted>",
+                     "details":["Bearer\\t<redacted>","Bearer <redacted>","<redacted>","safe","Bearer <REDACTED>"],
+                     "options":{"max_tokens":123,"tokenizer":"word","accessToken":"<redacted>"}}
+                    """), JsonParser.parseString(preview));
+        }
+        String claude = items.get(0).getAsJsonObject().get("rawPreview").getAsString();
+        assertTrue(claude.contains("TOKEN\\u003d<redacted>\""));
+        assertTrue(claude.contains("\"\\u003credacted\\u003e\",\"safe\""));
+    }
+
+    @Test
+    public void scanPreservesSourceOrderRevisionsAndProviderSpecificPreviewEscaping() throws Exception {
+        Path home = temporaryFolder.newFolder("home").toPath();
+        Path project = temporaryFolder.newFolder("project").toPath();
+        Path settings = Files.createDirectories(home.resolve(".claude")).resolve("settings.json");
+        Path preferences = Files.createDirectories(home.resolve(".codex")).resolve("config.toml");
+        Path hooks = Files.createDirectories(project.resolve(".codex")).resolve("hooks.json");
+        String declarations = """
+                {"hooks":{"Stop":[{"hooks":[
+                  {"type":"command","command":"echo API_KEY=sample-1; Bearer sample-2"}
+                ]}]}}
+                """;
+        Files.writeString(settings, declarations);
+        Files.writeString(preferences, "[features]\nhooks = true\n");
+        Files.writeString(hooks, declarations);
+
+        HookCatalogService service = new HookCatalogService(home);
+        JsonObject catalog = service.scan(project.toString());
+
+        assertEquals(1, catalog.get("schemaVersion").getAsInt());
+        JsonArray sources = catalog.getAsJsonArray("sources");
+        List<Path> expectedPaths = List.of(settings, project.resolve(".claude/settings.json"),
+                project.resolve(".claude/settings.local.json"), preferences, home.resolve(".codex/hooks.json"),
+                project.resolve(".codex/config.toml"), hooks);
+        assertEquals(expectedPaths.size(), sources.size());
+        for (int index = 0; index < expectedPaths.size(); index++) {
+            Path file = expectedPaths.get(index);
+            JsonObject source = sources.get(index).getAsJsonObject();
+            assertEquals(file.toString(), source.get("location").getAsString());
+            assertEquals(Files.exists(file) ? HookSourceRevision.read(file) : "missing",
+                    source.get("revision").getAsString());
+        }
+        JsonArray items = catalog.getAsJsonArray("items");
+        assertEquals(2, items.size());
+        JsonObject claude = items.get(0).getAsJsonObject();
+        JsonObject codex = items.get(1).getAsJsonObject();
+        assertEquals("claude", claude.get("provider").getAsString());
+        assertEquals("codex", codex.get("provider").getAsString());
+        assertEquals(HookSourceRevision.read(settings), claude.get("revision").getAsString());
+        assertEquals(HookSourceRevision.read(hooks), codex.get("revision").getAsString());
+        assertEquals(HookSourceRevision.read(preferences), codex.get("nativeStateRevision").getAsString());
+        String expectedCommand = "echo API_KEY=<redacted>; Bearer <redacted>";
+        String expectedPreview = "{\"type\":\"command\",\"command\":\"" + expectedCommand + "\"}";
+        assertEquals(expectedCommand, claude.get("command").getAsString());
+        assertEquals(expectedCommand, codex.get("command").getAsString());
+        assertEquals(expectedPreview.replace("=", "\\u003d"), claude.get("rawPreview").getAsString());
+        assertEquals(expectedPreview, codex.get("rawPreview").getAsString());
+        assertEquals(catalog, service.scan(project.toString()));
     }
 
     private static JsonObject findItem(JsonArray items, String provider) {

@@ -3,7 +3,7 @@ export const scenarios = {
   sessions: ['title', 'confirm', 'restore', 'repo'],
   alerts: ['ask', 'askSound', 'done', 'doneSound', 'focus', 'quiet'],
   time: ['permission', 'history'],
-  tools: ['diff', 'expand', 'tools', 'batch', 'commit', 'status'],
+  tools: ['selectionToolbar', 'diff', 'expand', 'tools', 'batch', 'commit', 'status'],
   markdown: ['review', 'draft', 'orphan', 'keep', 'reviewKey'],
   appearance: ['wall'],
   model: ['context', 'thinking', 'ultra', 'sandbox', 'fast'],
@@ -32,7 +32,7 @@ export const channelPairs = [
 
 export const withHint = new Set<PreviewId>([
   'files', 'title', 'repo', 'permission', 'history', 'review', 'orphan', 'keep',
-  'expand', 'commit', 'updates', 'remove', 'sandbox', 'ultra', 'context', 'mcp',
+  'selectionToolbar', 'expand', 'commit', 'updates', 'remove', 'sandbox', 'ultra', 'context', 'mcp',
 ]);
 
 export const warnings = new Set<PreviewId>([

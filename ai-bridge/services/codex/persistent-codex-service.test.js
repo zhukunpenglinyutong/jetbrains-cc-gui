@@ -7,11 +7,14 @@ import { join, dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { DaemonOutputWriter } from '../../utils/daemon-output-writer.js';
 import {
+  deliverProcessEvent,
   getProcessEventQueueStats,
   resetProcessEventQueueForTests,
   setProcessEventMaxAgeForTests,
 } from '../../utils/daemon-process-events.js';
 import { CodexAppServerService } from './codex-appserver-service.js';
+import { THREAD_ID as PEER_THREAD_ID, TURN_ID as PEER_TURN_ID } from './testing/codex-stdio-peer.js';
+import { CodexAppServerClient } from './codex-appserver-client.js';
 
 // The persistent service writes process-level NDJSON via
 // process.stdout._originalStdoutWrite when present; install a capture writer
@@ -32,7 +35,10 @@ const testCwd = mkdtempSync(join(tmpdir(), 'codex-daemon-test-'));
 const {
   codexSendPersistent,
   codexExecutePlanPersistent,
+  codexReviewPersistent,
+  codexCompactPersistent,
   codexPreconnectPersistent,
+  codexValidateSupplierPersistent,
   codexUpdateSettingsPersistent,
   codexRespondInteractionPersistent,
   codexSteerPersistent,
@@ -343,6 +349,31 @@ test('rejected plans cannot change the permission mode inherited by partial upda
   await assert.rejects(codexExecutePlanPersistent(request), /offline/);
   await codexUpdateSettingsPersistent({ ...base, settings: { approvalPreset: 'full-access' } });
   assert.equal(update.mock.calls.at(-1).arguments[0].approvalPolicy, 'on-request');
+});
+
+test('Stop during plan verification cancels before the native turn starts', async t => {
+  const data = { channelId: 'plan-stop', cwd: testCwd, codexCommandPrefix: peerCommandPrefix('native-items') };
+  await codexSendPersistent({ ...data, permissionMode: 'plan', message: 'plan a change' },
+    { titleDependencies: { enabled: async () => false } });
+  const plan = codexEvents().find(event => event.kind === 'planUpdated' && event.payload.authoritative);
+  const original = CodexAppServerClient.prototype.request;
+  const entered = Promise.withResolvers();
+  const resume = Promise.withResolvers();
+  const requests = t.mock.method(CodexAppServerClient.prototype, 'request', async function (method, ...args) {
+    if (method === 'thread/turns/list') {
+      entered.resolve();
+      await resume.promise;
+    }
+    return original.call(this, method, ...args);
+  });
+  const execution = codexExecutePlanPersistent({ ...data, threadId: plan.threadId, planItemId: plan.payload.item.id,
+    planText: plan.payload.item.text });
+  await entered.promise;
+  const stop = await codexAbortTurnPersistent(data);
+  resume.resolve();
+  assert.equal((await execution).outcome, 'cancelled');
+  assert.equal(stop.stopped, true);
+  assert.equal(requests.mock.calls.some(call => call.arguments[0] === 'turn/start'), false);
 });
 
 test('settings changed during plan verification cannot be overwritten by the pending execution', async (context) => {
@@ -1701,10 +1732,10 @@ test('a queued interaction request is invalidated when the runtime resets', { ti
   try {
     sending = codexSendPersistent(data, { titleDependencies: { enabled: async () => false } });
     sending.catch(() => {});
-    for (let attempt = 0; attempt < 200 && getProcessEventQueueStats().pending < 1; attempt += 1) {
+    for (let attempt = 0; attempt < 200 && getProcessEventQueueStats().ordinaryPending < 1; attempt += 1) {
       await new Promise(resolve => setTimeout(resolve, 10));
     }
-    assert.equal(getProcessEventQueueStats().pending, 1, 'runtime1 approval is queued');
+    assert.equal(getProcessEventQueueStats().ordinaryPending, 1, 'runtime1 approval is queued');
     await codexResetRuntimePersistent({ ...data, reason: 'test-reset' });
     await sending.catch(() => {});
     buffered = 0;
@@ -1757,10 +1788,10 @@ test('a stale queued interaction timeout cannot cancel a reused rpcId in the new
   try {
     send1 = codexSendPersistent(data, { titleDependencies: { enabled: async () => false } });
     send1.catch(() => {});
-    for (let attempt = 0; attempt < 200 && getProcessEventQueueStats().pending < 1; attempt += 1) {
+    for (let attempt = 0; attempt < 200 && getProcessEventQueueStats().ordinaryPending < 1; attempt += 1) {
       await new Promise(resolve => setTimeout(resolve, 10));
     }
-    assert.equal(getProcessEventQueueStats().pending, 1, 'runtime1 approval is queued');
+    assert.equal(getProcessEventQueueStats().ordinaryPending, 1, 'runtime1 approval is queued');
     await codexResetRuntimePersistent({ ...data, reason: 'test-reset' });
     await send1.catch(() => {});
     send2 = codexSendPersistent({ ...data, clientMessageId: 'cm-reuse-2' },
@@ -1885,3 +1916,511 @@ test('a reset retires a prompt accepted into the writer FIFO before the pipe dra
     resetProcessEventQueueForTests();
   }
 });
+
+test('delivery boundary: a queued fifth history read cannot restart a disposed service',
+  { timeout: 10_000 }, async t => {
+    const data = { channelId: 'history-disposal', cwd: testCwd, threadId: 'th-test-root-0001',
+      codexCommandPrefix: peerCommandPrefix('early-notification') };
+    const ready = Promise.withResolvers();
+    const unblock = Promise.withResolvers();
+    let started = 0;
+    t.mock.method(CodexAppServerService.prototype, 'readOnly', async method => {
+      if (method === 'thread/read') {
+        if (++started === 4) ready.resolve();
+        await unblock.promise;
+        return { thread: { id: data.threadId } };
+      }
+      return { data: [], nextCursor: null };
+    });
+    const results = Promise.allSettled(Array.from({ length: 5 }, () => codexReadHistoryPagePersistent(data)));
+    try {
+      await ready.promise;
+      assert.equal(started, 4);
+      await codexResetRuntimePersistent({ ...data, dispose: true });
+      unblock.resolve();
+      const settled = await results;
+      assert.equal(settled[4].status, 'rejected', 'disposed reads must not run from the old gate');
+      assert.equal(started, 4);
+    } finally {
+      unblock.resolve();
+      await codexResetRuntimePersistent({ ...data, dispose: true });
+    }
+  });
+
+test('delivery boundary: a folded Codex steer receipt survives pressure without a second steer',
+  { timeout: 10_000 }, async t => {
+    const data = { channelId: 'folded-pressure', sessionEpoch: 'epoch-1', cwd: testCwd,
+      codexCommandPrefix: peerCommandPrefix('steer-turn'), message: 'work', clientMessageId: 'folded-test' };
+    const original = process.stdout._safeWriteLine;
+    const events = [];
+    let buffered = 0;
+    const stream = new EventEmitter();
+    stream.write = (line, encoding, callback) => { events.push(JSON.parse(line)); callback?.(); return true; };
+    const writer = new DaemonOutputWriter(stream, { getWritableLength: () => buffered });
+    const steer = t.mock.method(CodexAppServerService.prototype, 'steerActiveTurn');
+    const attempted = Promise.withResolvers();
+    process.stdout._safeWriteLine = (obj, options) => {
+      const result = writer.writeObject(obj, options);
+      if (obj.kind === 'steerResult') attempted.resolve(result);
+      return result;
+    };
+    const sending = codexSendPersistent(data, { titleDependencies: { enabled: async () => false } });
+    try {
+      const started = () => events.find(e => e.kind === 'turnStarted' && e.turnId);
+      for (let i = 0; i < 300 && !started(); i++) await new Promise(resolve => setTimeout(resolve, 10));
+      const turn = started();
+      assert.ok(turn);
+      buffered = 65 * 1024 * 1024;
+      const result = await codexSteerPersistent({ ...data, steerId: 'use-b', message: 'Use B',
+        sessionId: turn.threadId, threadId: turn.threadId, turnId: turn.turnId });
+      assert.equal(result.accepted, true);
+      await Promise.race([attempted.promise, sending]);
+      buffered = 0;
+      process.stdout.emit('drain');
+      assert.equal((await sending).outcome, 'completed');
+      process.stdout.emit('drain');
+      await new Promise(resolve => setImmediate(resolve));
+      assert.equal(steer.mock.callCount(), 1);
+      const receipts = events.filter(e => e.kind === 'steerResult');
+      assert.equal(receipts.length, 1);
+      const receipt = receipts[0];
+      assert.equal(receipt.turnId, turn.turnId);
+      assert.equal(receipt.runtimeGeneration, turn.runtimeGeneration);
+      assert.equal(receipt.payload.steerId, 'use-b');
+      assert.equal(receipt.payload.status, 'folded');
+    } finally {
+      buffered = 0;
+      process.stdout.emit('drain');
+      await codexResetRuntimePersistent({ ...data, dispose: true });
+      await sending.catch(() => {});
+      resetProcessEventQueueForTests();
+      writer.close();
+      if (original === undefined) delete process.stdout._safeWriteLine;
+      else process.stdout._safeWriteLine = original;
+    }
+  });
+
+test('operation lifecycle events survive backpressure in operationQueued to operationDone order',
+  { timeout: 10_000 }, async () => {
+    const data = { channelId: 'operation-order-pressure', sessionEpoch: 'epoch-order', cwd: testCwd,
+      codexCommandPrefix: peerCommandPrefix('delta-burst'), message: 'agent-200',
+      clientMessageId: 'cm-operation-order', permissionMode: 'default' };
+    const events = [];
+    const stream = new EventEmitter();
+    stream.write = (line, encoding, callback) => { events.push(JSON.parse(line)); callback?.(); return true; };
+    let buffered = 65 * 1024 * 1024;
+    const writer = new DaemonOutputWriter(stream, { getWritableLength: () => buffered });
+    const original = process.stdout._safeWriteLine;
+    process.stdout._safeWriteLine = (obj, options) => writer.writeObject(obj, options);
+    try {
+      const result = await codexSendPersistent(data, { titleDependencies: { enabled: async () => false } });
+      assert.equal(result.outcome, 'completed');
+      assert.ok(getProcessEventQueueStats().durablePending >= 3, 'lifecycle events use durable storage');
+      buffered = 0;
+      process.stdout.emit('drain');
+      await new Promise(resolve => setImmediate(resolve));
+      const done = events.find(event => event.kind === 'operationDone'
+        && event.channelId === data.channelId);
+      assert.ok(done);
+      const opId = done.clientOperationId;
+      const lifecycle = events.filter(event => event.clientOperationId === opId
+        && ['operationQueued', 'turnStarted', 'operationDone'].includes(event.kind));
+      assert.deepEqual(lifecycle.map(event => event.kind),
+        ['operationQueued', 'turnStarted', 'operationDone']);
+      process.stdout.emit('drain');
+      await new Promise(resolve => setImmediate(resolve));
+      assert.equal(events.filter(event => event.kind === 'operationDone'
+        && event.clientOperationId === opId).length, 1);
+    } finally {
+      buffered = 0;
+      process.stdout.emit('drain');
+      resetProcessEventQueueForTests();
+      writer.close();
+      if (original === undefined) delete process.stdout._safeWriteLine;
+      else process.stdout._safeWriteLine = original;
+      await codexResetRuntimePersistent({ ...data, dispose: true });
+    }
+  });
+
+test('steer receipts from different runtimes remain isolated when the steer id is reused',
+  { timeout: 15_000 }, async () => {
+    const data = { channelId: 'steer-runtime-isolation', sessionEpoch: 'epoch-1', cwd: testCwd,
+      codexCommandPrefix: peerCommandPrefix('steer-turn'), message: 'work', clientMessageId: 'cm-runtime-1' };
+    const events = [];
+    const stream = new EventEmitter();
+    stream.write = (line, encoding, callback) => { events.push(JSON.parse(line)); callback?.(); return true; };
+    let buffered = 65 * 1024 * 1024;
+    const writer = new DaemonOutputWriter(stream, { getWritableLength: () => buffered });
+    const original = process.stdout._safeWriteLine;
+    process.stdout._safeWriteLine = (obj, options) => writer.writeObject(obj, options);
+    const steer = async () => {
+      const deadline = Date.now() + 5_000;
+      while (Date.now() < deadline) {
+        try {
+          const result = await codexSteerPersistent({ ...data, steerId: 'same-steer', message: 'Use B',
+            sessionId: PEER_THREAD_ID, threadId: PEER_THREAD_ID, turnId: PEER_TURN_ID });
+          if (result.accepted) return result;
+        } catch (error) {
+          if (error?.code !== 'no_active_turn') throw error;
+        }
+        await new Promise(resolve => setTimeout(resolve, 10));
+      }
+      throw new Error('steer was never accepted by an active turn');
+    };
+    let sending = null;
+    try {
+      for (const generation of [1, 2]) {
+        sending = codexSendPersistent({ ...data, clientMessageId: `cm-runtime-${generation}` },
+          { titleDependencies: { enabled: async () => false } });
+        const accepted = await steer();
+        assert.equal(accepted.accepted, true);
+        assert.equal((await sending).outcome, 'completed');
+        assert.ok(getProcessEventQueueStats().durablePending >= generation * 4);
+        if (generation === 1) {
+          await codexResetRuntimePersistent({ ...data, reason: 'runtime-isolation-reset' });
+        }
+      }
+      buffered = 0;
+      process.stdout.emit('drain');
+      process.stdout.emit('drain');
+      await new Promise(resolve => setImmediate(resolve));
+      const deadline = Date.now() + 2_000;
+      while (Date.now() < deadline && events.filter(event => event.kind === 'steerResult').length < 2) {
+        await new Promise(resolve => setTimeout(resolve, 10));
+      }
+      const receipts = events.filter(event => event.kind === 'steerResult'
+        && event.channelId === data.channelId);
+      assert.equal(receipts.length, 2);
+      assert.deepEqual(receipts.map(event => event.runtimeGeneration).sort(), [1, 2]);
+      assert.ok(receipts.every(event => event.payload.steerId === 'same-steer'
+        && event.payload.status === 'folded'));
+      process.stdout.emit('drain');
+      await new Promise(resolve => setImmediate(resolve));
+      assert.equal(events.filter(event => event.kind === 'steerResult'
+        && event.channelId === data.channelId).length, 2);
+    } finally {
+      buffered = 0;
+      process.stdout.emit('drain');
+      await sending?.catch(() => {});
+      await codexResetRuntimePersistent({ ...data, dispose: true });
+      resetProcessEventQueueForTests();
+      writer.close();
+      if (original === undefined) delete process.stdout._safeWriteLine;
+      else process.stdout._safeWriteLine = original;
+    }
+  });
+
+test('a plain reset cancels queued history reads while preserving the registered service',
+  { timeout: 10_000 }, async t => {
+    const data = { channelId: 'history-plain-reset', cwd: testCwd, threadId: 'th-test-root-0001',
+      codexCommandPrefix: peerCommandPrefix('early-notification') };
+    const ready = Promise.withResolvers();
+    const unblock = Promise.withResolvers();
+    let started = 0;
+    t.mock.method(CodexAppServerService.prototype, 'readOnly', async method => {
+      if (method === 'thread/read') {
+        if (++started === 4) ready.resolve();
+        await unblock.promise;
+        return { thread: { id: data.threadId } };
+      }
+      return { data: [], nextCursor: null };
+    });
+    const results = Promise.allSettled(Array.from({ length: 5 }, () => codexReadHistoryPagePersistent(data)));
+    try {
+      await ready.promise;
+      assert.equal(started, 4);
+      await codexResetRuntimePersistent({ ...data, reason: 'plain-reset' });
+      unblock.resolve();
+      const settled = await results;
+      assert.equal(settled[4].status, 'rejected');
+      assert.equal(started, 4);
+      assert.equal(getCodexRuntimeSnapshot().sessionCount, 1, 'plain reset keeps the session service');
+    } finally {
+      unblock.resolve();
+      await codexResetRuntimePersistent({ ...data, dispose: true });
+    }
+  });
+
+test('child environment and privacy scope follow the same frozen or explicit home', async t => {
+  const previous = process.env.CODEX_HOME;
+  const original = CodexAppServerService.prototype.ensureRuntime;
+  let runtime;
+  t.mock.method(CodexAppServerService.prototype, 'ensureRuntime', function (...args) {
+    runtime = this;
+    return original.apply(this, args);
+  });
+  const base = { ...process.env };
+  delete base.CODEX_HOME;
+  process.env.CODEX_HOME = join(testCwd, 'transient');
+  const data = { channelId: 'home-scope', cwd: testCwd, authMode: 'managed',
+    codexCommandPrefix: peerCommandPrefix('early-notification') };
+  try {
+    setCodexPristineBaseEnv(base);
+    await codexPreconnectPersistent(data);
+    assert.equal(runtime.client.env.CODEX_HOME, undefined);
+    assert.equal(runtime.privacyIndex.scope, 'default');
+    const home = join(testCwd, 'frozen');
+    setCodexPristineBaseEnv({ ...base, CODEX_HOME: home });
+    await codexPreconnectPersistent(data);
+    assert.equal(runtime.client.env.CODEX_HOME, home);
+    assert.equal(runtime.privacyIndex.scope, home);
+    const explicit = join(testCwd, 'explicit');
+    await codexPreconnectPersistent({ ...data, codexHome: explicit });
+    assert.equal(runtime.client.env.CODEX_HOME, explicit);
+    assert.equal(runtime.privacyIndex.scope, explicit);
+  } finally {
+    if (previous === undefined) delete process.env.CODEX_HOME;
+    else process.env.CODEX_HOME = previous;
+    setCodexPristineBaseEnv({ ...process.env, CODEX_HOME: join(testCwd, 'native-home') });
+    await codexResetRuntimePersistent({ ...data, dispose: true });
+  }
+});
+
+test('validation rejects unavailable metadata without replacing the existing writer', async t => {
+  const data = { channelId: 'switch-probe', threadId: 'th-test-root-0001', cwd: testCwd,
+    codexCommandPrefix: peerCommandPrefix('early-notification'), model: 'test-model' };
+  await codexPreconnectPersistent(data);
+  const snapshot = getCodexRuntimeSnapshot().sessions[0];
+  const original = CodexAppServerClient.prototype.request;
+  let reads = 0;
+  t.mock.method(CodexAppServerClient.prototype, 'request', function (method, params, options) {
+    if (method === 'thread/read') {
+      reads++;
+      return Promise.resolve({ thread: { id: params.threadId } });
+    }
+    return original.call(this, method, params, options);
+  });
+  assert.deepEqual(await codexValidateSupplierPersistent({ ...data, baseUrl: 'http://127.0.0.1:1/v1' }),
+    { supported: false, errorCode: 'CODEX_PROVIDER_CHECK_FAILED' });
+  assert.equal(reads, 1);
+  assert.equal(getCodexRuntimeSnapshot().sessionCount, 1);
+  assert.equal((await codexCompactPersistent(data)).outcome, 'completed');
+  assert.equal(getCodexRuntimeSnapshot().sessions[0].runtimeGeneration, snapshot.runtimeGeneration);
+});
+
+test('review preserves a child approval during the asynchronous ancestry check', async t => {
+  const data = { channelId: 'review-check', cwd: testCwd, codexCommandPrefix: peerCommandPrefix('child-interaction'),
+    baseUrl: 'http://127.0.0.1:1/v1', model: 'test-model' };
+  const entered = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  const request = CodexAppServerClient.prototype.request;
+  t.mock.method(CodexAppServerClient.prototype, 'request', async function (method, params, options) {
+    if (method === 'thread/read' && params.threadId === 'th-test-child-0002') {
+      entered.resolve();
+      await release.promise;
+    }
+    return request.call(this, method, params, options);
+  });
+  const parent = codexSendPersistent({ ...data, message: 'start child' },
+    { titleDependencies: { enabled: async () => false } });
+  const approvals = () => codexEvents().filter(event => event.kind === 'interactionRequested');
+  try {
+    await entered.promise;
+    assert.equal((await parent).outcome, 'completed');
+    assert.equal(approvals().length, 0);
+    await assert.rejects(codexReviewPersistent(data), { code: 'CODEX_ROUTE_BUSY' });
+  } finally {
+    release.resolve();
+  }
+  for (let i = 0; !approvals().length && i < 200; i++) await new Promise(resolve => setTimeout(resolve, 20));
+  assert.equal(approvals().length, 1);
+  const rpcId = approvals()[0].payload.rpcId;
+  assert.equal((await codexRespondInteractionPersistent({ ...data, rpcId, result: { decision: 'decline' } })).replied, true);
+  assert.equal(getCodexRuntimeSnapshot().sessions[0].runtimeGeneration, 1);
+});
+
+test('review cannot rebuild the runtime while a completed parent still owns a child approval', async () => {
+  const data = { channelId: 'review-child', cwd: testCwd, codexCommandPrefix: peerCommandPrefix('child-interaction'),
+    baseUrl: 'http://127.0.0.1:1/v1', model: 'test-model' };
+  await codexSendPersistent({ ...data, message: 'start child' }, { titleDependencies: { enabled: async () => false } });
+  const request = () => codexEvents().find(event => event.kind === 'interactionRequested');
+  for (let i = 0; !request() && i < 200; i++) await new Promise(resolve => setTimeout(resolve, 20));
+  const rpcId = request().payload.rpcId;
+  await assert.rejects(codexReviewPersistent(data), { code: 'CODEX_ROUTE_BUSY' });
+  assert.equal((await codexRespondInteractionPersistent({ ...data, rpcId, result: { decision: 'decline' } })).replied, true);
+  assert.equal(getCodexRuntimeSnapshot().sessions[0].runtimeGeneration, 1);
+});
+
+for (const shutdown of [false, true]) {
+  test(`${shutdown ? 'shutdown' : 'dispose'} cancels a queued compact during a route rebuild`, async t => {
+    const data = { channelId: 'retire-queue', cwd: testCwd, codexCommandPrefix: peerCommandPrefix('early-notification'),
+      threadId: 'th-test-root-0001', model: 'test-model' };
+    const preconnect = t.mock.method(CodexAppServerService.prototype, 'preconnect');
+    await codexPreconnectPersistent(data);
+    const runtime = preconnect.mock.calls[0].this;
+    const requests = t.mock.method(CodexAppServerClient.prototype, 'request');
+    try {
+      const compact = codexCompactPersistent({ ...data, providerRevision: 'second' });
+      assert.equal(runtime.state, 'draining');
+      assert.equal(runtime.queue.length, 1);
+      if (shutdown) await codexShutdownPersistentRuntimes();
+      else await codexResetRuntimePersistent({ ...data, dispose: true });
+      assert.equal((await compact).outcome, 'cancelled');
+      assert.equal(runtime.runtimeGeneration, 1);
+      assert.equal(runtime.client, null);
+      assert.equal(requests.mock.calls.some(call => call.arguments[0] === 'thread/compact/start'), false);
+      assert.equal(getCodexRuntimeSnapshot().sessionCount, 0);
+    } finally {
+      await runtime.resetRuntime({ reason: 'test-cleanup' });
+    }
+  });
+}
+
+for (const stop of [false, true]) {
+  test(`same-route review ${stop ? 'honors Stop' : 'waits for the catalog'} during initialization`, async t => {
+    const data = { channelId: 'catalog-review', cwd: testCwd, codexCommandPrefix: peerCommandPrefix('early-notification'),
+      threadId: 'th-test-root-0001', baseUrl: 'http://127.0.0.1:1/v1', model: 'test-model' };
+    const original = CodexAppServerClient.prototype.request;
+    let starts = 0;
+    t.mock.method(CodexAppServerClient.prototype, 'request', function (method, params, options) {
+      if (method !== 'review/start') return original.call(this, method, params, options);
+      starts++;
+      const turn = { id: 'review-catalog', status: 'completed' };
+      setImmediate(() => this.emit('notification', { method: 'turn/completed', params: { threadId: params.threadId, turn } }));
+      return Promise.resolve({ turn });
+    });
+    const catalog = codexListModelsPersistent(data);
+    await assert.rejects(codexReviewPersistent({ ...data, providerRevision: 'different' }), { code: 'CODEX_ROUTE_BUSY' });
+    const review = codexReviewPersistent(data);
+    if (stop) await codexAbortTurnPersistent(data);
+    const [models, outcome] = await Promise.all([catalog, review]);
+    assert.equal(models.data[0].model, 'test-model');
+    assert.equal(outcome.outcome, stop ? 'cancelled' : 'completed');
+    assert.equal(starts, stop ? 0 : 1);
+  });
+}
+
+test('review follows the same supplier restart when resume finishes ahead of model/list', async t => {
+  const data = { channelId: 'review-slow-list', cwd: testCwd, codexCommandPrefix: peerCommandPrefix('early-notification'),
+    threadId: 'th-test-root-0001', baseUrl: 'http://127.0.0.1:1/v1', model: 'test-model' };
+  const preconnect = t.mock.method(CodexAppServerService.prototype, 'preconnect');
+  await codexPreconnectPersistent(data);
+  const runtime = preconnect.mock.calls[0].this;
+  const original = CodexAppServerClient.prototype.request;
+  const release = Promise.withResolvers();
+  let starts = 0;
+  t.mock.method(CodexAppServerClient.prototype, 'request', async function (method, params, options) {
+    if (method === 'model/list') await release.promise;
+    if (method !== 'review/start') return original.call(this, method, params, options);
+    starts++;
+    const turn = { id: 'review-after-switch', status: 'completed' };
+    setImmediate(() => this.emit('notification', { method: 'turn/completed', params: { threadId: params.threadId, turn } }));
+    return { turn };
+  });
+  const changed = { ...data, providerRevision: 'next' };
+  const catalog = codexListModelsPersistent(changed);
+  const review = codexReviewPersistent(changed);
+  try {
+    assert.equal(runtime.state, 'draining');
+    await runtime.runtimeRestart;
+    assert.equal(runtime.threadResumes.size, 0);
+    assert.equal(starts, 0);
+  } finally {
+    release.resolve();
+  }
+  await catalog;
+  assert.equal((await review).outcome, 'completed');
+  assert.equal(starts, 1);
+});
+
+test('rejects a supplier change before overwriting the initializing client', async t => {
+  const original = CodexAppServerService.prototype.ensureRuntime;
+  let runtime;
+  t.mock.method(CodexAppServerService.prototype, 'ensureRuntime', function (...args) {
+    runtime = this;
+    return original.apply(this, args);
+  });
+  const data = { channelId: 'startup-route', cwd: testCwd, authMode: 'managed',
+    providerRevision: 'first', codexCommandPrefix: peerCommandPrefix('early-notification') };
+  const started = codexPreconnectPersistent(data);
+  try {
+    await assert.rejects(codexSendPersistent({ ...data, providerRevision: 'second', message: 'blocked' }),
+      { code: 'CODEX_ROUTE_BUSY' });
+    await started;
+    assert.equal(runtime.launchOptions.providerRevision, 'first');
+    assert.equal(runtime.queue.length, 0);
+  } finally {
+    await started;
+    await codexResetRuntimePersistent({ ...data, dispose: true });
+  }
+});
+
+test('a cold native compact uses the resumed model but a new route cannot reuse it', async () => {
+  const data = { channelId: 'cold-compact', cwd: testCwd, authMode: 'managed', threadId: 'th-test-root-0001',
+    providerRevision: 'original', codexCommandPrefix: peerCommandPrefix('early-notification') };
+  try {
+    assert.equal((await codexCompactPersistent(data)).outcome, 'completed');
+    const changed = { ...data, providerRevision: 'changed' };
+    await assert.rejects(codexSendPersistent({ ...changed, message: 'Do not use the old model' }),
+      { code: 'CODEX_SEND_MODEL_REQUIRED' });
+    assert.equal(getCodexRuntimeSnapshot().sessions[0].state, 'ready', 'unconfirmed send preserves the writer');
+    await assert.rejects(codexCompactPersistent(changed), { code: 'CODEX_COMPACT_MODEL_REQUIRED' });
+    assert.equal(getCodexRuntimeSnapshot().sessions[0].state, 'ready', 'unconfirmed compact preserves the writer');
+    assert.equal((await codexCompactPersistent(data)).outcome, 'completed');
+    assert.equal(getCodexRuntimeSnapshot().sessions[0].runtimeGeneration, 1);
+    await assert.rejects(codexSendPersistent({ ...changed, message: 'Still missing a model' }),
+      { code: 'CODEX_SEND_MODEL_REQUIRED' });
+    await assert.rejects(codexCompactPersistent(changed), { code: 'CODEX_COMPACT_MODEL_REQUIRED' });
+  } finally {
+    await codexResetRuntimePersistent({ ...data, dispose: true });
+  }
+});
+
+
+for (const kind of ['operationDone', 'steerResult']) {
+  test(`terminal reserve: ${kind} survives a full durable queue without another command`,
+    { timeout: 10_000 }, async t => {
+      const data = { channelId: 'full-' + kind, sessionEpoch: 'epoch', cwd: testCwd,
+        codexCommandPrefix: peerCommandPrefix('steer-turn'), message: 'work', clientMessageId: 'cm-' + kind };
+      const original = process.stdout._safeWriteLine;
+      const events = [];
+      let buffered = 0;
+      const stream = new EventEmitter();
+      stream.write = (line, encoding, callback) => { events.push(JSON.parse(line)); callback?.(); return true; };
+      const writer = new DaemonOutputWriter(stream, { getWritableLength: () => buffered });
+      const steer = t.mock.method(CodexAppServerService.prototype, 'steerActiveTurn');
+      const started = Promise.withResolvers();
+      process.stdout._safeWriteLine = (obj, options) => {
+        if (obj.kind === 'turnStarted') started.resolve(obj);
+        return writer.writeObject(obj, options);
+      };
+      const sending = codexSendPersistent(data, { titleDependencies: { enabled: async () => false } });
+      try {
+        const turn = await started.promise;
+        buffered = 65 * 1024 * 1024;
+        for (let i = 0; i < 256; i++) {
+          assert.equal(deliverProcessEvent({ type: 'daemon', event: 'filler', i }, { durable: true }).accepted, true);
+        }
+        assert.equal(getProcessEventQueueStats().durablePending, 256);
+        const receipt = await codexSteerPersistent({ ...data, steerId: 'keep-b', message: 'Use B',
+          sessionId: turn.threadId, threadId: turn.threadId, turnId: turn.turnId });
+        assert.equal(receipt.accepted, true);
+        assert.equal((await sending).outcome, 'completed');
+        buffered = 0;
+        process.stdout.emit('drain');
+        process.stdout.emit('drain');
+        await new Promise(resolve => setImmediate(resolve));
+        const delivered = events.filter(e => e.kind === kind && e.channelId === turn.channelId);
+        assert.equal(delivered.length, 1);
+        assert.equal(delivered[0].clientOperationId, turn.clientOperationId);
+        assert.equal(delivered[0].turnId, turn.turnId);
+        assert.equal(delivered[0].runtimeGeneration, turn.runtimeGeneration);
+        assert.equal(steer.mock.callCount(), 1);
+        if (kind === 'steerResult') {
+          assert.equal(delivered[0].payload.status, 'folded');
+          assert.equal(delivered[0].payload.steerId, 'keep-b');
+          assert.ok(events.indexOf(delivered[0]) < events.findIndex(e => e.kind === 'operationDone'));
+        }
+        assert.equal(getProcessEventQueueStats().pending, 0);
+      } finally {
+        buffered = 0;
+        process.stdout.emit('drain');
+        await codexResetRuntimePersistent({ ...data, dispose: true });
+        await sending.catch(() => {});
+        resetProcessEventQueueForTests();
+        writer.close();
+        if (original === undefined) delete process.stdout._safeWriteLine;
+        else process.stdout._safeWriteLine = original;
+      }
+    });
+}

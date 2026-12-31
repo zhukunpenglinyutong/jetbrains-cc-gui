@@ -107,7 +107,7 @@ describe('useInputHistory', () => {
     expect(readStored()).toEqual(['same']);
   });
 
-  it('caps history length to 50 items (keeps newest)', () => {
+  it('skips fragments shorter than three characters and preserves the remaining order', () => {
     const editable = createEditable();
     const { result } = renderHook(() =>
       useInputHistory({
@@ -125,6 +125,22 @@ describe('useInputHistory', () => {
     expect(stored).toHaveLength(50);
     expect(stored[0]).toBe('m10');
     expect(stored[49]).toBe('m59');
+  });
+
+  it('keeps the newest 200 records when adding to a full history', () => {
+    const items = Array.from({ length: 200 }, (_, index) => `message-${index}`);
+    window.localStorage.setItem(STORAGE_KEY, JSON.stringify(items));
+    const editable = createEditable();
+    const { result } = renderHook(() =>
+      useInputHistory({
+        editableRef: { current: editable },
+        getTextContent: () => editable.innerText,
+        handleInput: vi.fn(),
+      })
+    );
+
+    result.current.record('latest');
+    expect(readStored()).toEqual([...items.slice(1), 'latest']);
   });
 
   it('saves and restores draft when navigating history', () => {

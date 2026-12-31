@@ -10,6 +10,7 @@ import com.google.gson.JsonParser;
 import com.intellij.openapi.application.Application;
 import com.intellij.openapi.application.ApplicationManager;
 import com.intellij.openapi.project.Project;
+import org.junit.Assume;
 import org.junit.Rule;
 import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
@@ -149,6 +150,24 @@ public class EditableDiffHandlerTest {
                 """).getAsJsonArray();
         assertEquals("first old\nthird old", EditableDiffHandler.joinRecordedText(operations, "oldString"));
         assertEquals("first new\nsecond new", EditableDiffHandler.joinRecordedText(operations, "newString"));
+    }
+
+    @Test
+    public void showsOnlyRecordedEditsForLiteralBackslashesOnPosix() {
+        Assume.assumeTrue(java.io.File.separatorChar == '/');
+        List<String> shown = new ArrayList<>();
+        EditableDiffHandler handler = new EditableDiffHandler(null, new Gson(), null, null) {
+            @Override
+            void showRecordedEdits(String filePath, JsonArray operations, String refusal) {
+                shown.add(filePath);
+            }
+        };
+        String path = "/project/dir\\name.ts";
+        JsonArray operations = JsonParser.parseString("""
+                [{"fileChangeKind":"add","oldString":"","newString":"created"}]
+                """).getAsJsonArray();
+        handler.showEditableDiff(path, path, operations, "A", true, new JsonObject());
+        assertEquals(List.of(path), shown);
     }
 
     /** A change outside the project opens read-only, because its diff has no write boundary to apply against. */

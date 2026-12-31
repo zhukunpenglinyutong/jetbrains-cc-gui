@@ -32,6 +32,12 @@ test.beforeEach(async ({ page }, info) => {
       if (message === 'get_dsh_status') {
         queueMicrotask(() => window.updateDshStatus?.(JSON.stringify({ success: true, installed: true, hostRunning: false })));
       }
+      if (message === 'set_selection_floating_toolbar:true' || message === 'set_selection_floating_toolbar:false') {
+        sessionStorage.setItem('fixtureToolbar', message.split(':')[1]);
+      }
+      if (message === 'get_selection_floating_toolbar:' || message.startsWith('set_selection_floating_toolbar:')) {
+        queueMicrotask(() => window.onSelectionFloatingToolbarChanged?.(sessionStorage.getItem('fixtureToolbar') === 'true'));
+      }
       // Background catalog reads and the chat queue's bind retry run independently.
       if (!message.startsWith('get_') && !message.startsWith('heartbeat:') && !message.startsWith('queue_recovery:{"action":"bind"')) {
         sessionStorage.setItem('bridgeWrites', (sessionStorage.getItem('bridgeWrites') ?? '') + message);
@@ -58,6 +64,35 @@ test('settings opens on Appearance', async ({ page }) => {
   await openSettings(page, 400);
   await expect(page.locator('[data-basic-tab=appearance]')).toHaveAttribute('aria-pressed', 'true');
   await expect(page.getByText(zh.settings.basic.theme.label, { exact: true })).toBeVisible();
+});
+
+test('selection toolbar is searchable, persists in Behavior and follows the IDE menu', async ({ page }, info) => {
+  await openSettings(page, 400);
+  await page.keyboard.press('Control+k');
+  await page.getByRole('searchbox').fill('悬浮弹窗');
+  const row = page.locator('[data-setting=selectionToolbar]');
+  const toggle = row.getByRole('checkbox', { name: zh.preview.selectionToolbar.name });
+  await expect(toggle).toBeEnabled();
+  await expect(toggle).not.toBeChecked();
+  await row.locator('label').click();
+  await expect(toggle).toBeChecked();
+  expect((await snapshot(page)).writes).toContain('set_selection_floating_toolbar:true');
+
+  await openBehavior(page, 400);
+  await expect(toggle).toBeChecked();
+  await page.evaluate(() => {
+    sessionStorage.setItem('fixtureToolbar', 'false');
+    window.onSelectionFloatingToolbarChanged?.(false);
+  });
+  await expect(toggle).not.toBeChecked();
+  expect((await snapshot(page)).writes).not.toContain('set_selection_floating_toolbar:false');
+  await row.evaluate(el => el.scrollIntoView({ block: 'center' }));
+  await page.screenshot({ path: info.outputPath('selection-toolbar.png') });
+  await row.locator('[data-preview]').click();
+  await expect(page.locator('dialog .sp-selection-toolbar')).toBeVisible();
+  await page.screenshot({ path: info.outputPath('selection-toolbar-preview.png') });
+  await page.keyboard.press('Escape');
+  await expect(toggle).not.toBeChecked();
 });
 
 test('the cross closes both empty and populated searches and restores the current tab', async ({ page }) => {

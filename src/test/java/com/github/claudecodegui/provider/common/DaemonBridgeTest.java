@@ -10,9 +10,12 @@ import java.io.OutputStream;
 import java.io.PipedInputStream;
 import java.io.PipedOutputStream;
 import java.nio.charset.StandardCharsets;
+import java.util.HashSet;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
+import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -20,6 +23,7 @@ import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertThrows;
@@ -83,6 +87,77 @@ public class DaemonBridgeTest {
         } finally {
             bridge.stop();
         }
+    }
+
+    /** A reloaded page recovers only its own jobs and loses them with the daemon. */
+    @Test
+    public void geminiTasksReplayBySessionAndEpochAndClearOnStop() throws Exception {
+        ControlledProcess process = new ControlledProcess(73);
+        process.emitReady();
+        DaemonBridge bridge = new DaemonBridge(null, null, null, new MutableTimeSource(0, nanos(0)),
+                () -> process, new DaemonBridge.DaemonLifecycleHooks() { });
+        var events = new LinkedBlockingQueue<JsonObject>();
+        bridge.addEventListener((event, data) -> {
+            if ("task_event".equals(event)) {
+                events.add(data);
+            }
+        });
+        try {
+            assertTrue(bridge.start());
+            String snapshot = """
+                    {"type":"daemon","event":"task_event","sessionId":"%1$s","runtimeSessionEpoch":"e","taskEvent":\
+                    {"subtype":"gemini_background_tasks_changed","session_id":"%1$s","tasks":%2$s}}
+                    """.strip();
+            String running = snapshot.formatted("s", "[{\"task_id\":\"job\"}]");
+            process.emitLine(running);
+            JsonObject live = events.poll(2, TimeUnit.SECONDS);
+            assertEquals(1, live.getAsJsonObject("taskEvent").getAsJsonArray("tasks").size());
+            bridge.replayGeminiBackgroundTasks("s", "old");
+            assertTrue(events.remove().getAsJsonObject("taskEvent").getAsJsonArray("tasks").isEmpty());
+            bridge.replayGeminiBackgroundTasks("other", "e");
+            JsonObject wrongSession = events.remove();
+            assertEquals("other", wrongSession.get("sessionId").getAsString());
+            assertTrue(wrongSession.getAsJsonObject("taskEvent").getAsJsonArray("tasks").isEmpty());
+            bridge.replayGeminiBackgroundTasks("s", "e");
+            assertEquals(live, events.remove());
+
+            process.emitLine("""
+                    {"type":"daemon","event":"task_event","runtimeSessionEpoch":"no-session","taskEvent":\
+                    {"subtype":"gemini_background_tasks_changed","tasks":[{"task_id":"job"}]}}
+                    """.strip());
+            assertNotNull(events.poll(2, TimeUnit.SECONDS));
+            bridge.replayGeminiBackgroundTasks("s", "no-session");
+            assertTrue(events.remove().getAsJsonObject("taskEvent").getAsJsonArray("tasks").isEmpty());
+
+            // A second working directory can start a new session in the same epoch.
+            process.emitLine(snapshot.formatted("new", "[{\"task_id\":\"another-job\"}]"));
+            JsonObject next = events.poll(2, TimeUnit.SECONDS);
+            assertNotNull(next);
+            bridge.replayGeminiBackgroundTasks("s", "e");
+            assertEquals(live, events.remove());
+
+            process.emitLine(snapshot.formatted("s", "[]"));
+            JsonObject finished = events.poll(2, TimeUnit.SECONDS);
+            bridge.replayGeminiBackgroundTasks("s", "e");
+            assertEquals(finished.get("taskEvent"), events.remove().get("taskEvent"));
+            bridge.replayGeminiBackgroundTasks("new", "e");
+            assertEquals(next, events.remove());
+            process.emitLine(running);
+            assertEquals(live, events.poll(2, TimeUnit.SECONDS));
+        } finally {
+            bridge.stop();
+        }
+        assertEquals(2, events.size());
+        Set<String> clearedSessions = new HashSet<>();
+        for (JsonObject cleared : events) {
+            String sessionId = cleared.get("sessionId").getAsString();
+            JsonObject taskEvent = cleared.getAsJsonObject("taskEvent");
+            assertEquals("e", cleared.get("runtimeSessionEpoch").getAsString());
+            assertEquals(sessionId, taskEvent.get("session_id").getAsString());
+            assertTrue(taskEvent.getAsJsonArray("tasks").isEmpty());
+            clearedSessions.add(sessionId);
+        }
+        assertEquals(Set.of("s", "new"), clearedSessions);
     }
 
     /** Verifies that an idle daemon beyond the base timeout is considered stale. */
@@ -479,6 +554,48 @@ public class DaemonBridgeTest {
         }
     }
 
+    /** A page can miss the final task event and reconnect after idle retirement. */
+    @Test
+    public void geminiReplayClearsRetiredTasksAndUsesReplacementGeneration() throws Exception {
+        ControlledProcess first = new ControlledProcess(201);
+        ControlledProcess second = new ControlledProcess(202);
+        first.emitReady();
+        second.emitReady();
+        AtomicInteger launches = new AtomicInteger();
+        DaemonBridge bridge = new DaemonBridge(null, null, null, new MutableTimeSource(0, nanos(0)),
+                () -> launches.getAndIncrement() == 0 ? first : second, null);
+        var events = new LinkedBlockingQueue<JsonObject>();
+        bridge.addEventListener((event, data) -> {
+            if ("task_event".equals(event)) {
+                events.add(data);
+            }
+        });
+        try {
+            assertTrue(bridge.start());
+            first.emitIdleShutdownRequest(7);
+            awaitStdinContains(first, "\"method\":\"idle_shutdown_ack\"");
+            first.exit();
+            bridge.replayGeminiBackgroundTasks("s", "e");
+            JsonObject empty = events.remove();
+            assertEquals("s", empty.get("sessionId").getAsString());
+            assertEquals("e", empty.get("runtimeSessionEpoch").getAsString());
+            assertTrue(empty.getAsJsonObject("taskEvent").getAsJsonArray("tasks").isEmpty());
+            assertEquals(1, launches.get());
+
+            assertTrue(bridge.ensureRunning());
+            second.emitLine("""
+                    {"type":"daemon","event":"task_event","sessionId":"s","runtimeSessionEpoch":"e","taskEvent":\
+                    {"subtype":"gemini_background_tasks_changed","session_id":"s","tasks":[{"task_id":"remaining"}]}}
+                    """.strip());
+            JsonObject live = events.poll(2, TimeUnit.SECONDS);
+            assertNotNull(live);
+            bridge.replayGeminiBackgroundTasks("s", "e");
+            assertEquals(live, events.remove());
+        } finally {
+            bridge.stop();
+        }
+    }
+
     /** An idle exit is owned by Java and the next command starts a new daemon. */
     @Test
     public void idleShutdownDoesNotAutoRestartAndNextCommandStartsOnDemand() throws Exception {
@@ -562,7 +679,7 @@ public class DaemonBridgeTest {
         try {
             assertTrue(bridge.start());
             AtomicReference<String> error = new AtomicReference<>();
-            AtomicReference<Boolean> completion = new AtomicReference<>();
+            CompletableFuture<Boolean> completion = new CompletableFuture<>();
             DaemonBridge.DaemonOutputCallback callback = new DaemonBridge.DaemonOutputCallback() {
                 @Override
                 public void onLine(String line) {
@@ -579,7 +696,7 @@ public class DaemonBridgeTest {
 
                 @Override
                 public void onComplete(boolean success) {
-                    completion.set(success);
+                    completion.complete(success);
                 }
             };
             CompletableFuture<Boolean> request = bridge.sendCommand(
@@ -592,8 +709,50 @@ public class DaemonBridgeTest {
             ExecutionException failure = assertThrows(ExecutionException.class,
                     () -> request.get(2, TimeUnit.SECONDS));
             assertTrue(failure.getCause().getMessage().contains("Response exceeds the daemon output size limit."));
+            assertEquals(Boolean.FALSE, completion.get(2, TimeUnit.SECONDS));
             assertEquals("Response exceeds the daemon output size limit.", error.get());
-            assertEquals(Boolean.FALSE, completion.get());
+        } finally {
+            bridge.stop();
+        }
+    }
+
+    /** A real output failure on an interrupted turn must not be hidden by aborted:true. */
+    @Test
+    public void interruptedOutputFailureWithoutAbortedSurfacesAsError() throws Exception {
+        ControlledProcess process = new ControlledProcess(207);
+        process.emitReady();
+        DaemonBridge bridge = new DaemonBridge(
+                null, null, null,
+                new MutableTimeSource(0, nanos(0)),
+                () -> process,
+                null);
+
+        try {
+            assertTrue(bridge.start());
+            AtomicReference<String> error = new AtomicReference<>();
+            AtomicBoolean aborted = new AtomicBoolean(false);
+            CompletableFuture<Boolean> completion = new CompletableFuture<>();
+            DaemonBridge.DaemonOutputCallback callback = new DaemonBridge.DaemonOutputCallback() {
+                @Override public void onLine(String line) { }
+                @Override public void onStderr(String text) { }
+                @Override public void onError(String message) { error.set(message); }
+                @Override public void onAbort() { aborted.set(true); }
+                @Override public void onComplete(boolean success) { completion.complete(success); }
+            };
+            CompletableFuture<Boolean> request = bridge.sendCommand(
+                    "codex.send", new JsonObject(), callback);
+            awaitStdinContains(process, "codex.send");
+            process.emitLine("{\"id\":\"1\",\"done\":true,\"success\":false,"
+                    + "\"code\":\"OUTPUT_BACKPRESSURE\","
+                    + "\"error\":\"Daemon output could not be delivered because the output queue is full.\","
+                    + "\"result\":{\"outcome\":\"interrupted\"}}");
+
+            ExecutionException failure = assertThrows(ExecutionException.class,
+                    () -> request.get(2, TimeUnit.SECONDS));
+            assertTrue(failure.getCause().getMessage().contains("output queue is full"));
+            assertEquals(Boolean.FALSE, completion.get(2, TimeUnit.SECONDS));
+            assertFalse(aborted.get());
+            assertEquals("Daemon output could not be delivered because the output queue is full.", error.get());
         } finally {
             bridge.stop();
         }

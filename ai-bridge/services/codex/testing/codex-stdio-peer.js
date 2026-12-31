@@ -1071,6 +1071,74 @@ export const SCENARIOS = {
     },
   },
 
+  'delivery-boundaries': {
+    async onTurnStart(params, ctx) {
+      const mode = params.input?.[0]?.text;
+      const turnId = 'delivery-turn';
+      const itemId = 'delivery-answer';
+      const scope = { threadId: THREAD_ID, turnId };
+      const bind = () => {
+        ctx.reply(ctx.currentId, { turn: { id: turnId, status: 'inProgress' } });
+        ctx.notify({ method: 'turn/started', params: { threadId: THREAD_ID, turn: { id: turnId, status: 'inProgress' } } });
+      };
+      const item = (method, body) => ctx.notify({ method, params: { ...scope,
+        item: { id: itemId, type: 'agentMessage', ...body } } });
+      const deltas = identity => {
+        for (const delta of ['first', ' tail']) {
+          ctx.notify({ method: 'item/agentMessage/delta', params: { ...identity, itemId, delta } });
+        }
+      };
+      if (mode.startsWith('late-bind')) {
+        deltas({ threadId: THREAD_ID });
+        bind();
+        item('item/completed', { text: mode === 'late-bind-empty' ? '' : 'correct' });
+      } else {
+        bind();
+        if (mode === 'authoritative-correction') {
+          item('item/completed', { text: 'z'.repeat(9 * 1024 * 1024) });
+          item('item/completed', { text: 'small correction' });
+          ctx.notify(turnCompleted(turnId));
+          return;
+        }
+        if (mode === 'interrupted-rejected-final') {
+          item('item/completed', { text: 'z'.repeat(9 * 1024 * 1024) });
+          item('item/updated', { text: 'late draft' });
+          ctx.notify(turnCompleted(turnId, 'interrupted'));
+          return;
+        }
+        if (mode === 'placeholder') {
+          deltas(scope);
+          item('item/updated', { content: [] });
+          ctx.notify(turnCompleted(turnId, 'interrupted'));
+          return;
+        }
+        if (mode === 'rejected-final') {
+          item('item/completed', { text: 'z'.repeat(9 * 1024 * 1024) });
+          item('item/updated', { text: 'late draft' });
+        } else if (mode === 'item-cap') {
+          for (let i = 0; i < 101_000; i++) {
+            ctx.notify({ method: 'turn/diff/updated', params: { ...scope, diff: 'x' } });
+          }
+          item('item/completed', { text: 'small answer' });
+        } else if (mode === 'byte-cap') {
+          item('item/completed', { text: 'small answer' });
+          const delta = 'x'.repeat(256 * 1024);
+          for (let i = 0; i < 270; i++) {
+            ctx.notify({ method: 'item/commandExecution/outputDelta', params: { ...scope, itemId: 'tool', delta } });
+          }
+          // Fill the remaining space below a full chunk with progressively smaller records.
+          for (let size = delta.length / 2; size >= 1; size /= 2) {
+            ctx.notify({ method: 'item/commandExecution/outputDelta', params: { ...scope, itemId: 'tool', delta: delta.slice(0, size) } });
+          }
+          for (let i = 0; i < 8; i++) {
+            ctx.notify({ method: 'turn/diff/updated', params: { ...scope, diff: 'x' } });
+          }
+        }
+      }
+      ctx.notify(turnCompleted(turnId));
+    },
+  },
+
   /** Creates stdout backlog, then asks for approval before finishing the turn. */
   'stalled-approval': {
     async onTurnStart(_params, ctx) {

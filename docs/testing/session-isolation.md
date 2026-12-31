@@ -12,6 +12,7 @@ account is required.
 | Opening another conversation | Clear and completion can arrive in either order. The newest numbered history wins across all 120 permutations of those callbacks, an outgoing snapshot, a preview and the final snapshot. | [Controller](../../webview/src/useAppChatController.test.tsx) |
 | Retrying a slow switch | If the new request succeeds, only entries queued for its token survive the clear. The regression uses identical prompts with distinct attachments and delivers the earlier request's callbacks late. | [Controller](../../webview/src/useAppChatController.test.tsx) |
 | Switching before a stream starts | An accepted clear cancels the pending send identifier and its loading resync timer. A refused switch leaves both with the original thread. | [Controller](../../webview/src/useAppChatController.test.tsx), [reset](../../webview/src/hooks/windowCallbacks/sessionTransition.ts) |
+| Clearing a misaligned transcript | A queued replay request retires with its transcript. A later transcript can request its own replay without waiting for the old response. | [Dispatch](../../webview/src/hooks/windowCallbacks/registerCallbacks/messageCallbacks.dispatch.test.ts) |
 | A history read returns late | Returning to the same ID after a provider or runtime change cannot revive an old read. A missing file cannot erase a new prompt, streamed text, thinking or a newly identified tool call. | [History reads](../../src/test/java/com/github/claudecodegui/session/SessionMessageOrchestratorTest.java) |
 | Loading older Codex turns | A prepend can coexist with a new turn. A cursor reset requires the same idle turn. An incomplete transfer leaves the visible transcript and cursor available for retry. | [IDE](../../src/test/java/com/github/claudecodegui/handler/history/HistoryMessageInjectorTest.java), [WebView](../../webview/src/hooks/useWindowCallbacks.test.ts) |
 | Stopping and sending again | A previous turn's numbered end, final snapshot, tail or queued render cannot finish or overwrite the new turn. Same-sequence corrections are valid within a turn. | [Streaming](../../webview/src/hooks/windowCallbacks/registerCallbacks/streamingCallbacks.test.ts), [Codex](../../webview/src/hooks/windowCallbacks/registerCallbacks/codexSnapshots.test.ts) |
@@ -32,6 +33,28 @@ npm run prebuild
 ./node_modules/.bin/vitest run src/useAppChatController.test.tsx src/hooks/useWindowCallbacks.test.ts src/hooks/windowCallbacks/
 ./node_modules/.bin/playwright test e2e/chat-input.spec.ts -g 'keeps reordered history|Codex retries an incomplete history page'
 ```
+
+## Windows tab switching and draft recovery
+
+Use a local Windows IDE with windowed JCEF. The browser tests cannot observe
+whether Windows actually shows the native child after a tab switch.
+
+1. Leave distinct unsent text in two tabs. Keep one tab in the background for
+   several minutes while another chat streams. Switch back, then switch rapidly
+   between tabs. Each tab should show its own input and transcript without a
+   reload, focus change to a background tab or duplicate send.
+2. Keep the tabs open and restart the IDE. Open a different project first,
+   then the original project. Verify that each draft returns to its original
+   tab, including a tab with no messages. Repeat with a detached chat.
+3. Clear one draft and explicitly close another tab. Restart again. Neither
+   draft should appear in a new tab or in a tab showing the same history.
+4. If the view remains blank, record the switch time and correlate
+   `WebviewSurface` and `WebviewWatchdog` entries by `windowId` in `idea.log`.
+   Omit prompt contents when sharing diagnostics.
+
+Text stays in the client cache for up to seven days, subject to the 32-entry
+limit. Project tab state stores the draft identifier. This check covers text
+only. Image handoff during a page recovery has its own short-lived ticket.
 
 ## Limits of the checks
 

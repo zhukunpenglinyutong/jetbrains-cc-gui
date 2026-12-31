@@ -62,7 +62,8 @@ export function parseCodexCommand(text: string): CodexCommand | null {
 
 /** These commands do not submit a model turn with the selected reasoning effort. */
 export function isCodexEffortIndependentCommand(command: CodexCommand | null): boolean {
-  return !!command && (['new', 'resume', 'compact', 'review', 'diff', 'approvals'].includes(command.kind)
+  return !!command && (['new', 'resume', 'diff', 'approvals'].includes(command.kind)
+    || (command.kind === 'compact' || command.kind === 'review') && command.hasArguments
     || command.kind === 'plan' && !command.body
     || ['/context', '/plugin', '/plugins'].includes(command.command));
 }

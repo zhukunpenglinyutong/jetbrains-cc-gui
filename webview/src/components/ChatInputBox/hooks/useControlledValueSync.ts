@@ -1,5 +1,6 @@
-import { useEffect } from 'react';
+import { useContext, useEffect, useRef } from 'react';
 import type { MutableRefObject } from 'react';
+import { RecoveredAttachments } from './useAttachmentPersistence.js';
 
 export interface UseControlledValueSyncOptions {
   value: string | undefined;
@@ -26,7 +27,7 @@ export interface UseControlledValueSyncOptions {
  * Only updates when:
  * - `value` is provided (controlled mode)
  * - Not currently in IME composition
- * - The editable element does NOT have focus (user is not actively typing)
+ * - The editor is unfocused, or a recovery still matches the exact text captured before merging
  * - External value differs from current DOM content
  *
  * When the element has focus, the DOM is the source of truth and the `value` prop
@@ -45,22 +46,34 @@ export function useControlledValueSync({
   invalidateImagePastes,
   renderTags,
 }: UseControlledValueSyncOptions): void {
+  const recovered = useContext(RecoveredAttachments);
+  const mounted = useRef(false);
   useEffect(() => {
+    const initial = !mounted.current;
+    mounted.current = true;
+    // Consume once, including when a newer keystroke or IME composition wins.
+    const merge = recovered?.text;
+    if (merge && recovered) recovered.text = undefined;
     if (value === undefined) return;
     if (!editableRef.current) return;
     if (isComposingRef.current) return;
 
-    // Skip sync while the user is focused on the editable element.
-    // The DOM content is ahead of the `value` prop due to debounced onInput,
-    // so overwriting innerText here would lose the most recent keystrokes.
-    if (document.activeElement === editableRef.current) return;
+    // Ordinary controlled values may lag behind local typing. Only a handoff
+    // that synchronously flushed this editor can replace text while focused.
+    const focused = document.activeElement === editableRef.current;
+    const restoring = merge?.after === value;
+    if (focused && !restoring) return;
 
     invalidateCache();
     const currentText = getTextContent();
+    // Typing followed by blur can race the effect. Only a newly mounted,
+    // still empty editor has no earlier draft to compare with the capture.
+    if (restoring && currentText !== merge.before && !(initial && !focused && !currentText)) return;
 
     if (currentText !== value) {
       // A queued draft must not overwrite the external replacement.
-      invalidateImagePastes?.();
+      // A recovery continues the same draft, including pastes requested after capture.
+      if (!restoring) invalidateImagePastes?.();
       cancelPendingInput();
       editableRef.current.innerText = value;
       setHasContent(!!value.trim());
@@ -83,6 +96,7 @@ export function useControlledValueSync({
       invalidateCache();
     }
   }, [
+    recovered,
     value,
     editableRef,
     isComposingRef,

@@ -21,6 +21,8 @@ import {
 
 let cachedQueryFn = null;
 const FOLLOW_UP_ACTIVITY_EVENT = 'claude_follow_up_activity';
+const MAX_PENDING_INTER_TURN_EVENTS = 256;
+const MAX_PENDING_INTER_TURN_BYTES = 8 * 1024 * 1024;
 
 // Registered by persistent-query-service to avoid importing steer-service in a cycle.
 let steerObserver = null;
@@ -49,7 +51,13 @@ import { claudeCliSdkOptions } from '../../utils/claude-cli-path.js';
 function processEventDeliveryOptions(event, sessionId, payload) {
   const epoch = payload?.runtimeSessionEpoch ?? '';
   const options = { priority: 'control' };
-  if (event === 'session_updated' || event === 'claude_follow_up_activity') {
+  if (event === FOLLOW_UP_ACTIVITY_EVENT && sessionId) {
+    options.durable = true;
+    options.stateKey = `${event}:${sessionId}:${epoch}`;
+    options.stateValue = payload?.active === true;
+    options.defaultStateValue = false;
+    options.terminalStateValue = false;
+  } else if (event === 'session_updated' || event === FOLLOW_UP_ACTIVITY_EVENT) {
     options.coalesceKey = `${event}:${sessionId ?? ''}:${epoch}`;
   }
   if (event === 'steer_result') {
@@ -180,6 +188,37 @@ function flushSteerReceipts(runtime) {
 }
 
 /** Deliver follow-up events in transcript order, independently of the daemon request ID. */
+function pendingInterTurnBytes(event, details) {
+  try {
+    return Buffer.byteLength(JSON.stringify({ event, details }), 'utf8');
+  } catch {
+    return 0;
+  }
+}
+
+function enqueuePendingInterTurnEvent(runtime, event, details) {
+  const pending = (runtime.pendingInterTurnEvents ||= []);
+  const entry = { event, details, bytes: pendingInterTurnBytes(event, details) };
+  if (entry.bytes > MAX_PENDING_INTER_TURN_BYTES) return false;
+  pending.push(entry);
+  let bytes = (runtime.pendingInterTurnBytes ?? 0) + entry.bytes;
+  while (pending.length > MAX_PENDING_INTER_TURN_EVENTS || bytes > MAX_PENDING_INTER_TURN_BYTES) {
+    let dropIndex = -1;
+    for (let index = 0; index < pending.length - 1; index += 1) {
+      if (pending[index].event !== FOLLOW_UP_ACTIVITY_EVENT) {
+        dropIndex = index;
+        break;
+      }
+    }
+    if (dropIndex < 0 && pending.length > 1) dropIndex = 0;
+    if (dropIndex < 0) break;
+    const [removed] = pending.splice(dropIndex, 1);
+    bytes = Math.max(0, bytes - (removed.bytes ?? 0));
+  }
+  runtime.pendingInterTurnBytes = bytes;
+  return true;
+}
+
 function emitInterTurnOutput(runtime, event, payload = {}) {
   const details = { ...payload, runtimeSessionEpoch: runtime.runtimeSessionEpoch };
   const pending = runtime.pendingInterTurnEvents;
@@ -187,11 +226,16 @@ function emitInterTurnOutput(runtime, event, payload = {}) {
   // Bodies and terminals wait for the foreground output to finish so Java can
   // append them after the reply. Keep the same order if the session is still anonymous.
   const startsActivity = event === FOLLOW_UP_ACTIVITY_EVENT && payload.active;
-  if (pending?.length || (runtime.turnSink?.resultQueued && !(startsActivity && runtime.sessionId))) {
-    (runtime.pendingInterTurnEvents ||= []).push({ event, details });
+  const bufferAnonymousActivity = !runtime.sessionId && event === FOLLOW_UP_ACTIVITY_EVENT;
+  if (pending?.length || bufferAnonymousActivity
+      || (runtime.turnSink?.resultQueued && !(startsActivity && runtime.sessionId))) {
+    return enqueuePendingInterTurnEvent(runtime, event, details)
+      ? { accepted: true, queued: true, buffered: true }
+      : { accepted: false, reason: 'inter_turn_queue_full' };
   } else if (runtime.sessionId) {
-    emitDaemonEvent(event, runtime.sessionId, details);
+    return emitDaemonEvent(event, runtime.sessionId, details);
   }
+  return { accepted: true, queued: false, discarded: true };
 }
 
 /** Release buffered follow-up output after the foreground send's terminal markers. */
@@ -202,18 +246,35 @@ export function finishForegroundTurn(runtime) {
   flushSteerReceipts(runtime);
   const pending = runtime.pendingInterTurnEvents;
   runtime.pendingInterTurnEvents = null;
+  runtime.pendingInterTurnBytes = 0;
+  runtime.followUpActivityBuffered = null;
   if (!runtime.sessionId || !pending) return;
   for (const { event, details } of pending) {
-    emitDaemonEvent(event, runtime.sessionId, details);
+    const result = emitDaemonEvent(event, runtime.sessionId, details);
+    if (event === FOLLOW_UP_ACTIVITY_EVENT) {
+      runtime.followUpActivityDelivered = result?.accepted === false ? null : details.active;
+    }
   }
 }
 
 // An assistant stop_reason describes one reply. Only the runtime's result
 // (or disposal) establishes that a follow-up has released the CLI.
 function setFollowUpActivity(runtime, active) {
-  if (Boolean(runtime.followUpActive) === active) return;
+  const current = Boolean(runtime.followUpActive);
+  const delivered = runtime.followUpActivityDelivered === undefined
+    ? false
+    : runtime.followUpActivityDelivered;
+  const buffered = runtime.followUpActivityBuffered ?? null;
+  if (current === active && (delivered === active || buffered === active)) return;
   runtime.followUpActive = active;
-  emitInterTurnOutput(runtime, FOLLOW_UP_ACTIVITY_EVENT, { active });
+  const result = emitInterTurnOutput(runtime, FOLLOW_UP_ACTIVITY_EVENT, { active });
+  if (result?.accepted === false) {
+    runtime.followUpActivityDelivered = null;
+    runtime.followUpActivityBuffered = null;
+    return;
+  }
+  runtime.followUpActivityDelivered = result?.buffered ? null : active;
+  runtime.followUpActivityBuffered = result?.buffered ? active : null;
 }
 
 /**
@@ -419,8 +480,16 @@ export function registerRuntimeSession(runtime, sessionId, callbacks) {
   const pending = runtime.pendingInterTurnEvents;
   const first = pending?.[0];
   if (first?.event === FOLLOW_UP_ACTIVITY_EVENT && first.details.active) {
-    emitDaemonEvent(first.event, sessionId, first.details);
+    const result = emitDaemonEvent(first.event, sessionId, first.details);
     pending.shift();
+    runtime.pendingInterTurnBytes = Math.max(0,
+      (runtime.pendingInterTurnBytes ?? 0) - (first.bytes ?? 0));
+    const remainingActivity = pending.find(entry => entry.event === FOLLOW_UP_ACTIVITY_EVENT);
+    runtime.followUpActivityBuffered = remainingActivity
+      ? remainingActivity.details.active === true
+      : null;
+    if (result?.accepted !== false) runtime.followUpActivityDelivered = true;
+    else runtime.followUpActivityDelivered = null;
   }
 }
 

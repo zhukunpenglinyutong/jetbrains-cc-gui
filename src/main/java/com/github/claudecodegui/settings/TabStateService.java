@@ -7,7 +7,9 @@ import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * Tab State Persistence Service.
@@ -23,6 +25,8 @@ public final class TabStateService implements PersistentStateComponent<TabStateS
     private static final Logger LOG = Logger.getInstance(TabStateService.class);
 
     private State myState = new State();
+    // Floating tabs occupy the tail of the persisted list and reopen docked on restart.
+    private final Set<String> detached = new HashSet<>();
 
     public static TabStateService getInstance(@NotNull Project project) {
         return project.getService(TabStateService.class);
@@ -115,10 +119,83 @@ public final class TabStateService implements PersistentStateComponent<TabStateS
      * Clear all tab names and session state.
      */
     public void clearAllTabNames() {
+        detached.clear();
         myState.tabNames.clear();
         myState.tabSessions.clear();
         myState.selectedTabIndex = 0;
         LOG.info("[TabStateService] Cleared all tab names and session state");
+    }
+
+    public int getDockedTabCount() {
+        return Math.max(1, myState.tabCount - detached.size());
+    }
+
+    public int detachedTabIndex(String draftId) {
+        if (detached.contains(draftId)) {
+            for (var entry : myState.tabSessions.entrySet()) {
+                if (draftId.equals(entry.getValue().draftId)) {
+                    return entry.getKey();
+                }
+            }
+        }
+        return -1;
+    }
+
+    /** Keep docked indexes aligned with ContentManager while a tab has no Content. */
+    public void onTabDetached(int index) {
+        TabSessionState tab = myState.tabSessions.get(index);
+        if (tab != null && tab.draftId != null && detached.add(tab.draftId)) {
+            moveTab(index, getTabCount() - 1);
+        }
+    }
+
+    public void onTabAdded(int index, @Nullable String existingDraftId) {
+        if (index < 0) {
+            return;
+        }
+        if (existingDraftId != null) {
+            // Both restored and reattached tabs already have a slot.
+            int previous = detachedTabIndex(existingDraftId);
+            if (previous >= 0) {
+                detached.remove(existingDraftId);
+                moveTab(previous, index);
+            }
+            return;
+        }
+        // The IDE can insert a chat before floating tabs or tabs still waiting for startup.
+        int last = Math.max(index, myState.tabCount);
+        if (last > index) {
+            removeTabName(last);
+            moveTab(last, index);
+        }
+        saveTabCount(last + 1);
+    }
+
+    public void onDetachedTabClosed(String draftId) {
+        int index = detachedTabIndex(draftId);
+        if (index >= 0) {
+            detached.remove(draftId);
+            onTabRemoved(index);
+        }
+    }
+
+    private void moveTab(int from, int to) {
+        moveEntry(myState.tabNames, from, to);
+        moveEntry(myState.tabSessions, from, to);
+    }
+
+    private static <T> void moveEntry(Map<Integer, T> slots, int from, int to) {
+        T moved = slots.remove(from);
+        int step = Integer.compare(to, from);
+        for (int index = from; index != to; index += step) {
+            T next = slots.remove(index + step);
+            if (next != null) {
+                slots.put(index, next);
+            }
+        }
+        if (moved != null) {
+            slots.put(to, moved);
+        }
     }
 
     /**
@@ -212,6 +289,8 @@ public final class TabStateService implements PersistentStateComponent<TabStateS
         public boolean claudeUltracode;
         public Boolean geminiSandbox;
         public String reviewTargetId;
+        /** Opaque client-side draft owner. Never persist input text in project XML. */
+        public String draftId;
 
         public TabSessionState copy() {
             TabSessionState copy = new TabSessionState();
@@ -229,6 +308,7 @@ public final class TabStateService implements PersistentStateComponent<TabStateS
             copy.claudeUltracode = this.claudeUltracode;
             copy.geminiSandbox = this.geminiSandbox;
             copy.reviewTargetId = this.reviewTargetId;
+            copy.draftId = this.draftId;
             return copy;
         }
     }

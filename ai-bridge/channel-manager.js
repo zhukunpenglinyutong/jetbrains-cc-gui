@@ -196,13 +196,18 @@ const providerHandlers = {
     console.error('[DIAG-EXEC] Dispatching to handler:', provider);
     const handler = providerHandlers[provider];
     await handler(command, args, stdinData);
-    console.error('[DIAG-EXEC] Handler completed successfully');
 
+    // Keep stderr quiet here. Java merges the pipes and a trailing diagnostic
+    // can split a large protocol record still queued on stdout.
     // IMPORTANT: Do not use process.exit(0) here -- it terminates the process
     // before the stdout buffer is fully flushed, which can truncate large JSON
     // output (e.g., the history returned by getSession).
     // Instead, set process.exitCode and let the process exit naturally so all I/O completes.
-    process.exitCode = 0;
+    // Preserve any non-zero exitCode already set by a handler (e.g. signal
+    // cancellation reporting 143 so BaseSDKBridge detects result.cancelled).
+    if (process.exitCode === undefined) {
+      process.exitCode = 0;
+    }
 
     // For the rewindFiles command we need to force-exit, because it restores
     // an SDK session whose MCP connections may stay open and prevent the

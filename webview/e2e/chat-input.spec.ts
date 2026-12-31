@@ -196,6 +196,13 @@ async function openChat(page: Page) {
 
 test.beforeEach(async ({ page }) => openChat(page));
 
+test('head styles and scripts cannot push the chat input out of view', async ({ page }) => {
+  await page.addStyleTag({ content: 'head, head > style, head > script { display: block !important; }' });
+
+  await expect(page.locator('head')).toHaveCSS('display', 'none');
+  await expect(page.locator('.input-editable')).toBeInViewport();
+});
+
 // A block can contain several bidi paragraphs. Its computed direction alone
 // cannot tell us where Chromium placed the text or its final punctuation.
 async function expectRtlLine(container: Locator, line: string) {
@@ -696,6 +703,96 @@ test('Cmd/Ctrl+Enter mode lets plain Enter insert a paragraph and uses the new s
   await expect(editable).toBeEmpty();
 });
 
+async function startEnhancement(page: Page, fromToolbar = false) {
+  const editor = page.locator('.input-editable');
+  await editor.fill('original draft');
+  if (fromToolbar) await page.locator('.enhance-prompt-button').click();
+  else await editor.press('Meta+/');
+  await expect(page.locator('.prompt-enhancer-dialog')).toBeVisible();
+  return page.evaluate(() => {
+    const message = (window as InputTestWindow).__bridgeMessages.find(m => m.startsWith('enhance_prompt:'))!;
+    return JSON.parse(message.slice('enhance_prompt:'.length)).requestId as string;
+  });
+}
+
+test('a toolbar enhancement owns Enter only through its matching keyup', async ({ page }) => {
+  const requestId = await startEnhancement(page, true);
+  await page.evaluate(id => window.updateEnhancedPrompt?.(JSON.stringify({
+    requestId: id, done: true, success: true, enhancedPrompt: 'updated draft',
+  })), requestId);
+  await expect(page.locator('.prompt-enhancer-btn.primary')).toBeEnabled();
+  await page.keyboard.down('Enter');
+  await expect(page.locator('.input-editable')).toHaveText('updated draft');
+  await page.evaluate(() => window.execContextAction?.('send'));
+  expect(await sentMessages(page)).toEqual([]);
+  await page.keyboard.up('Enter');
+  await page.locator('.input-editable').focus();
+  await page.evaluate(() => window.execContextAction?.('send'));
+  await expect.poll(() => sentMessages(page)).toEqual(['updated draft']);
+});
+
+test('prompt enhancement leaves Enter and Escape to conversation search', async ({ page }) => {
+  const requestId = await startEnhancement(page);
+  await page.evaluate(id => window.updateEnhancedPrompt?.(JSON.stringify({
+    requestId: id, done: true, success: true, enhancedPrompt: 'partial result', error: 'Length limit',
+  })), requestId);
+  await expect(page.locator('.prompt-enhancer-partial-warning')).toBeVisible();
+  const isMac = await page.evaluate(() => {
+    const ua = navigator as Navigator & { userAgentData?: { platform?: string } };
+    return /mac|iphone|ipad|ipod/i.test(ua.userAgentData?.platform ?? navigator.userAgent);
+  });
+  await page.keyboard.press(isMac ? 'Meta+f' : 'Control+f');
+  const search = page.locator('.cc-search-input');
+  await expect(search).toBeFocused();
+  await search.press('Enter');
+  await search.press('Escape');
+  await expect(search).toBeHidden();
+  await expect(page.locator('.prompt-enhancer-dialog')).toBeVisible();
+  await expect(page.locator('.input-editable')).toHaveText('original draft');
+  expect(await sentMessages(page)).toEqual([]);
+});
+
+test('a hidden prompt enhancer leaves keyboard input to questions and approvals', async ({ page }) => {
+  await page.evaluate(() => window.showLoading?.('true'));
+  await startEnhancement(page);
+  await page.evaluate(() => window.showAskUserQuestionDialog?.(JSON.stringify({
+    requestId: 'question', toolName: 'AskUserQuestion', dialogToken: 'question-token',
+    questions: [{ question: 'What should change?', multiSelect: false, options: [] }],
+  })));
+  const answer = page.locator('.ask-user-question-dialog textarea');
+  await answer.fill('line one');
+  await answer.press('Enter');
+  await expect(answer).toHaveValue('line one\n');
+  await page.evaluate(() => window.showPermissionDialog?.(JSON.stringify({
+    channelId: 'approval', toolName: 'Bash', dialogToken: 'approval-token', inputs: { command: 'ls' },
+  })));
+  await page.locator('.ask-user-question-dialog .action-button.primary').click();
+  const option = page.locator('.permission-dialog-v3-option').first();
+  await option.focus();
+  await page.keyboard.press('Enter');
+  await expect.poll(() => page.evaluate(() => (window as InputTestWindow).__bridgeMessages
+    .filter(m => m.startsWith('permission_decision:')).length)).toBe(1);
+  await expect(page.locator('.prompt-enhancer-dialog')).toBeVisible();
+  expect(await sentMessages(page)).toEqual([]);
+});
+
+test('a late enhancement cannot replace the draft after a session switch', async ({ page }) => {
+  await page.evaluate(() => window.setSessionId!('session-a'));
+  const requestId = await startEnhancement(page);
+  await page.evaluate(id => {
+    const token = 'backend:open-other-history';
+    window.sessionTransitionStarted!('session-b', '', token);
+    window.clearMessages!(undefined, token);
+    window.setSessionId!('session-b', token);
+    window.historyLoadComplete!(1, token);
+    window.updateEnhancedPrompt?.(JSON.stringify({
+      requestId: id, done: true, success: true, enhancedPrompt: 'from A',
+    }));
+  }, requestId);
+  await expect(page.locator('.prompt-enhancer-dialog')).toBeHidden();
+  await expect(page.locator('.input-editable')).not.toHaveText('from A');
+});
+
 test('IME confirmation keeps an unfinished composition separate from sending', async ({ page, context }) => {
   const editable = page.locator('.input-editable');
   await editable.click();
@@ -777,6 +874,75 @@ test('client drafts survive offline edits, reload, and a replacement page withou
     .match('https://cc-gui-webview.local/drafts/draft-a')))).toBe(false);
   await page.reload();
   await expect(input).toBeEmpty();
+});
+
+test('a restarted workspace restores only the original tab draft after another project opens', async ({ page, context }) => {
+  const original = 'host:tab:project:84ba079e-a4ce-4291-88bf-3b161d2b46c7';
+  const sibling = 'host:tab:project:de05510b-3435-40d0-9bac-5257f9586347';
+  const other = 'host:tab:other:1b346add-e8c9-4716-b95b-fd8f87cd54cc';
+  const draft = '未发送的提示词 💬';
+  const cached = (target: Page, key: string) => target.evaluate(async id => {
+    const cache = await caches.open('ccgui-drafts-v1');
+    const row = await cache.match('https://cc-gui-webview.local/drafts/' + encodeURIComponent(id));
+    return row ? (await row.json()).text : null;
+  }, key);
+  const reopen = async (key: string) => {
+    // A fresh top-level page has no sessionStorage or recovery ticket from the old IDE.
+    const target = await context.newPage();
+    await target.addInitScript(id => { window.__CCGUI_DRAFT_CACHE_KEY__ = id; }, key);
+    await openChat(target);
+    // Two tabs can show the same history while their editors remain independent.
+    if (key !== other) {
+      await target.evaluate(() => {
+        window.setSessionId!('shared-history');
+        window.updateMessages!(JSON.stringify([{ type: 'user', content: 'previous turn' }]));
+      });
+      await expect(target.locator('.message.user')).toContainText('previous turn');
+    }
+    return target;
+  };
+  await page.addInitScript(id => { window.__CCGUI_DRAFT_CACHE_KEY__ = id; }, original);
+  await page.reload();
+  await page.locator('.input-editable').fill(draft);
+  await expect.poll(() => cached(page, original)).toBe(draft);
+  await page.close();
+
+  const first = await reopen(other);
+  await expect(first.locator('.input-editable')).toBeEmpty();
+  await first.evaluate(id => window.pruneClosedDrafts!(JSON.stringify({
+    scope: 'host:', open: [id], capturedAt: Date.now(),
+  })), other);
+  await first.locator('.input-editable').fill('discard on explicit close');
+  await expect.poll(() => cached(first, other)).toBe('discard on explicit close');
+  await first.close();
+
+  const peer = await reopen(sibling);
+  await expect(peer.locator('.input-editable')).toBeEmpty();
+  await peer.evaluate(({ sibling, other }) => window.pruneClosedDrafts!(JSON.stringify({
+    scope: 'host:', open: [sibling], closed: [other], capturedAt: Date.now(),
+  })), { sibling, other });
+  await expect.poll(() => cached(peer, other)).toBeNull();
+  expect(await cached(peer, original)).toBe(draft);
+
+  const peerInput = peer.locator('.input-editable');
+  await peerInput.fill('temporarily edited');
+  await expect.poll(() => cached(peer, sibling)).toBe('temporarily edited');
+  await peerInput.fill('');
+  await expect.poll(() => cached(peer, sibling)).toBeNull();
+  await peer.close();
+
+  const restored = await reopen(original);
+  const input = restored.locator('.input-editable');
+  await expect(input).toHaveText(draft);
+  expect(await sentMessages(restored)).toEqual([]);
+  await input.press('Enter');
+  await expect.poll(() => sentMessages(restored)).toEqual([draft]);
+  await expect.poll(() => cached(restored, original)).toBeNull();
+  await restored.close();
+  const afterSend = await reopen(original);
+  await expect(afterSend.locator('.input-editable')).toBeEmpty();
+  const afterClear = await reopen(sibling);
+  await expect(afterClear.locator('.input-editable')).toBeEmpty();
 });
 
 test('frame recovery cancels while a screenshot or IME composition is pending', async ({ page }) => {
@@ -1878,6 +2044,81 @@ test('Codex native approval is answered once with its typed decision', async ({ 
   expect(JSON.parse(responses[0].slice('codex_interaction_response:'.length))).toMatchObject({
     interactionKey: 'approval-e2e',
     result: { decision: 'decline' },
+  });
+});
+
+test.describe('Codex approval placement', () => {
+  const threadId = 'approval-thread';
+  const command = (id: string) => ({ type: 'commandExecution', id, command: 'echo ' + id, status: 'completed' });
+  const paragraph = (text: string) => ({ type: 'agentMessage', id: 'commentary', text });
+  const project = (items: object[], turnId = 'first') => items.flatMap(item =>
+    projectCodexItemMessages(item, { threadId, turnId, authoritative: true }).map(raw => ({ type: raw.type, raw })));
+  const publish = (page: Page, rows: object[]) => page.evaluate(rows => window.updateMessages?.(JSON.stringify([
+    { type: 'user', content: 'Check the project' }, ...rows,
+  ])), rows);
+  const order = (page: Page) => page.locator('.message.assistant .markdown-content, .request-record > summary, .request-pending');
+
+  async function request(page: Page, itemId: string, kind: 'command' | 'permissions' | 'retry', turnId = 'first') {
+    const interactionKey = [turnId, itemId, kind].join('-');
+    const method = kind === 'permissions' ? 'item/permissions/requestApproval' : 'item/commandExecution/requestApproval';
+    const input = kind === 'permissions' ? { permissions: { network: { enabled: true } } }
+      : { command: command(itemId).command, approvalId: kind === 'retry' ? 'retry' : null };
+    await emitCodexRuntimeEvent(page, {
+      kind: 'interactionRequested', channelId: 'codex', threadId, turnId, itemId, interactionKey,
+      dialogToken: interactionKey, deliverySequence: 1, payload: { method, params: { threadId, turnId, itemId, ...input } },
+    });
+  }
+
+  async function decide(page: Page, label: 'Allow Once' | 'Deny') {
+    await page.locator('.permission-dialog-v3-option').filter({ hasText: label }).click();
+    await expect(page.locator('.permission-dialog-v3')).toHaveCount(0);
+  }
+
+  test.beforeEach(async ({ page }) => switchToCodex(page));
+
+  for (const scenario of ['mixed permissions', 'command retry', 'standalone permissions'] as const) {
+    test(`a denial stays before the next paragraph and approval for ${scenario}`, async ({ page }) => {
+      const standalone = scenario === 'standalone permissions';
+      await publish(page, project([{ ...command('a'), status: 'inProgress' }]));
+      await expect(page.locator('[data-tool-id="a"]')).toBeVisible();
+      await request(page, standalone ? 'p1' : 'a', standalone ? 'permissions' : 'command');
+      await decide(page, 'Allow Once');
+      if (scenario === 'command retry') await request(page, 'a', 'retry');
+      else await request(page, 'p2', 'permissions');
+      await decide(page, 'Deny');
+
+      await publish(page, project([command('a'), paragraph('Trying another check'), ...(standalone ? [] : [command('c')])]));
+      await expect(page.locator('.message.assistant').last()).toContainText('Trying another check');
+      await request(page, standalone ? 'p3' : 'c', standalone ? 'permissions' : 'command');
+      await decide(page, 'Allow Once');
+      await expect(order(page)).toHaveText([/Allow Once/, /Deny/, /Trying another check/, /Allow Once/]);
+    });
+  }
+
+  test('a hidden turn start keeps the new request off a reused ID in the previous turn', async ({ page }) => {
+    await publish(page, [
+      ...project([command('same'), paragraph('End of first turn')]),
+      ...project([{ type: 'dynamicToolCall', id: 'stdin', tool: 'write_stdin', arguments: { chars: 'x' } }], 'second'),
+    ]);
+    await expect(order(page)).toHaveText([/End of first turn/]);
+    await request(page, 'same', 'command', 'second');
+    await expect(order(page)).toHaveText([/End of first turn/, /Waiting for permission/]);
+    await decide(page, 'Deny');
+    await expect(order(page)).toHaveText([/End of first turn/, /Deny/]);
+  });
+
+  test('folding the leading tool of a row preserves its trailing paragraph before the request', async ({ page }) => {
+    await publish(page, [
+      ...project([command('a')]),
+      // Filtered metadata keeps the snapshots separate until activity grouping.
+      { type: 'user', content: 'metadata', raw: { isMeta: true } },
+      ...project([command('b'), paragraph('I need additional permissions')]),
+    ]);
+    await expect(order(page)).toHaveText([/I need additional permissions/]);
+    await request(page, 'p', 'permissions');
+    await expect(order(page)).toHaveText([/I need additional permissions/, /Waiting for permission/]);
+    await decide(page, 'Deny');
+    await expect(order(page)).toHaveText([/I need additional permissions/, /Deny/]);
   });
 });
 
@@ -3598,6 +3839,68 @@ test('inline activity keeps the same paragraph gaps when hovered, expanded or co
   expect(await gaps()).toEqual(spacing);
 });
 
+test('agy background tasks stay visible between prompts without offering a foreground interrupt', async ({ page }) => {
+  await page.locator('.button-area-left .selector-button').nth(1).click();
+  await page.locator('[data-provider-id="gemini"]').click();
+  await expect(page.locator('.button-area').first()).toHaveAttribute('data-provider', 'gemini');
+  await page.evaluate(() => {
+    window.setSessionId?.('agy-session');
+    window.updateMessages?.(JSON.stringify([
+      { type: 'user', content: 'Check the build' },
+      { type: 'assistant', raw: { uuid: 'check', message: { content: [
+        { type: 'tool_use', id: 'list', name: 'manage_task', input: { Action: 'list' } },
+        { type: 'tool_use', id: 'check', name: 'manage_task', input: { Action: 'status', TaskId: 'agy-session/task-7' } },
+      ] } } },
+      { type: 'user', raw: { uuid: 'result', message: { content: [
+        { type: 'tool_result', tool_use_id: 'check', content: 'Task: agy-session/task-7\nStatus: RUNNING' },
+      ] } } },
+    ]));
+    window.onTaskEvent?.(JSON.stringify({ subtype: 'gemini_background_tasks_changed', session_id: 'agy-session',
+      tasks: [{ task_id: 'agy-session/task-7', task_type: 'run_command', description: 'Build packages' }] }));
+  });
+  await expect(page.locator('.message.user')).toContainText('Check the build');
+  await expect(page.locator('.message.assistant .inline-tool')).toHaveCount(0);
+  const pill = page.locator('.claude-bg-pill');
+  await expect(pill).toContainText('1 background task');
+  await pill.click();
+  const panel = page.getByRole('dialog', { name: 'Background tasks' });
+  await panel.getByRole('button', { name: /Build packages/ }).click();
+  await expect(panel).toContainText('agy-session/task-7');
+  await expect(page.locator('.claude-bg-stop, .button-area .stop-button')).toHaveCount(0);
+  await page.evaluate(() => window.onTaskEvent?.(JSON.stringify({
+    subtype: 'gemini_background_tasks_changed', session_id: 'agy-session', tasks: [],
+  })));
+  await expect(pill).toHaveCount(0);
+  await expect(panel).toHaveCount(0);
+  const receipt = page.locator('.message.assistant .inline-tool');
+  await expect(receipt).toHaveCount(1);
+  await receipt.locator('.task-header').click();
+  await expect(receipt).toContainText('Status: RUNNING');
+});
+
+test('agy background task failures remain inspectable when the receipt arrives later', async ({ page }) => {
+  await page.locator('.button-area-left .selector-button').nth(1).click();
+  await page.locator('[data-provider-id="gemini"]').click();
+  await expect(page.locator('.button-area').first()).toHaveAttribute('data-provider', 'gemini');
+  const calls = [
+    { type: 'user', content: 'Stop the build' },
+    { type: 'assistant', raw: { uuid: 'stop', message: { content: [
+      { type: 'tool_use', id: 'kill', name: 'manage_task', input: { Action: 'kill', TaskId: 'job' } },
+    ] } } },
+  ];
+  await page.evaluate(messages => window.updateMessages?.(JSON.stringify(messages)), calls);
+  const receipt = page.locator('.message.assistant .inline-tool');
+  await expect(receipt).toContainText('Stop task');
+  await page.evaluate(messages => window.updateMessages?.(JSON.stringify([...messages,
+    { type: 'user', raw: { uuid: 'denied', message: { content: [
+      { type: 'tool_result', tool_use_id: 'kill', is_error: true, content: 'Permission denied' },
+    ] } } },
+  ])), calls);
+  await expect(receipt.locator('.tool-status-indicator.error')).toHaveCount(1);
+  await receipt.locator('.task-header').click();
+  await expect(receipt).toContainText('Permission denied');
+});
+
 for (const [provider, name] of [
   ['claude', 'Bash'], ['codex', 'exec_command'], ['grok', 'run_terminal_cmd'], ['kimi', 'Shell'],
   ['opencode', 'bash'], ['pi', 'bash'], ['omp', 'bash'], ['dsh', 'shell_command'],
@@ -3830,6 +4133,40 @@ test('Claude distinguishes grouped command decisions without copying arguments',
   await expect(receipts.last()).toContainText('#1 · ls');
   expect((await receipts.allTextContents()).join(' ')).not.toContain('private-argument');
 });
+
+for (const kind of ['permission', 'plan']) {
+  test(`opening approval history with Enter leaves a pending ${kind} untouched`, async ({ page }) => {
+    await page.evaluate(() => window.updateMessages?.(JSON.stringify([{ type: 'user', content: 'Check files' }])));
+    const request = (id: string) => page.evaluate(channelId => window.showPermissionDialog?.(JSON.stringify({
+      channelId, dialogToken: channelId, toolName: 'Bash', inputs: { command: 'pwd' },
+    })), id);
+    for (const id of ['first', 'second', 'third']) {
+      await request(id);
+      await page.locator('.permission-dialog-v3-option').first().click();
+    }
+    const summary = page.locator('.request-record-group > summary');
+    await expect(summary).toBeVisible();
+    if (kind === 'permission') await request('fourth');
+    else await page.evaluate(() => window.showPlanApprovalDialog?.(JSON.stringify({
+      requestId: 'plan', dialogToken: 'plan-token', toolName: 'ExitPlanMode', plan: 'Check the changes',
+    })));
+    // Arm sheet shortcuts, then tab back to the group as a keyboard user would.
+    const sheet = page.locator(kind === 'permission' ? '.permission-dialog-v3' : '.plan-approval-dialog');
+    await sheet.locator(kind === 'permission' ? '.permission-dialog-v3-option' : '.mode-option').first().focus();
+    for (let i = 0; i < 20 && !await summary.evaluate(el => el === document.activeElement); i++) {
+      await page.keyboard.press('Shift+Tab');
+    }
+    await expect(summary).toBeFocused();
+    await page.keyboard.press('Enter');
+    await expect(page.locator('.request-record-group-list')).toBeVisible();
+    await page.keyboard.press('1');
+    await page.keyboard.press('Escape');
+    await expect(sheet).toBeVisible();
+    const decisions = await page.evaluate(() => (window as InputTestWindow).__bridgeMessages
+      .filter(message => /^(permission_decision|plan_approval_response):/.test(message)));
+    expect(decisions).toHaveLength(3);
+  });
+}
 
 test('Claude plan approval sends only the scoped response even after Stop', async ({ page }) => {
   await page.evaluate(() => {

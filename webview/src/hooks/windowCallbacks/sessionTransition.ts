@@ -10,7 +10,7 @@ import type { MutableRefObject } from 'react';
 import type { ReplaySnapshotState } from '../useStreamingMessages';
 import type { StartupHistoryLoadState } from '../../types/startupHistory';
 import { forceWebviewRepaint } from '../../utils/forceWebviewRepaint';
-import { resetClaudeBackgroundTasks } from '../../utils/claudeBackgroundTasks';
+import { resetBackgroundTasks } from '../../utils/backgroundTasks';
 import { clearPendingStreamStart } from '../../utils/streamLifecycle';
 import { setClaudeFollowUpSession } from '../useClaudeFollowUpActivity';
 import { closeSideQuestion } from '../../utils/sideQuestionStore';
@@ -74,7 +74,7 @@ export interface ResetTransientUiStateOptions {
  */
 export const buildResetTransientUiState = (opts: ResetTransientUiStateOptions) => {
   return () => {
-    resetClaudeBackgroundTasks();
+    resetBackgroundTasks();
     setClaudeFollowUpSession(null);
     closeSideQuestion();
     opts.clearToasts();
@@ -113,6 +113,7 @@ export const buildResetTransientUiState = (opts: ResetTransientUiStateOptions) =
     window.__resetActiveInterTurnId?.();
     // Clear stream-end idempotency guard to avoid stale state across sessions.
     window.__streamEndProcessedTurnId = undefined;
+    window.__tabCompletion = undefined;
     if (opts.contentUpdateTimeoutRef.current != null) {
       clearTimeout(opts.contentUpdateTimeoutRef.current);
       opts.contentUpdateTimeoutRef.current = null;

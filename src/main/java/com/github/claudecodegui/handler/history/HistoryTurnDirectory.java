@@ -41,7 +41,8 @@ final class HistoryTurnDirectory {
     private volatile String latestTurnRequest;
 
     private record CodexSource(String sessionId, List<HistoryPrompt> prompts, JsonElement firstCursor) { }
-    record NativeIndex(List<HistoryPrompt> prompts, Map<String, JsonElement> cursors) { }
+    record NativeIndex(List<HistoryPrompt> prompts, Map<String, JsonElement> cursors,
+                       Map<JsonElement, Integer> pageSizes) { }
     private volatile NativeIndex nativeIndex;
 
     HistoryTurnDirectory(HandlerContext context, CodexHistoryPageIndex pages, AtomicLong generation) {
@@ -198,19 +199,47 @@ final class HistoryTurnDirectory {
             return GSON.toJson(index.prompts());
         }
         HistoryPrompt prompt = target(index.prompts(), request);
-        var page = reader.readPage(index.cursors().get(prompt.id()), PAGE_SIZE, () -> !active.getAsBoolean());
-        return GSON.toJson(selectNativeTurn(page.messages(), prompt.id()));
+        return GSON.toJson(readNativeTurn(reader, index, prompt.id(), active));
+    }
+
+    // Detail pages may be smaller than prompt pages after the daemon applies its byte limit.
+    // Count native turns, not projected rows, and never seek into another indexed range.
+    static List<JsonObject> readNativeTurn(CodexNativeHistoryReader reader, NativeIndex index,
+                                           String id, BooleanSupplier active) throws Exception {
+        JsonElement cursor = index.cursors().get(id);
+        if (cursor == null) throw new IllegalStateException("Native prompt changed");
+        Integer pageSize = index.pageSizes().get(cursor);
+        if (pageSize == null || pageSize <= 0) throw new IllegalStateException("Invalid native cursor");
+        int remaining = pageSize;
+        Set<JsonElement> seen = new HashSet<>();
+        while (remaining > 0) {
+            if (cursor == null || cursor.isJsonNull() || !seen.add(cursor)) {
+                throw new IllegalStateException("Invalid native cursor");
+            }
+            var page = reader.readPage(cursor, Math.min(PAGE_SIZE, remaining), () -> !active.getAsBoolean());
+            if (page.messages().stream().anyMatch(row -> isHumanUserMessage(row)
+                    && id.equals(getStringProperty(row.getAsJsonObject("raw"), "uuid")))) {
+                return selectNativeTurn(page.messages(), id);
+            }
+            if (!page.partial() || page.turnCount() <= 0) break;
+            remaining -= page.turnCount();
+            cursor = page.cursor();
+            if (cursor != null && index.pageSizes().containsKey(cursor)) break;
+        }
+        throw new IllegalStateException("Native prompt changed");
     }
 
     static NativeIndex scanNative(CodexNativeHistoryReader reader, JsonElement cursor, BooleanSupplier active) throws Exception {
         Set<JsonElement> seen = new HashSet<>();
         Map<String, JsonElement> cursors = new HashMap<>();
+        Map<JsonElement, Integer> pageSizes = new HashMap<>();
         ArrayDeque<HistoryPrompt> prompts = new ArrayDeque<>();
         while (true) {
             if (cursor == null || cursor.isJsonNull() || !seen.add(cursor)) {
                 throw new IllegalStateException("Invalid native cursor");
             }
             var page = reader.readPrompts(cursor, PAGE_SIZE, () -> !active.getAsBoolean());
+            pageSizes.put(cursor, page.turnCount() < 0 ? PAGE_SIZE : page.turnCount());
             for (int i = page.messages().size() - 1; i >= 0; i--) {
                 JsonObject row = page.messages().get(i);
                 if (!isHumanUserMessage(row)) {
@@ -222,7 +251,7 @@ final class HistoryTurnDirectory {
                 }
             }
             if (!page.partial()) {
-                return new NativeIndex(List.copyOf(prompts), Map.copyOf(cursors));
+                return new NativeIndex(List.copyOf(prompts), Map.copyOf(cursors), Map.copyOf(pageSizes));
             }
             cursor = page.cursor();
         }

@@ -8,6 +8,83 @@ import static org.junit.Assert.assertTrue;
 
 public class TabStateServiceTest {
     @Test
+    public void openingAChatDuringStartupKeepsTheSlotsThatHaveNotLoadedYet() {
+        TabStateService service = new TabStateService();
+        service.saveTabCount(3);
+        for (int i = 0; i < 3; i++) {
+            var tab = new TabStateService.TabSessionState();
+            tab.draftId = "saved-" + i;
+            service.saveTabSessionState(i, tab);
+        }
+        // Only the loading panel exists when an IDE action creates the second tab.
+        service.onTabAdded(1, null);
+        var fresh = new TabStateService.TabSessionState();
+        fresh.draftId = "new";
+        service.saveTabSessionState(1, fresh);
+        assertEquals(4, service.getTabCount());
+        service.onTabAdded(2, "saved-1");
+        assertEquals(4, service.getTabCount());
+        assertEquals("saved-0", service.getTabSessionState(0).draftId);
+        assertEquals("new", service.getTabSessionState(1).draftId);
+        assertEquals("saved-1", service.getTabSessionState(2).draftId);
+        assertEquals("saved-2", service.getTabSessionState(3).draftId);
+    }
+
+    @Test
+    public void detachedDraftsKeepTheirBindingWhenOtherTabsAreCreatedClosedOrReattached() {
+        TabStateService service = new TabStateService();
+        service.saveTabCount(3);
+        for (int i = 0; i < 3; i++) {
+            var tab = new TabStateService.TabSessionState();
+            tab.draftId = "draft-" + i;
+            service.saveTabSessionState(i, tab);
+            service.saveTabName(i, "tab-" + i);
+        }
+        service.onTabDetached(1);
+        assertEquals(2, service.getDockedTabCount());
+        assertEquals("draft-2", service.getTabSessionState(1).draftId);
+        assertEquals(2, service.detachedTabIndex("draft-1"));
+        service.onTabAdded(2, null);
+        var fresh = new TabStateService.TabSessionState();
+        fresh.draftId = "fresh";
+        service.saveTabSessionState(2, fresh);
+        assertEquals(4, service.getTabCount());
+        assertEquals(3, service.detachedTabIndex("draft-1"));
+        service.onTabRemoved(0);
+        assertEquals(2, service.detachedTabIndex("draft-1"));
+        service.onTabAdded(1, "draft-1");
+        assertEquals(3, service.getDockedTabCount());
+        assertEquals(-1, service.detachedTabIndex("draft-1"));
+        assertEquals("draft-2", service.getTabSessionState(0).draftId);
+        assertEquals("tab-1", service.getTabName(1));
+        assertEquals("draft-1", service.getTabSessionState(1).draftId);
+        assertEquals("fresh", service.getTabSessionState(2).draftId);
+        service.onTabDetached(0);
+        service.onDetachedTabClosed("draft-2");
+        assertEquals(2, service.getTabCount());
+        assertEquals("draft-1", service.getTabSessionState(0).draftId);
+        assertEquals("fresh", service.getTabSessionState(1).draftId);
+    }
+
+    @Test
+    public void unsentDraftIdsSurviveTabRemovalAndRestartEvenWithoutASessionId() {
+        TabStateService service = new TabStateService();
+        service.saveTabCount(3);
+        for (int i = 0; i < 3; i++) {
+            var tab = new TabStateService.TabSessionState();
+            tab.sessionId = i == 2 ? null : "same-history";
+            tab.draftId = "draft-" + i;
+            service.saveTabSessionState(i, tab);
+        }
+        service.onTabRemoved(0);
+        TabStateService restored = new TabStateService();
+        restored.loadState(XmlSerializer.deserialize(
+                XmlSerializer.serialize(service.getState()), TabStateService.State.class));
+        assertEquals("draft-1", restored.getTabSessionState(0).draftId);
+        assertEquals("draft-2", restored.getTabSessionState(1).draftId);
+    }
+
+    @Test
     public void supplierBindingsSurviveTabCopyAndProjectXmlRestore() {
         TabStateService service = new TabStateService();
         TabStateService.TabSessionState snapshot = new TabStateService.TabSessionState();

@@ -60,4 +60,31 @@ describe('useCodexTurnActivity', () => {
     rerender({ threadId: null });
     expect(result.current).toBe(false);
   });
+
+  it('releases busy only after the matching operationQueued, turnStarted, and operationDone replay', () => {
+    const { result } = renderHook(() => useCodexTurnActivity('codex', 'root'));
+    const emit = (detail: Record<string, unknown>) => act(() => {
+      window.dispatchEvent(new CustomEvent('codex-runtime-event', { detail }));
+    });
+    emit({ kind: 'operationQueued', clientOperationId: 'op-1', rootThreadId: 'root' });
+    expect(result.current).toBe(true);
+    emit({ kind: 'turnStarted', clientOperationId: 'op-1', rootThreadId: 'root' });
+    expect(result.current).toBe(true);
+    emit({ kind: 'operationDone', clientOperationId: 'op-1', rootThreadId: 'root' });
+    expect(result.current).toBe(false);
+  });
+
+  it('keeps another operation active when only one of two operations completes', () => {
+    const { result } = renderHook(() => useCodexTurnActivity('codex', 'root'));
+    const emit = (detail: Record<string, unknown>) => act(() => {
+      window.dispatchEvent(new CustomEvent('codex-runtime-event', { detail }));
+    });
+    emit({ kind: 'operationQueued', clientOperationId: 'op-a', rootThreadId: 'root' });
+    emit({ kind: 'operationQueued', clientOperationId: 'op-b', rootThreadId: 'root' });
+    expect(result.current).toBe(true);
+    emit({ kind: 'operationDone', clientOperationId: 'op-a', rootThreadId: 'root' });
+    expect(result.current).toBe(true);
+    emit({ kind: 'operationDone', clientOperationId: 'op-b', rootThreadId: 'root' });
+    expect(result.current).toBe(false);
+  });
 });

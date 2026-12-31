@@ -622,3 +622,88 @@ test('real Writable callback errors do not terminate an isolated process', () =>
   assert.match(result.stdout, /WRITER_OK/);
   assert.doesNotMatch(result.stderr, /Unhandled 'error' event|EPIPE injected/);
 });
+
+test('reserves item slots for small control messages after the normal queue reaches maxQueueItems', async () => {
+  const stream = new ControlledWritable(1);
+  stream.block();
+  const writer = new DaemonOutputWriter(stream, {
+    maxQueueBytes: 1024 * 1024,
+    maxQueueItems: 2,
+    controlReserveItems: 2,
+    controlReserveBytes: 100,
+  });
+  assert.equal(writer.writeObject({ n: 1 }).accepted, true);
+  assert.equal(writer.writeObject({ n: 2 }).accepted, true);
+  assert.equal(writer.writeObject({ n: 3 }).accepted, true);
+  const normalRejected = writer.writeObject({ n: 4 });
+  assert.equal(normalRejected.accepted, false);
+  assert.equal(normalRejected.reason, 'queue_full');
+  assert.equal(normalRejected.limitKind, 'items');
+  assert.equal(writer.writeObject({ c: 1 }, { priority: 'control' }).accepted, true);
+  assert.equal(writer.writeObject({ c: 2 }, { priority: 'control' }).accepted, true);
+  const controlRejected = writer.writeObject({ c: 3 }, { priority: 'control' });
+  assert.equal(controlRejected.accepted, false);
+  assert.equal(controlRejected.reason, 'queue_full');
+  assert.equal(writer.getStats().queuedControlItems, 2);
+  stream.unblock();
+  assert.equal(await writer.waitForIdle(1_000), true);
+  assert.equal(stream.text(), '{"n":1}\n{"n":2}\n{"n":3}\n{"c":1}\n{"c":2}\n');
+  writer.close();
+});
+
+test('durable terminal waiters ignore ordinary timeout and deliver once on drain', async () => {
+  const fixture = drainEventStream();
+  let buffered = 100;
+  const writer = new DaemonOutputWriter(fixture.stream, {
+    write: fixture.write,
+    getWritableLength: () => buffered,
+    maxQueueBytes: 100,
+    controlReserveBytes: 20,
+    maxDurableWaiters: 2,
+    maxDurableWaiterBytes: 100,
+  });
+  let settled = false;
+  const pending = writer.writeSerializedWhenReady('{"id":"done-1","done":true}', {
+    priority: 'control', durable: true, timeoutMs: 10,
+  }).then(result => { settled = true; return result; });
+  await new Promise(resolve => setTimeout(resolve, 40));
+  assert.equal(settled, false, 'durable terminal delivery must not expire on an ordinary timeout');
+  assert.equal(writer.getStats().durableWaiters, 1);
+  buffered = 0;
+  fixture.stream.emit('drain');
+  const result = await pending;
+  assert.equal(result.accepted, true);
+  assert.equal(fixture.written.length, 1);
+  assert.equal(fixture.written[0], '{"id":"done-1","done":true}\n');
+  fixture.stream.emit('drain');
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(fixture.written.length, 1, 'repeated drain must not duplicate accepted data');
+  writer.close();
+});
+
+test('durable terminal waiters expose explicit record and waiter capacity limits', async () => {
+  const fixture = drainEventStream();
+  let buffered = 100;
+  const writer = new DaemonOutputWriter(fixture.stream, {
+    write: fixture.write,
+    getWritableLength: () => buffered,
+    maxQueueBytes: 100,
+    controlReserveBytes: 0,
+    maxDurableWaiters: 2,
+    maxDurableWaiterBytes: 30,
+  });
+  const first = writer.writeSerializedWhenReady('x'.repeat(20), { priority: 'control', durable: true });
+  const tooLarge = await writer.writeSerializedWhenReady('y'.repeat(30), { priority: 'control', durable: true });
+  assert.equal(tooLarge.accepted, false);
+  assert.equal(tooLarge.reason, 'terminal_record_too_large');
+  const second = writer.writeSerializedWhenReady('z'.repeat(5), { priority: 'control', durable: true });
+  const overCount = await writer.writeSerializedWhenReady('q'.repeat(2), { priority: 'control', durable: true });
+  assert.equal(overCount.accepted, false);
+  assert.equal(overCount.reason, 'terminal_capacity');
+  buffered = 0;
+  fixture.stream.emit('drain');
+  assert.equal((await first).accepted, true);
+  assert.equal((await second).accepted, true);
+  assert.equal(fixture.written.length, 2);
+  writer.close();
+});

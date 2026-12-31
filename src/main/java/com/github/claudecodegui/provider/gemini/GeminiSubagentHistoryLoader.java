@@ -5,7 +5,6 @@ import com.google.gson.JsonObject;
 import com.intellij.openapi.diagnostic.Logger;
 
 import java.io.IOException;
-import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.sql.Connection;
@@ -14,13 +13,9 @@ import java.sql.SQLException;
 import java.sql.Statement;
 import java.util.ArrayList;
 import java.util.HashMap;
-import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
 
 /**
  * Loads Gemini subagent completion statuses and child session transcripts from local SQLite databases.
@@ -39,15 +34,6 @@ public class GeminiSubagentHistoryLoader {
     private static final String STATUS_ERROR = "error";
     private static final String ERROR_INVALID_AGENT_ID = "Invalid agent id";
     private static final String ERROR_LOG_NOT_FOUND = "Subagent log not found yet";
-    private static final Pattern MESSAGE_PATTERN = Pattern.compile(
-            "\\[Message\\]\\s+timestamp=\\S+\\s+sender=([^\\s]+)\\s+priority=\\S+\\s+content=(.*)",
-            Pattern.DOTALL
-    );
-    private static final Pattern CONVERSATION_ID_PATTERN = Pattern.compile(
-            "(?:conversationId|conversation_id)[\"']?\\s*[:=]\\s*[\"']?"
-                    + "([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})",
-            Pattern.CASE_INSENSITIVE
-    );
 
     private static final int MAX_CACHED_PARENTS = 32;
     private static final long MTIME_GRANULARITY_MS = 2_000L;
@@ -192,11 +178,7 @@ public class GeminiSubagentHistoryLoader {
      * @return parsed completion message, or {@code null} if not a valid subagent completion
      */
     public static CompletionMessage parseCompletionEnvelope(byte[] payload) {
-        if (payload == null || payload.length == 0) {
-            return null;
-        }
-        String text = new String(payload, StandardCharsets.UTF_8);
-        return parseCompletionEnvelope(text);
+        return GeminiSubagentParser.parseCompletionEnvelope(payload);
     }
 
     /**
@@ -206,40 +188,7 @@ public class GeminiSubagentHistoryLoader {
      * @return parsed completion message, or {@code null} if not a valid subagent completion
      */
     public static CompletionMessage parseCompletionEnvelope(String text) {
-        if (text == null || text.isEmpty()) {
-            return null;
-        }
-        int searchFrom = 0;
-        while (searchFrom < text.length()) {
-            int idx = text.indexOf("[Message] ", searchFrom);
-            if (idx < 0) {
-                break;
-            }
-            String candidate = text.substring(idx);
-            Matcher matcher = MESSAGE_PATTERN.matcher(candidate);
-            if (matcher.matches()) {
-                String sender = matcher.group(1);
-                String content = matcher.group(2);
-                if (sender != null && !sender.contains("/task-") && !sender.startsWith("task-") && content != null) {
-                    String cleanContent = stripControlTail(content).trim();
-                    if (!cleanContent.isEmpty()) {
-                        return new CompletionMessage(sender, cleanContent);
-                    }
-                }
-            }
-            searchFrom = idx + "[Message] ".length();
-        }
-        return null;
-    }
-
-    private static String stripControlTail(String content) {
-        for (int i = 0; i < content.length(); i++) {
-            char c = content.charAt(i);
-            if ((c < 0x20 && c != '\r' && c != '\n' && c != '\t') || c == 0x7F) {
-                return content.substring(0, i);
-            }
-        }
-        return content;
+        return GeminiSubagentParser.parseCompletionEnvelope(text);
     }
 
     /**
@@ -290,7 +239,7 @@ public class GeminiSubagentHistoryLoader {
                         GeminiHistoryReader.SubagentToolResult subagentStep =
                                 GeminiHistoryReader.extractSubagentToolResult(payload);
                         if (subagentStep != null && !toolCallChildren.containsKey(subagentStep.callId())) {
-                            List<String> childIds = extractConversationIds(subagentStep.resultText());
+                            List<String> childIds = GeminiSubagentParser.extractConversationIds(subagentStep.resultText());
                             if (!childIds.isEmpty()) {
                                 toolCallChildren.put(subagentStep.callId(), childIds);
                             }
@@ -334,53 +283,6 @@ public class GeminiSubagentHistoryLoader {
         return rawType != null && "101".equals(rawType.toString().trim());
     }
 
-    private static List<String> extractConversationIds(String text) {
-        if (text == null || text.isEmpty()) {
-            return List.of();
-        }
-        Matcher matcher = CONVERSATION_ID_PATTERN.matcher(text);
-        Set<String> unique = new LinkedHashSet<>();
-        while (matcher.find()) {
-            String candidate = matcher.group(1);
-            if (GeminiHistoryReader.isSafeSessionId(candidate)) {
-                unique.add(candidate);
-            }
-        }
-        return unique.isEmpty() ? List.of() : List.copyOf(unique);
-    }
-
-    private static String resolveAgentId(
-            String requestedAgentId,
-            String toolUseId,
-            Map<String, List<String>> toolCallChildren
-    ) {
-        if (requestedAgentId != null && !requestedAgentId.isBlank()) {
-            return requestedAgentId.trim();
-        }
-        if (toolUseId == null || toolUseId.isBlank() || toolCallChildren.isEmpty()) {
-            return null;
-        }
-        String baseCallId = toolUseId.trim();
-        int childIndex = 0;
-        int sep = baseCallId.lastIndexOf("--");
-        if (sep > 0 && sep + 2 < baseCallId.length()) {
-            String suffix = baseCallId.substring(sep + 2);
-            if (suffix.chars().allMatch(Character::isDigit)) {
-                try {
-                    childIndex = Integer.parseInt(suffix);
-                    baseCallId = baseCallId.substring(0, sep);
-                } catch (NumberFormatException ignored) {
-                    childIndex = 0;
-                }
-            }
-        }
-        List<String> children = toolCallChildren.get(baseCallId);
-        if (children != null && childIndex >= 0 && childIndex < children.size()) {
-            return children.get(childIndex);
-        }
-        return null;
-    }
-
     /**
      * Loads lightweight status snapshots for the requested Gemini subagents without reading child message transcripts.
      *
@@ -393,7 +295,7 @@ public class GeminiSubagentHistoryLoader {
         Map<String, String> completions = parentData.completions();
         List<String> resolvedIds = new ArrayList<>(requests.size());
         for (StatusRequest req : requests) {
-            resolvedIds.add(resolveAgentId(req.agentId(), req.toolUseId(), parentData.toolCallChildren()));
+            resolvedIds.add(GeminiSubagentParser.resolveAgentId(req.agentId(), req.toolUseId(), parentData.toolCallChildren()));
         }
         // A child may wait without a log behind a sibling that still works, so "never started"
         // needs the parent and every requested sibling to be quiet.
@@ -454,7 +356,7 @@ public class GeminiSubagentHistoryLoader {
      */
     public SessionResult loadChildSession(String parentSessionId, String toolUseId, String agentId) {
         CachedParentData parentData = parentSessionId != null ? loadParentData(parentSessionId) : CachedParentData.EMPTY;
-        String resolvedAgentId = resolveAgentId(agentId, toolUseId, parentData.toolCallChildren());
+        String resolvedAgentId = GeminiSubagentParser.resolveAgentId(agentId, toolUseId, parentData.toolCallChildren());
         if (resolvedAgentId == null || resolvedAgentId.isBlank()) {
             if (toolUseId != null && !toolUseId.isBlank()) {
                 return new SessionResult(toolUseId, null, false, STATUS_RUNNING, false, null, ERROR_LOG_NOT_FOUND, List.of());

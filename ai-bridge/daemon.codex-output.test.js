@@ -302,3 +302,196 @@ test('a 200-delta answer stays compact across the real daemon and keeps every ch
     await daemon.close();
   }
 });
+
+test('sequential Codex capability probes can reuse a completed command ID', async () => {
+  const daemon = await startDaemon();
+  try {
+    const probe = { id: 'reused', method: 'codex.getCapabilities', params: {} };
+    const done = message => message.id === probe.id && message.done === true;
+    daemon.send(probe);
+    const first = await daemon.waitFor(done, 5_000, 'first capability receipt');
+    daemon.send(probe);
+    daemon.send({ ...probe, id: 'barrier' });
+    await daemon.waitFor(message => message.id === 'barrier' && message.done === true);
+    const receipts = daemon.messages.filter(done);
+    assert.equal(receipts.length, 2);
+    assert.equal(first.success, true);
+    assert.equal(receipts[1].success, true);
+  } finally {
+    await daemon.close();
+  }
+});
+
+test('sequential read-only history requests can reuse a completed command ID', { timeout: 15_000 }, async () => {
+  const daemon = await startDaemon();
+  try {
+    const request = { id: 'history-reused', method: 'codex.readHistoryPage', params: {
+      channelId: 'history-reuse-channel', sessionEpoch: 'epoch-1', cwd: daemon.home,
+      codexCommandPrefix: commandPrefix('large-history'), threadId: THREAD_ID,
+      params: { limit: 1, cursor: null },
+    } };
+    const done = message => message.id === request.id && message.done === true;
+    daemon.send(request);
+    const first = await daemon.waitFor(done, 10_000, 'first history receipt');
+    daemon.send(request);
+    const deadline = Date.now() + 10_000;
+    while (daemon.messages.filter(done).length < 2 && Date.now() < deadline) {
+      await new Promise(resolve => setTimeout(resolve, 10));
+    }
+    const receipts = daemon.messages.filter(done);
+    assert.equal(receipts.length, 2);
+    assert.equal(first.success, true);
+    assert.ok(receipts.every(receipt => receipt.success === true));
+  } finally {
+    await daemon.close();
+  }
+});
+
+test('concurrent read-only commands each receive one done after stdout resumes', { timeout: 20_000 }, async () => {
+  const daemon = await startDaemon();
+  try {
+    daemon.child.stdout.pause();
+    const ids = ['read-a', 'read-b', 'read-c', 'read-d'];
+    for (const id of ids) {
+      daemon.send({ id, method: 'codex.readHistoryPage', params: {
+        channelId: 'concurrent-read-channel', sessionEpoch: 'epoch-1', cwd: daemon.home,
+        codexCommandPrefix: commandPrefix('large-history'), threadId: THREAD_ID,
+        params: { limit: 1, cursor: null },
+      } });
+    }
+    await new Promise(resolve => setTimeout(resolve, 300));
+    daemon.child.stdout.resume();
+    for (const id of ids) {
+      const done = await daemon.waitFor(message => message.id === id && message.done === true,
+        12_000, `completion for ${id}`);
+      assert.equal(done.success, true);
+      assert.equal(daemon.messages.filter(message => message.id === id && message.done === true).length, 1);
+    }
+  } finally {
+    daemon.child.stdout.resume();
+    await daemon.close();
+  }
+});
+
+for (const mode of ['placeholder', 'late-bind', 'late-bind-empty', 'rejected-final', 'byte-cap', 'item-cap']) {
+  test(`delivery boundary: ${mode}`, { timeout: 35_000 }, async () => {
+    const daemon = await startDaemon();
+    try {
+      const stalled = mode.endsWith('-cap');
+      if (stalled) daemon.child.stdout.pause();
+      daemon.send({ id: mode, method: 'codex.send', params: {
+        channelId: 'delivery-channel', sessionEpoch: 'epoch-1', cwd: daemon.home,
+        codexCommandPrefix: commandPrefix('delivery-boundaries'), message: mode,
+        clientMessageId: 'cm-delivery', permissionMode: 'default',
+      } });
+      if (stalled) {
+        await new Promise(resolve => setTimeout(resolve, mode === 'item-cap' ? 9_000 : 3_000));
+        daemon.child.stdout.resume();
+      }
+      const isDone = m => m.id === mode && m.done === true;
+      if (mode === 'item-cap') {
+        daemon.send({ id: 'probe', method: 'codex.getCapabilities', params: {} });
+        await daemon.waitFor(m => m.id === 'probe' && m.done && m.success, 12_000, 'live capability probe');
+      }
+      const done = await daemon.waitFor(isDone, 10_000, mode + ' completion');
+      assert.equal(daemon.messages.filter(isDone).length, 1);
+      const snapshots = daemon.messages.filter(m => m.id === mode && m.line?.startsWith('[MESSAGE] '))
+        .map(m => JSON.parse(m.line.slice('[MESSAGE] '.length))).filter(m => m.codexItemId === 'delivery-answer');
+      const texts = snapshots.map(m => m.message.content[0].text);
+      if (mode === 'placeholder') {
+        assert.equal(done.aborted, true);
+        assert.equal(texts.at(-1), 'first tail', JSON.stringify(texts));
+      } else if (mode.startsWith('late-bind')) {
+        assert.equal(done.success, true);
+        assert.equal(texts[0], 'first');
+        const final = mode === 'late-bind-empty' ? '' : 'correct';
+        assert.equal(texts.at(-1), final, JSON.stringify(texts));
+        assert.ok(texts.slice(texts.indexOf(final)).every(text => text === final));
+      } else if (mode === 'rejected-final') {
+        assert.equal(done.success, false);
+        assert.equal(done.code, 'RESPONSE_TOO_LARGE');
+      } else if (mode === 'byte-cap') {
+        const started = daemon.messages.find(m => m.kind === 'operationQueued' && m.clientOperationId);
+        assert.ok(started);
+        assert.equal(texts.at(-1), 'small answer');
+        await daemon.waitFor(m => m.kind === 'operationDone' && m.clientOperationId === started.clientOperationId,
+          6_000, 'matching operationDone, Java success=' + done.success);
+      } else if (done.success) {
+        assert.equal(texts.at(-1), 'small answer');
+      } else {
+        assert.equal(done.code, 'OUTPUT_BACKPRESSURE');
+      }
+    } finally {
+      daemon.child.stdout.resume();
+      await daemon.close();
+    }
+  });
+}
+
+test('an oversized authoritative final can be replaced by a delivered authoritative correction', { timeout: 15_000 }, async () => {
+  const daemon = await startDaemon();
+  try {
+    daemon.send({ id: 'authoritative-correction', method: 'codex.send', params: {
+      channelId: 'delivery-channel', sessionEpoch: 'epoch-1', cwd: daemon.home,
+      codexCommandPrefix: commandPrefix('delivery-boundaries'), message: 'authoritative-correction',
+      clientMessageId: 'cm-correction', permissionMode: 'default',
+    } });
+    const done = await daemon.waitFor(message => message.id === 'authoritative-correction' && message.done === true,
+      12_000, 'authoritative correction completion');
+    assert.equal(done.success, true);
+    assert.equal(daemon.messages.filter(message => message.id === 'authoritative-correction' && message.done).length, 1);
+    const snapshots = daemon.messages.filter(message => message.id === 'authoritative-correction'
+      && typeof message.line === 'string' && message.line.startsWith('[MESSAGE] '))
+      .map(message => JSON.parse(message.line.slice('[MESSAGE] '.length)))
+      .filter(message => message.codexItemId === 'delivery-answer');
+    assert.equal(snapshots.at(-1).message.content[0].text, 'small correction');
+    assert.equal(daemon.messages.some(message => typeof message.line === 'string'
+      && Buffer.byteLength(message.line, 'utf8') > 8 * 1024 * 1024), false);
+  } finally {
+    await daemon.close();
+  }
+});
+
+test('an interrupted turn with a rejected final body reports the output error without aborted', { timeout: 15_000 }, async () => {
+  const daemon = await startDaemon();
+  try {
+    daemon.send({ id: 'interrupted-rejected-final', method: 'codex.send', params: {
+      channelId: 'delivery-channel', sessionEpoch: 'epoch-1', cwd: daemon.home,
+      codexCommandPrefix: commandPrefix('delivery-boundaries'), message: 'interrupted-rejected-final',
+      clientMessageId: 'cm-interrupted-rejected', permissionMode: 'default',
+    } });
+    const done = await daemon.waitFor(message => message.id === 'interrupted-rejected-final' && message.done === true,
+      12_000, 'interrupted rejected final completion');
+    assert.equal(done.success, false);
+    assert.equal(done.code, 'RESPONSE_TOO_LARGE');
+    assert.equal(done.aborted, undefined, 'a real output failure must not be hidden behind aborted:true');
+    assert.equal(daemon.messages.filter(message => message.id === 'interrupted-rejected-final' && message.done).length, 1);
+    assert.equal(daemon.messages.some(message => typeof message.line === 'string'
+      && Buffer.byteLength(message.line, 'utf8') > 8 * 1024 * 1024), false);
+  } finally {
+    await daemon.close();
+  }
+});
+
+test('permanently closed stdout terminates the daemon instead of leaving requests pending', { timeout: 15_000 }, async () => {
+  const daemon = await startDaemon();
+  let timer;
+  try {
+    const exited = once(daemon.child, 'exit');
+    daemon.child.stdout.destroy();
+    daemon.send({ id: 'after-close', method: 'codex.getCapabilities', params: {} });
+    const timeout = new Promise(resolve => {
+      timer = setTimeout(() => resolve({ timeout: true }), 8_000);
+    });
+    const outcome = await Promise.race([
+      exited.then(([code, signal]) => ({ code, signal })),
+      timeout,
+    ]);
+    clearTimeout(timer);
+    assert.equal(outcome.timeout, undefined, 'daemon must exit on permanent stdout failure');
+    assert.notEqual(outcome.code, 0);
+  } finally {
+    clearTimeout(timer);
+    await daemon.close();
+  }
+});

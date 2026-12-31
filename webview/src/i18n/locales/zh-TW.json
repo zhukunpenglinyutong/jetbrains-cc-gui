@@ -134,6 +134,16 @@
       "on": "切到其他視窗時才響鈴，留在 IDE 內保持安靜。",
       "note": "只對已開啟的提問或完成提示音生效。這裡假設任務完成提示音已開啟。"
     },
+    "selectionToolbar": {
+      "name": "選取程式碼時顯示快捷工具列",
+      "keywords": "懸浮視窗 懸浮窗 浮動工具列 懸浮工具列 選取範圍 編輯器 發送到 CC GUI 向 CC GUI 提問 Send to CC GUI Ask CC GUI",
+      "hint": "僅對目前專案生效",
+      "off": "選取程式碼後，CC GUI 工具列不會彈出。",
+      "on": "在選取範圍旁直接傳送程式碼參照或向 CC GUI 提問。",
+      "note": "關閉後仍可使用編輯器的右鍵選單和快速鍵。",
+      "send": "發送到 CC GUI",
+      "ask": "向 CC GUI 提問"
+    },
     "diff": {
       "name": "展開程式碼差異",
       "keywords": "默認展開差異 內聯 diff",
@@ -860,7 +870,15 @@
     "backgroundTasksActive_one": "{{count}} 個執行中",
     "backgroundTasksActive_other": "{{count}} 個執行中",
     "backgroundTasksStopAfterAnswer": "回答結束後可停止",
+    "backgroundTaskActions": {
+      "kill": "停止工作",
+      "send_input": "傳送輸入",
+      "status": "工作狀態",
+      "list": "工作清單"
+    },
     "backgroundTaskDetails": {
+      "waiting": "等待中",
+      "background": "轉入背景後經過的時間",
       "type": "類型",
       "taskId": "工作 ID",
       "runId": "執行 ID",
@@ -868,6 +886,7 @@
       "elapsed": "已執行"
     },
     "backgroundTaskTypes": {
+      "schedule": "排程工作",
       "local_bash": "指令",
       "local_agent": "子代理",
       "remote_agent": "遠端代理",
@@ -2106,6 +2125,7 @@
       "queued": "排隊中：{{count}}"
     },
     "timedOut": "已逾時",
+    "receiptGroup": "{{count}} 筆權限記錄",
     "allowSession": "本次工作階段允許",
     "dialogTitle": "權限請求",
     "allow": "允許一次",
@@ -2119,6 +2139,9 @@
       "Read": "讀取檔案",
       "ReadBatch": "批量讀取檔案",
       "Bash": "執行命令",
+      "codexCommandExecution": "執行命令",
+      "codexFileChange": "修改檔案",
+      "codexPermissions": "額外權限",
       "TodoWrite": "寫入待辦",
       "TodoRead": "讀取待辦",
       "WebSearch": "網頁搜尋",
@@ -2132,6 +2155,11 @@
     "requestedPermissions": "請求的原生權限",
     "allowWithRule": "允許並加入此命令規則",
     "allowWithNetworkRule": "允許並加入此網路規則",
+    "denyWithNetworkRule": "拒絕並加入此網路規則",
+    "scopeNetwork": "網路",
+    "scopeRead": "檔案系統（讀取）",
+    "scopeWrite": "檔案系統（寫入）",
+    "scopeNone": "無額外權限",
     "codexDeliveryRetry": "Codex 沒有收到你的選擇（{{error}}），請重新選擇。",
     "codexDeliveryFailed": "Codex 沒有收到你的選擇（{{error}}）。如果對話沒有繼續，請點擊停止後重新傳送。",
     "codexDeliveryUnconfirmed": "Codex 尚未確認收到你的選擇（{{error}}）。它可能仍會生效，請不要重複作答；如果對話沒有繼續，請點擊停止後重新傳送。"
@@ -3161,6 +3189,8 @@
     "tooltipFull": "Rewrite prompt to provide more context and improve agent responses",
     "shortcut": "⌘/",
     "enhancing": "Enhancing prompt...",
+    "failed": "提示詞增強失敗",
+    "partialResult": "增強後的提示詞不完整。",
     "originalPrompt": "Original Prompt",
     "enhancedPrompt": "Enhanced Prompt",
     "useEnhanced": "Use Enhanced",

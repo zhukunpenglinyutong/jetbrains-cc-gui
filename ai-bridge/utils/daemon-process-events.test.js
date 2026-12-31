@@ -5,11 +5,50 @@ import test from 'node:test';
 import { DaemonOutputWriter } from './daemon-output-writer.js';
 import {
   PROCESS_EVENT_MAX_PENDING_EVENTS,
+  setFatalProcessEventHandler,
+  PROCESS_EVENT_TERMINAL_RESERVE_EVENTS,
+  PROCESS_EVENT_MAX_DURABLE_EVENTS,
   deliverProcessEvent,
   getProcessEventQueueStats,
   resetProcessEventQueueForTests,
   setProcessEventMaxAgeForTests,
 } from './daemon-process-events.js';
+
+for (const mode of ['drain-then-backpressure', 'async-write-error']) {
+  test(`process event receipt clears after ${mode}`, () => {
+    const descriptor = Object.getOwnPropertyDescriptor(process, 'stdout');
+    const stream = new EventEmitter();
+    const delayed = mode === 'async-write-error';
+    stream.writableLength = delayed ? 0 : 65 * 1024 * 1024;
+    let callback;
+    stream.write = (_text, _encoding, done) => { callback = done; return delayed; };
+    const writer = new DaemonOutputWriter(stream);
+    stream._safeWriteLine = (event, options) => writer.writeObject(event, options);
+    Object.defineProperty(process, 'stdout', { configurable: true, value: stream });
+    try {
+      const send = () => deliverProcessEvent({ type: 'daemon', event: 'codex_event', kind: 'operationDone' },
+        { terminal: true, dedupeKey: 'op:1', rememberDedupe: true });
+      assert.equal(send().queued, !delayed);
+      if (!delayed) {
+        stream.writableLength = 0;
+        stream.emit('drain');
+      }
+      assert.equal(getProcessEventQueueStats().pending, 0);
+      assert.equal(getProcessEventQueueStats().deliveredDedupe, 1);
+      assert.equal(send().duplicate, true);
+      const error = new Error('write failed before completion');
+      if (delayed) callback(error);
+      stream.emit('error', error);
+      assert.equal(getProcessEventQueueStats().deliveredDedupe, 0);
+      assert.equal(send().reason, 'closed');
+      assert.equal(getProcessEventQueueStats().listenersBound, false);
+    } finally {
+      resetProcessEventQueueForTests();
+      writer.close();
+      Object.defineProperty(process, 'stdout', descriptor);
+    }
+  });
+}
 
 function installControlledWriter(buffered = 0) {
   const chunks = [];
@@ -110,6 +149,54 @@ test('transport errors fail every queued process event once and release listener
   }
 });
 
+test('a writer-accepted terminal event is not left permanently deduped when the stream fails before writing', () => {
+  const originalDescriptor = Object.getOwnPropertyDescriptor(process, 'stdout');
+  const fakeStdout = new EventEmitter();
+  fakeStdout.destroyed = false;
+  fakeStdout.writableEnded = false;
+  fakeStdout.writableLength = 1;
+  fakeStdout.write = () => false;
+  Object.defineProperty(process, 'stdout', { configurable: true, value: fakeStdout });
+  let writer = null;
+  try {
+    writer = new DaemonOutputWriter(fakeStdout, { onError: () => {} });
+    fakeStdout._safeWriteLine = (payload, options) => writer.writeObject(payload, options);
+    const payload = {
+      type: 'daemon',
+      event: 'codex_event',
+      kind: 'operationDone',
+      channelId: 'accepted-unwritten',
+      sessionEpoch: 'epoch',
+      runtimeGeneration: 1,
+      clientOperationId: 'op-accepted-unwritten',
+    };
+    const options = {
+      durable: true,
+      terminal: true,
+      rememberDedupe: true,
+      dedupeKey: 'accepted-unwritten:operationDone:op-accepted-unwritten',
+    };
+    const accepted = deliverProcessEvent(payload, options);
+    assert.equal(accepted.accepted, true);
+    assert.equal(getProcessEventQueueStats().deliveredDedupe, 1);
+    assert.equal(getProcessEventQueueStats().listenersBound, true,
+      'an accepted but unwritten event must keep transport failure listeners attached');
+
+    fakeStdout.emit('error', new Error('EPIPE before drain'));
+    assert.equal(getProcessEventQueueStats().deliveredDedupe, 0,
+      'a failed writer must not leave the event permanently deduped');
+    assert.equal(getProcessEventQueueStats().listenersBound, false);
+
+    const retried = deliverProcessEvent(payload, options);
+    assert.equal(retried.accepted, false);
+    assert.equal(retried.reason, 'closed');
+  } finally {
+    resetProcessEventQueueForTests();
+    writer?.close();
+    Object.defineProperty(process, 'stdout', originalDescriptor);
+  }
+});
+
 test('the bounded process event queue rejects overflow with an explicit drop callback', () => {
   const fixture = installControlledWriter(65 * 1024 * 1024);
   try {
@@ -201,6 +288,180 @@ test('delayed timeout drops skip invalid events and still expire valid ones', as
     await new Promise(resolve => setTimeout(resolve, 80));
     assert.deepEqual(dropped, ['valid:timeout']);
     assert.equal(getProcessEventQueueStats().pending, 0);
+  } finally {
+    fixture.restore();
+  }
+});
+
+test('durable terminal events survive a full ordinary queue and ordinary expiry in order', async () => {
+  setProcessEventMaxAgeForTests(25);
+  const fixture = installControlledWriter(65 * 1024 * 1024);
+  try {
+    for (let index = 0; index < PROCESS_EVENT_MAX_PENDING_EVENTS; index += 1) {
+      assert.equal(deliverProcessEvent({ type: 'daemon', event: 'task_event', sessionId: 's', index }).accepted, true);
+    }
+    const delivered = [];
+    for (const id of ['op-1', 'op-2']) {
+      assert.equal(deliverProcessEvent({ type: 'daemon', event: 'codex_event', kind: 'operationDone', id }, {
+        durable: true,
+        dedupeKey: `operation:${id}`,
+        rememberDedupe: true,
+        onDelivered: () => delivered.push(id),
+      }).accepted, true);
+    }
+    assert.equal(getProcessEventQueueStats().ordinaryPending, PROCESS_EVENT_MAX_PENDING_EVENTS);
+    assert.equal(getProcessEventQueueStats().durablePending, 2);
+    await new Promise(resolve => setTimeout(resolve, 80));
+    assert.equal(getProcessEventQueueStats().ordinaryPending, 0);
+    assert.equal(getProcessEventQueueStats().durablePending, 2);
+    fixture.setBuffered(0);
+    process.stdout.emit('drain');
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(fixture.chunks.map(chunk => JSON.parse(chunk).id), ['op-1', 'op-2']);
+    assert.deepEqual(delivered, ['op-1', 'op-2']);
+    const duplicate = deliverProcessEvent({ type: 'daemon', event: 'codex_event', kind: 'operationDone', id: 'op-1' }, {
+      durable: true,
+      dedupeKey: 'operation:op-1',
+      rememberDedupe: true,
+    });
+    assert.equal(duplicate.accepted, true);
+    assert.equal(duplicate.duplicate, true);
+    assert.equal(fixture.chunks.length, 2);
+  } finally {
+    fixture.restore();
+  }
+});
+
+test('durable state events coalesce to the latest activity and release after the terminal state', async () => {
+  setProcessEventMaxAgeForTests(25);
+  const fixture = installControlledWriter(65 * 1024 * 1024);
+  const state = {
+    durable: true,
+    stateKey: 'activity:session:e1',
+    defaultStateValue: false,
+    terminalStateValue: false,
+  };
+  try {
+    assert.equal(deliverProcessEvent({ type: 'daemon', event: 'claude_follow_up_activity', active: true }, {
+      ...state, stateValue: true,
+    }).accepted, true);
+    assert.equal(deliverProcessEvent({ type: 'daemon', event: 'claude_follow_up_activity', active: false }, {
+      ...state, stateValue: false,
+    }).coalesced, true);
+    assert.equal(getProcessEventQueueStats().stateEntries, 0);
+    assert.equal(getProcessEventQueueStats().pending, 0);
+    assert.equal(getProcessEventQueueStats().listenersBound, false);
+
+    fixture.setBuffered(0);
+    assert.equal(deliverProcessEvent({ type: 'daemon', event: 'claude_follow_up_activity', active: true }, {
+      ...state, stateValue: true,
+    }).accepted, true);
+    assert.deepEqual(fixture.chunks.map(chunk => JSON.parse(chunk).active), [true]);
+    assert.equal(getProcessEventQueueStats().deliveredStates, 1);
+    assert.equal(deliverProcessEvent({ type: 'daemon', event: 'claude_follow_up_activity', active: true }, {
+      ...state, stateValue: true,
+    }).duplicate, true);
+
+    fixture.setBuffered(65 * 1024 * 1024);
+    assert.equal(deliverProcessEvent({ type: 'daemon', event: 'claude_follow_up_activity', active: false }, {
+      ...state, stateValue: false,
+    }).accepted, true);
+    for (let index = 0; index < PROCESS_EVENT_MAX_PENDING_EVENTS; index += 1) {
+      deliverProcessEvent({ type: 'daemon', event: 'task_event', sessionId: 's', index });
+    }
+    await new Promise(resolve => setTimeout(resolve, 80));
+    assert.equal(getProcessEventQueueStats().ordinaryPending, 0);
+    assert.equal(getProcessEventQueueStats().stateEntries, 1);
+    fixture.setBuffered(0);
+    process.stdout.emit('drain');
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(fixture.chunks.map(chunk => JSON.parse(chunk).active), [true, false]);
+    assert.equal(getProcessEventQueueStats().stateEntries, 0);
+    assert.equal(getProcessEventQueueStats().deliveredStates, 0);
+
+    assert.equal(deliverProcessEvent({ type: 'daemon', event: 'claude_follow_up_activity', active: true }, {
+      ...state, stateValue: true,
+    }).accepted, true);
+    assert.deepEqual(fixture.chunks.map(chunk => JSON.parse(chunk).active), [true, false, true]);
+    fixture.setBuffered(65 * 1024 * 1024);
+    const otherEpoch = deliverProcessEvent({ type: 'daemon', event: 'claude_follow_up_activity', active: true }, {
+      ...state, stateKey: 'activity:session:e2', stateValue: true,
+    });
+    assert.equal(otherEpoch.accepted, true);
+    assert.equal(otherEpoch.queued, true);
+    assert.equal(getProcessEventQueueStats().stateEntries, 1);
+  } finally {
+    fixture.restore();
+  }
+});
+
+test('terminal reserve: an evicted active session can still emit its final inactive state', () => {
+  const fixture = installControlledWriter();
+  const send = (id, active) => deliverProcessEvent({ type: 'daemon', event: 'claude_follow_up_activity',
+    sessionId: String(id), active }, { stateKey: 'activity:' + id, stateValue: active,
+    defaultStateValue: false, terminalStateValue: false });
+  try {
+    for (let i = 0; i <= 256; i++) assert.ok(send(i, true).accepted);
+    assert.ok(send(0, false).accepted);
+    const states = fixture.chunks.map(JSON.parse).filter(e => e.sessionId === '0').map(e => e.active);
+    assert.deepEqual(states, [true, false]);
+  } finally {
+    fixture.restore();
+  }
+});
+
+test('terminal reserve: nonterminals cannot spend the reserve and overflow fails explicitly', () => {
+  const fixture = installControlledWriter(65 * 1024 * 1024);
+  const fatal = [];
+  setFatalProcessEventHandler(error => fatal.push(error));
+  try {
+    const send = (index, terminal) => deliverProcessEvent({ type: 'daemon', event: 'test', index },
+      { durable: true, terminal });
+    const count = PROCESS_EVENT_MAX_DURABLE_EVENTS + PROCESS_EVENT_TERMINAL_RESERVE_EVENTS;
+    for (let i = 0; i < count; i++) {
+      if (i === PROCESS_EVENT_MAX_DURABLE_EVENTS) assert.equal(send(i, false).reason, 'durable_queue_full');
+      assert.ok(send(i, i >= PROCESS_EVENT_MAX_DURABLE_EVENTS).accepted);
+    }
+    assert.equal(fatal.length, 0);
+    assert.equal(send(count, true).reason, 'terminal_capacity');
+    assert.equal(fatal.length, 1);
+    assert.equal(getProcessEventQueueStats().pending, count);
+    fixture.setBuffered(0);
+    process.stdout.emit('drain');
+    assert.deepEqual(fixture.chunks.map(chunk => JSON.parse(chunk).index), Array.from({ length: count }, (_, i) => i));
+    assert.equal(getProcessEventQueueStats().listenersBound, false);
+  } finally {
+    setFatalProcessEventHandler(null);
+    fixture.restore();
+  }
+});
+
+test('delivered dedupe and activity state caches stay bounded across many events', () => {
+  const fixture = installControlledWriter(0);
+  try {
+    for (let index = 0; index < 4200; index += 1) {
+      deliverProcessEvent({ type: 'daemon', event: 'dedupe_probe', index }, {
+        dedupeKey: `bounded-dedupe:${index}`,
+        rememberDedupe: true,
+      });
+    }
+    assert.ok(getProcessEventQueueStats().deliveredDedupe <= 4096,
+      'delivered dedupe keys must stay bounded');
+    for (let index = 0; index < 300; index += 1) {
+      deliverProcessEvent({
+        type: 'daemon', event: 'claude_follow_up_activity', sessionId: `bounded-${index}`, active: true,
+      }, {
+        durable: true,
+        stateKey: `claude_follow_up_activity:bounded-${index}:epoch`,
+        stateValue: true,
+        defaultStateValue: false,
+        terminalStateValue: false,
+      });
+    }
+    assert.ok(getProcessEventQueueStats().deliveredStates <= 256,
+      'delivered activity states must stay bounded');
+    assert.equal(getProcessEventQueueStats().pending, 0);
+    assert.equal(getProcessEventQueueStats().listenersBound, false);
   } finally {
     fixture.restore();
   }

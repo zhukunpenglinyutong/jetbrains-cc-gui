@@ -9,7 +9,10 @@ export const DEFAULT_MAX_LINE_BYTES = 8 * 1024 * 1024;
 export const DEFAULT_MAX_QUEUE_BYTES = 64 * 1024 * 1024;
 export const DEFAULT_MAX_QUEUE_ITEMS = 100_000;
 export const DEFAULT_CONTROL_RESERVE_BYTES = 1 * 1024 * 1024;
+export const DEFAULT_CONTROL_RESERVE_ITEMS = 256;
 export const DEFAULT_MAX_WAITERS = 64;
+export const DEFAULT_MAX_DURABLE_WAITERS = 64;
+export const DEFAULT_MAX_DURABLE_WAITER_BYTES = 1 * 1024 * 1024;
 const ERROR_LISTENER_FALLBACK_MS = 5_000;
 
 export function normalizeStdoutWriteArgs(chunk, encoding, callback) {
@@ -49,16 +52,24 @@ export class DaemonOutputWriter {
     this.maxQueueBytes = options.maxQueueBytes ?? DEFAULT_MAX_QUEUE_BYTES;
     this.maxQueueItems = options.maxQueueItems ?? DEFAULT_MAX_QUEUE_ITEMS;
     this.controlReserveBytes = options.controlReserveBytes ?? DEFAULT_CONTROL_RESERVE_BYTES;
+    this.controlReserveItems = options.controlReserveItems ?? DEFAULT_CONTROL_RESERVE_ITEMS;
     this.maxWaiters = options.maxWaiters ?? DEFAULT_MAX_WAITERS;
     this.maxWaiterBytes = options.maxWaiterBytes ?? this.maxQueueBytes;
+    this.maxDurableWaiters = options.maxDurableWaiters ?? DEFAULT_MAX_DURABLE_WAITERS;
+    this.maxDurableWaiterBytes = options.maxDurableWaiterBytes ?? DEFAULT_MAX_DURABLE_WAITER_BYTES;
     this.onError = options.onError ?? (() => {});
     this.onReject = options.onReject ?? (() => {});
 
     this.queue = [];
     this.queueHead = 0;
     this.queuedBytes = 0;
+    this.queuedControlItems = 0;
+    this.queuedControlBytes = 0;
     this.waiters = [];
     this.waiterBytes = 0;
+    this.ordinaryWaiterCount = 0;
+    this.durableWaiterCount = 0;
+    this.durableWaiterBytes = 0;
     this.idleChecks = new Set();
     this.draining = false;
     this.pendingStreamWrites = 0;
@@ -71,8 +82,12 @@ export class DaemonOutputWriter {
       queuedItems: 0,
       rejectedItems: 0,
       queuedPeakBytes: 0,
+      queuedPeakItems: 0,
+      queuedControlPeakItems: 0,
+      queuedControlPeakBytes: 0,
       projectedPeakBytes: 0,
       waiterPeakBytes: 0,
+      durableWaiterPeakBytes: 0,
       drainCount: 0,
     };
 
@@ -107,9 +122,13 @@ export class DaemonOutputWriter {
       ...this.stats,
       queuedBytes: this.queuedBytes,
       queuedQueueItems: this.#queueCount(),
+      queuedControlItems: this.queuedControlItems,
+      queuedControlBytes: this.queuedControlBytes,
       streamBufferedBytes: this.getWritableLength(),
       queuedWaiters: this.waiters.length,
       waiterBytes: this.waiterBytes,
+      durableWaiters: this.durableWaiterCount,
+      durableWaiterBytes: this.durableWaiterBytes,
       closed: this.closed,
     };
   }
@@ -127,52 +146,85 @@ export class DaemonOutputWriter {
   }
 
   writeObjectWhenReady(obj, options = {}) {
+    const durable = options.durable === true;
     if (this.closed) {
       return Promise.resolve(this.#rejectResult(
         { accepted: false, reason: 'closed', error: this.error?.message || 'Daemon output stream is closed' },
         options.priority,
       ));
     }
-    if (this.waiters.length >= this.maxWaiters || this.waiterBytes >= this.maxWaiterBytes) {
+    if (durable) {
+      if (this.durableWaiterCount >= this.maxDurableWaiters
+          || this.durableWaiterBytes >= this.maxDurableWaiterBytes) {
+        return Promise.resolve(this.#rejectResult({ accepted: false, reason: 'terminal_capacity' }, options.priority));
+      }
+    } else if (this.ordinaryWaiterCount >= this.maxWaiters || this.waiterBytes >= this.maxWaiterBytes) {
       return Promise.resolve(this.#rejectResult({ accepted: false, reason: 'waiter_limit' }, options.priority));
     }
     const prepared = this.#prepareObject(obj, options);
     if (!prepared.ok) return Promise.resolve(this.#rejectResult(prepared.result, options.priority));
-    return this.#waitForPrepared(prepared, options);
+    return this.#waitForPrepared(prepared, options, durable);
   }
 
   writeSerializedWhenReady(text, options = {}) {
+    const durable = options.durable === true;
     if (this.closed) {
       return Promise.resolve(this.#rejectResult(
         { accepted: false, reason: 'closed', error: this.error?.message || 'Daemon output stream is closed' },
         options.priority,
       ));
     }
-    if (this.waiters.length >= this.maxWaiters || this.waiterBytes >= this.maxWaiterBytes) {
+    if (durable) {
+      if (this.durableWaiterCount >= this.maxDurableWaiters
+          || this.durableWaiterBytes >= this.maxDurableWaiterBytes) {
+        return Promise.resolve(this.#rejectResult({ accepted: false, reason: 'terminal_capacity' }, options.priority));
+      }
+    } else if (this.ordinaryWaiterCount >= this.maxWaiters || this.waiterBytes >= this.maxWaiterBytes) {
       return Promise.resolve(this.#rejectResult({ accepted: false, reason: 'waiter_limit' }, options.priority));
     }
     const prepared = this.#prepareSerialized(text, options);
     if (!prepared.ok) return Promise.resolve(this.#rejectResult(prepared.result, options.priority));
-    return this.#waitForPrepared(prepared, options);
+    return this.#waitForPrepared(prepared, options, durable);
   }
 
-  async #waitForPrepared(prepared, options) {
+  async #waitForPrepared(prepared, options, durable = false) {
     const first = this.#preflight(prepared);
     if (!first) return this.#enqueuePrepared(prepared);
-    if (first.reason !== 'queue_full' || this.waiters.length >= this.maxWaiters) {
+    if (first.reason !== 'queue_full') {
+      return this.#rejectResult(first, options.priority);
+    }
+    if (durable) {
+      if (prepared.bytes > this.maxDurableWaiterBytes) {
+        return this.#rejectResult({ ...first, reason: 'terminal_record_too_large', bytes: prepared.bytes }, options.priority);
+      }
+      if (this.durableWaiterCount >= this.maxDurableWaiters
+          || this.durableWaiterBytes + prepared.bytes > this.maxDurableWaiterBytes) {
+        return this.#rejectResult({ ...first, reason: 'terminal_capacity', bytes: prepared.bytes }, options.priority);
+      }
+      return await new Promise((resolve) => {
+        const waiter = { prepared, resolve, timer: null, durable: true };
+        this.durableWaiterCount += 1;
+        this.durableWaiterBytes += prepared.bytes;
+        this.stats.durableWaiterPeakBytes = Math.max(this.stats.durableWaiterPeakBytes, this.durableWaiterBytes);
+        this.waiters.push(waiter);
+      });
+    }
+    if (this.ordinaryWaiterCount >= this.maxWaiters) {
       return this.#rejectResult(first, options.priority);
     }
     if (this.waiterBytes + prepared.bytes > this.maxWaiterBytes) {
       return this.#rejectResult({ ...first, reason: 'waiter_limit' }, options.priority);
     }
     return await new Promise((resolve) => {
-      const waiter = { prepared, resolve, timer: null };
+      const waiter = { prepared, resolve, timer: null, durable: false };
+      this.ordinaryWaiterCount += 1;
       this.waiterBytes += prepared.bytes;
       this.stats.waiterPeakBytes = Math.max(this.stats.waiterPeakBytes, this.waiterBytes);
       waiter.timer = setTimeout(() => {
         const index = this.waiters.indexOf(waiter);
         if (index >= 0) {
           this.waiters.splice(index, 1);
+          this.ordinaryWaiterCount = Math.max(0, this.ordinaryWaiterCount - 1);
           this.waiterBytes = Math.max(0, this.waiterBytes - prepared.bytes);
         }
         resolve(this.#rejectResult({ accepted: false, reason: 'queue_timeout', bytes: prepared.bytes }, options.priority));
@@ -255,11 +307,12 @@ export class DaemonOutputWriter {
     if (prepared.bytes > this.maxLineBytes) {
       return { accepted: false, reason: 'line_too_large', bytes: prepared.bytes, limit: this.maxLineBytes };
     }
-    if (this.#queueCount() >= this.maxQueueItems) {
-      return { accepted: false, reason: 'queue_full', bytes: prepared.bytes, limit: this.maxQueueItems, limitKind: 'items' };
-    }
     const reserveEligible = prepared.priority === 'control'
       && prepared.bytes <= this.controlReserveBytes;
+    const itemLimit = this.maxQueueItems + (reserveEligible ? this.controlReserveItems : 0);
+    if (this.#queueCount() >= itemLimit) {
+      return { accepted: false, reason: 'queue_full', bytes: prepared.bytes, limit: itemLimit, limitKind: 'items' };
+    }
     const limit = this.maxQueueBytes + (reserveEligible ? this.controlReserveBytes : 0);
     const projected = this.getWritableLength() + this.queuedBytes + prepared.bytes;
     this.stats.projectedPeakBytes = Math.max(this.stats.projectedPeakBytes, projected);
@@ -288,8 +341,15 @@ export class DaemonOutputWriter {
     if (this.draining || this.#queueCount() > 0) {
       this.queue.push(item);
       this.queuedBytes += prepared.bytes;
+      if (prepared.priority === 'control') {
+        this.queuedControlItems += 1;
+        this.queuedControlBytes += prepared.bytes;
+      }
       this.stats.queuedItems += 1;
       this.stats.queuedPeakBytes = Math.max(this.stats.queuedPeakBytes, this.queuedBytes);
+      this.stats.queuedPeakItems = Math.max(this.stats.queuedPeakItems, this.#queueCount());
+      this.stats.queuedControlPeakItems = Math.max(this.stats.queuedControlPeakItems, this.queuedControlItems);
+      this.stats.queuedControlPeakBytes = Math.max(this.stats.queuedControlPeakBytes, this.queuedControlBytes);
       return { accepted: true, queued: true, bytes: prepared.bytes, projected };
     }
     const written = this.#writeNow(item);
@@ -373,6 +433,10 @@ export class DaemonOutputWriter {
       this.queue[this.queueHead] = null;
       this.queueHead += 1;
       this.queuedBytes -= item.bytes;
+      if (item.priority === 'control') {
+        this.queuedControlItems = Math.max(0, this.queuedControlItems - 1);
+        this.queuedControlBytes = Math.max(0, this.queuedControlBytes - item.bytes);
+      }
       if (!this.#itemStillValid(item)) continue;
       this.#writeNow(item);
     }
@@ -427,7 +491,13 @@ export class DaemonOutputWriter {
       const waiter = this.waiters[index];
       if (this.closed) {
         this.waiters.splice(index, 1);
-        this.waiterBytes = Math.max(0, this.waiterBytes - waiter.prepared.bytes);
+        if (waiter.durable) {
+          this.durableWaiterCount = Math.max(0, this.durableWaiterCount - 1);
+          this.durableWaiterBytes = Math.max(0, this.durableWaiterBytes - waiter.prepared.bytes);
+        } else {
+          this.ordinaryWaiterCount = Math.max(0, this.ordinaryWaiterCount - 1);
+          this.waiterBytes = Math.max(0, this.waiterBytes - waiter.prepared.bytes);
+        }
         clearTimeout(waiter.timer);
         waiter.resolve({ accepted: false, reason: 'closed', error: this.error?.message || 'Daemon output stream is closed' });
         continue;
@@ -436,7 +506,13 @@ export class DaemonOutputWriter {
       if (rejection) {
         if (rejection.reason === 'invalid') {
           this.waiters.splice(index, 1);
-          this.waiterBytes = Math.max(0, this.waiterBytes - waiter.prepared.bytes);
+          if (waiter.durable) {
+            this.durableWaiterCount = Math.max(0, this.durableWaiterCount - 1);
+            this.durableWaiterBytes = Math.max(0, this.durableWaiterBytes - waiter.prepared.bytes);
+          } else {
+            this.ordinaryWaiterCount = Math.max(0, this.ordinaryWaiterCount - 1);
+            this.waiterBytes = Math.max(0, this.waiterBytes - waiter.prepared.bytes);
+          }
           clearTimeout(waiter.timer);
           waiter.resolve(rejection);
           continue;
@@ -445,7 +521,13 @@ export class DaemonOutputWriter {
         continue;
       }
       this.waiters.splice(index, 1);
-      this.waiterBytes = Math.max(0, this.waiterBytes - waiter.prepared.bytes);
+      if (waiter.durable) {
+        this.durableWaiterCount = Math.max(0, this.durableWaiterCount - 1);
+        this.durableWaiterBytes = Math.max(0, this.durableWaiterBytes - waiter.prepared.bytes);
+      } else {
+        this.ordinaryWaiterCount = Math.max(0, this.ordinaryWaiterCount - 1);
+        this.waiterBytes = Math.max(0, this.waiterBytes - waiter.prepared.bytes);
+      }
       clearTimeout(waiter.timer);
       waiter.resolve(this.#enqueuePrepared(waiter.prepared));
     }
@@ -483,6 +565,8 @@ export class DaemonOutputWriter {
     this.queue.length = 0;
     this.queueHead = 0;
     this.queuedBytes = 0;
+    this.queuedControlItems = 0;
+    this.queuedControlBytes = 0;
     for (const item of queued) {
       if (!item.onWritten) continue;
       try {
@@ -492,6 +576,9 @@ export class DaemonOutputWriter {
       }
     }
     this.waiterBytes = 0;
+    this.ordinaryWaiterCount = 0;
+    this.durableWaiterCount = 0;
+    this.durableWaiterBytes = 0;
     for (const waiter of this.waiters.splice(0)) {
       clearTimeout(waiter.timer);
       waiter.resolve({ accepted: false, reason: 'closed', error: error.message });

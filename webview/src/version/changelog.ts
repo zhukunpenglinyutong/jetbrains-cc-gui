@@ -13,6 +13,30 @@ export interface ChangelogEntry {
 
 export const CHANGELOG_DATA: ChangelogEntry[] = [
   {
+    version: '0.7.4',
+    date: '2026-12-28',
+    content: {
+      en: `🔧 Improvements
+- **Enable the floating selection toolbar per project** in Settings → Behavior. It is now off by default.
+- **Keep dropdown menus aligned with the input toolbar** when the chat panel is resized.
+
+🐛 Fixes
+- **Keep messages and attachments available for retry** if Node.js verification fails or you stop a send during verification. Switching sessions no longer redirects a pending send to the new session.
+- **Keep approvals, answers and plan decisions tied to the displayed request** when multiple dialogs arrive together.
+- **Keep late output from a previous turn out of the current reply** and prevent old loading updates from sending the next queued message early.
+- **Protect drafts and images during window recovery** and hide more sensitive values in Hook previews.`,
+      zh: `🔧 改进
+- **按项目开启选区浮动工具栏**。工具栏现默认关闭，可在「设置 → 行为」中开启。
+- **调整聊天面板大小时，下拉菜单跟随输入工具栏移动**。
+
+🐛 修复
+- **Node.js 检测失败或检测期间停止发送时，保留消息和附件供重试**。切换会话后，待发消息不会误发到新会话。
+- **权限确认、问题回答和计划审批只对当前显示的请求生效**，多个弹窗同时到达时也能按顺序处理。
+- **避免上一轮迟到的内容混入当前回复**，防止旧的加载状态让队列提前发送下一条消息。
+- **窗口恢复时保护草稿和图片**，并在 Hook 预览中隐藏更多敏感值。`,
+    },
+  },
+  {
     version: '0.7.3',
     date: '2026-12-26',
     content: {

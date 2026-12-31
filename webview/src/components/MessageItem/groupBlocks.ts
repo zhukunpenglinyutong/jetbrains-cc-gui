@@ -1,7 +1,7 @@
 import type { ClaudeContentBlock } from '../../types';
 import {
   AGENT_TOOL_NAMES, BASH_TOOL_NAMES, FILE_MODIFY_TOOL_NAMES, READ_TOOL_NAMES,
-  REPORT_FINDINGS_TOOL_NAMES, SEARCH_TOOL_NAMES, normalizeToolName, isNonRenderedToolUse,
+  REPORT_FINDINGS_TOOL_NAMES, SEARCH_TOOL_NAMES, normalizeToolName, isNonRenderedToolUse, agyTaskAction,
 } from '../../utils/toolConstants';
 import { isDryRun } from '../../utils/mcpFileToolInput';
 import { shouldRevealThinking } from '../../utils/thinkingVisibility';
@@ -19,7 +19,7 @@ export type ActivityGroup = {
 export type EditGroup = Omit<ActivityGroup, 'type'> & { type: 'edit_group' };
 
 export type GroupedBlock =
-  | { type: 'single'; block: ClaudeContentBlock; originalIndex: number }
+  | { type: 'single'; block: ClaudeContentBlock; originalIndex: number; taskAction?: string }
   | ActivityGroup
   | EditGroup
   | { type: 'agent_group'; agentBlock: ToolBlock; followingBlocks: ToolBlock[]; startIndex: number };
@@ -55,7 +55,7 @@ export function visibleBlocks(blocks: ClaudeContentBlock[], streaming: boolean) 
 }
 
 // Only visible boundaries split runs. Keep specialized, interactive tools reachable.
-export function groupBlocks(blocks: ClaudeContentBlock[]): GroupedBlock[] {
+export function groupBlocks(blocks: ClaudeContentBlock[], provider?: string): GroupedBlock[] {
   const groups: GroupedBlock[] = [];
   blocks.forEach((block, index) => {
     if (block.type !== 'tool_use') {
@@ -64,7 +64,11 @@ export function groupBlocks(blocks: ClaudeContentBlock[]): GroupedBlock[] {
     }
     const name = normalizeToolName(block.name ?? '');
     const previous = groups.at(-1);
-    if (AGENT_TOOL_NAMES.has(name)) {
+    const taskAction = agyTaskAction(provider, block.name, block.input);
+    if (taskAction !== undefined) {
+      // Failed actions must remain inspectable even after an agent call.
+      groups.push({ type: 'single', block, originalIndex: index, taskAction });
+    } else if (AGENT_TOOL_NAMES.has(name)) {
       groups.push({ type: 'agent_group', agentBlock: block, followingBlocks: [], startIndex: index });
     } else if (previous?.type === 'agent_group' && !standalone.has(name)) {
       previous.followingBlocks.push(block);

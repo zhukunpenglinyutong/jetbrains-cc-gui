@@ -1,5 +1,6 @@
 package com.github.claudecodegui.handler;
 
+import com.github.claudecodegui.session.ClaudeSession;
 import com.github.claudecodegui.session.SessionExecutionOwnership;
 import com.github.claudecodegui.session.SessionExecutionState;
 import com.github.claudecodegui.session.SessionInteractionScope;
@@ -9,6 +10,7 @@ import com.github.claudecodegui.handler.core.HandlerContext;
 import com.github.claudecodegui.permission.PermissionRequest;
 import com.github.claudecodegui.permission.PermissionManager;
 import com.github.claudecodegui.permission.PermissionService;
+import com.github.claudecodegui.permission.nativeDiff.NativeFileReview;
 import com.github.claudecodegui.settings.CodemossSettingsService;
 import com.github.claudecodegui.util.SoundNotificationService;
 import com.github.claudecodegui.util.SystemNotificationService;
@@ -31,6 +33,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.Consumer;
 
 /**
  * Permission handler.
@@ -97,6 +100,7 @@ public class PermissionHandler extends BaseMessageHandler {
     private final AskUserQuestionVisualNotifier askUserQuestionVisualNotifier;
     private final AskUserQuestionSoundNotifier askUserQuestionSoundNotifier;
     private final EdtDispatcher edtDispatcher;
+    private final NativeFileReview nativeFileReview;
 
     /**
      * A dialog request still waiting for the user's answer, retaining the escaped
@@ -107,13 +111,15 @@ public class PermissionHandler extends BaseMessageHandler {
         final String escapedJson;
         final long sequence;
         final String dialogToken;
+        final Runnable onDenied;
 
-        PendingDialogShow(
-                CompletableFuture<T> future,
-                String escapedJson,
-                long sequence,
-                String dialogToken
-        ) {
+        PendingDialogShow(CompletableFuture<T> future, String escapedJson, long sequence, String dialogToken) {
+            this(future, escapedJson, sequence, dialogToken, null);
+        }
+
+        PendingDialogShow(CompletableFuture<T> future, String escapedJson, long sequence, String dialogToken,
+                          Runnable onDenied) {
+            this.onDenied = onDenied;
             this.future = future;
             this.escapedJson = escapedJson;
             this.sequence = sequence;
@@ -124,6 +130,7 @@ public class PermissionHandler extends BaseMessageHandler {
     static final class PendingLegacyPermission {
         final PermissionRequest request;
         final PermissionManager owner;
+        final SessionExecutionOwnership execution;
         final String escapedJson;
         final long sequence;
         final String dialogToken;
@@ -131,12 +138,14 @@ public class PermissionHandler extends BaseMessageHandler {
         PendingLegacyPermission(
                 PermissionRequest request,
                 PermissionManager owner,
+                SessionExecutionOwnership execution,
                 String escapedJson,
                 long sequence,
                 String dialogToken
         ) {
             this.request = request;
             this.owner = owner;
+            this.execution = execution;
             this.escapedJson = escapedJson;
             this.sequence = sequence;
             this.dialogToken = dialogToken;
@@ -235,7 +244,7 @@ public class PermissionHandler extends BaseMessageHandler {
         void onPermissionDenied();
     }
 
-    private PermissionDeniedCallback deniedCallback;
+    private Consumer<ClaudeSession> deniedCallback;
 
     public PermissionHandler(HandlerContext context) {
         this(context, DEFAULT_SAFETY_NET_SCHEDULER);
@@ -265,6 +274,19 @@ public class PermissionHandler extends BaseMessageHandler {
         this.edtDispatcher = edtDispatcher;
         this.askUserQuestionVisualNotifier = askUserQuestionVisualNotifier;
         this.askUserQuestionSoundNotifier = askUserQuestionSoundNotifier;
+        this.nativeFileReview = new NativeFileReview(context, this::getDialogTimeoutSeconds);
+    }
+
+    NativeFileReview fileReview() {
+        return nativeFileReview;
+    }
+
+    public boolean handleCodexFileReview(String eventJson) {
+        return nativeFileReview.handle(eventJson);
+    }
+
+    public void cancelCodexFileReviews() {
+        nativeFileReview.cancelAll();
     }
 
     long getDialogTimeoutSeconds() {
@@ -471,6 +493,10 @@ public class PermissionHandler extends BaseMessageHandler {
     }
 
     public void setPermissionDeniedCallback(PermissionDeniedCallback callback) {
+        this.deniedCallback = callback == null ? null : owner -> callback.onPermissionDenied();
+    }
+
+    public void setSessionPermissionDeniedCallback(Consumer<ClaudeSession> callback) {
         this.deniedCallback = callback;
     }
 
@@ -537,7 +563,8 @@ public class PermissionHandler extends BaseMessageHandler {
     public CompletableFuture<Integer> showFrontendPermissionDialog(String toolName, JsonObject inputs, String toolUseId) {
         String channelId = UUID.randomUUID().toString();
         CompletableFuture<Integer> future = new CompletableFuture<>();
-        bindExecutionInteraction(SessionExecutionState.WaitReason.PERMISSION, future);
+        SessionExecutionOwnership execution = bindExecutionInteraction(
+                context.getSession(), SessionExecutionState.WaitReason.PERMISSION, future);
 
         LOG.info("[PERM_SHOW] showFrontendPermissionDialog called: channelId=" + channelId + ", toolName=" + toolName);
 
@@ -557,7 +584,7 @@ public class PermissionHandler extends BaseMessageHandler {
             String requestJson = GSON.toJson(requestData);
             String escapedJson = escapeJs(requestJson);
             PendingDialogShow<Integer> pending = new PendingDialogShow<>(
-                    future, escapedJson, nextDialogSequence(), dialogToken);
+                    future, escapedJson, nextDialogSequence(), dialogToken, captureDenial(execution));
 
             synchronized (dialogLock) {
                 pendingPermissionRequests.put(channelId, pending);
@@ -596,7 +623,20 @@ public class PermissionHandler extends BaseMessageHandler {
      * Show permission request dialog (from PermissionRequest).
      */
     public void showPermissionDialog(PermissionRequest request) {
-        bindExecutionInteraction(SessionExecutionState.WaitReason.PERMISSION, request.getResultFuture());
+        preparePermissionDialog(request).run();
+    }
+
+    /** A legacy request can wait on the EDT while the next turn starts. Capture it before posting. */
+    public Runnable preparePermissionDialog(PermissionRequest request) {
+        ClaudeSession owner = context.getSession();
+        SessionExecutionOwnership execution = bindExecutionInteraction(
+                owner, SessionExecutionState.WaitReason.PERMISSION, request.getResultFuture());
+        PermissionManager manager = owner == null ? null : owner.getPermissionManager();
+        return () -> showPermissionDialog(request, manager, execution);
+    }
+
+    private void showPermissionDialog(PermissionRequest request, PermissionManager manager,
+                                      SessionExecutionOwnership execution) {
         LOG.info("[PermissionHandler] 显示权限请求对话框: " + request.getToolName());
 
         try {
@@ -620,8 +660,7 @@ public class PermissionHandler extends BaseMessageHandler {
 
             // SessionCallbackAdapter already binds the owning tab; a project-level window lookup could route to another tab.
             PendingLegacyPermission pending = new PendingLegacyPermission(
-                    request, context.getSession() == null ? null : context.getSession().getPermissionManager(),
-                    escapedJson, nextDialogSequence(), dialogToken);
+                    request, manager, execution, escapedJson, nextDialogSequence(), dialogToken);
             synchronized (dialogLock) {
                 pendingLegacyPermissionRequests.put(request.getChannelId(), pending);
             }
@@ -631,7 +670,7 @@ public class PermissionHandler extends BaseMessageHandler {
             });
             scheduleSafetyNet(request.getResultFuture(), () -> {
                 if (!request.getResultFuture().isDone()) {
-                    resolveLegacyPermission(pending, false, false, "Permission dialog timed out");
+                    resolveLegacyPermission(pending, false, false, "Permission dialog timed out", null);
                 }
             });
 
@@ -643,38 +682,34 @@ public class PermissionHandler extends BaseMessageHandler {
                 pendingLegacyPermissionRequests.entrySet().removeIf(entry -> entry.getValue().request == request);
             }
 
-            denyLegacyRequest(request, "Failed to show permission dialog");
+            if (request.tryReject("Failed to show permission dialog", true)) {
+                notifyPermissionDenied(execution, false);
+            }
         }
     }
 
-    private void bindExecutionInteraction(SessionExecutionState.WaitReason reason, CompletableFuture<?> future) {
+    private static SessionExecutionOwnership bindExecutionInteraction(
+            ClaudeSession owner, SessionExecutionState.WaitReason reason, CompletableFuture<?> future) {
+        if (owner == null) {
+            return null;
+        }
         try {
-            com.github.claudecodegui.session.ClaudeSession owner = context.getSession();
-            if (owner != null) {
-                SessionExecutionOwnership execution =
-                        SessionInteractionScope.resolve(owner.getState().currentExecutionOwnership());
-                if (execution != null) {
-                    execution.bindInteraction(reason, future);
-                }
+            SessionExecutionOwnership execution = SessionInteractionScope.resolve(
+                    owner.getState().currentExecutionOwnership());
+            if (execution != null) {
+                execution.bindInteraction(reason, future);
             }
+            return execution;
         } catch (RuntimeException error) {
             LOG.warn("[SessionExecution] Dialog observation unavailable", error);
         }
+        return null;
     }
 
-    private void denyLegacyRequest(PermissionRequest request, String message) {
-        request.reject(message, true);
-        notifyPermissionDenied();
-    }
-
-    private void resolveLegacyPermission(
-            PendingLegacyPermission pending,
-            boolean allow,
-            boolean remember,
-            String rejectMessage
-    ) {
+    private void resolveLegacyPermission(PendingLegacyPermission pending, boolean allow, boolean remember,
+                                         String rejectMessage, Runnable onCurrentDenial) {
         if (pending.owner != null) {
-            pending.owner.handlePermissionDecision(pending.request, allow, remember, rejectMessage);
+            pending.owner.handlePermissionDecision(pending.request, allow, remember, rejectMessage, onCurrentDenial);
         } else if (allow) {
             pending.request.accept();
         } else {
@@ -726,32 +761,52 @@ public class PermissionHandler extends BaseMessageHandler {
                 } else {
                     responseValue = PermissionService.PermissionResponse.DENY.getValue();
                 }
-                pending.future.complete(responseValue);
+                boolean answered = pending.future.complete(responseValue);
                 safeForceCloseFrontendDialog(
                         "forceClosePermissionDialog", channelId, pending.dialogToken);
                 LOG.info("[PERM_DECISION] Future completed with value=" + responseValue);
 
-                if (!allow) {
-                    notifyPermissionDenied();
+                if (answered && !allow && pending.onDenied != null) {
+                    pending.onDenied.run();
                 }
             } else if (legacyPending != null) {
                 LOG.info("[PERM_DECISION] Completing legacy permission request for channelId=" + channelId);
-                resolveLegacyPermission(legacyPending, allow, remember, rejectMessage);
-                if (!allow) {
-                    notifyPermissionDenied();
-                }
+                resolveLegacyPermission(legacyPending, allow, remember, rejectMessage,
+                        () -> notifyPermissionDenied(legacyPending.execution, false));
             }
         } catch (Exception e) {
             LOG.error("[PERM_DECISION] ERROR: errorClass=" + errorClass(e), e);
         }
     }
 
-    /**
-     * Notify that permission was denied.
-     */
-    private void notifyPermissionDenied() {
-        if (deniedCallback != null) {
-            deniedCallback.onPermissionDenied();
+    private Runnable captureDenial(SessionExecutionOwnership observed) {
+        var delivered = SessionInteractionScope.denialTarget(observed);
+        boolean unscoped = observed == null;
+        return () -> delivered.thenAccept(target -> notifyPermissionDenied(target, unscoped)).exceptionally(error -> {
+            LOG.warn("[PERM_DECISION] Could not deliver the permission denial", error);
+            return null;
+        });
+    }
+
+    /** Completing the dialog future can synchronously start a successor before we get here. */
+    private void notifyPermissionDenied(SessionExecutionOwnership execution, boolean unscoped) {
+        ClaudeSession owner = context.getSession();
+        Consumer<ClaudeSession> interrupt = deniedCallback;
+        if (owner == null || execution == null || interrupt == null) {
+            return;
+        }
+        synchronized (owner.getState().getMessageStateLock()) {
+            // Only these file-IPC providers still omit executionScope. An idle Claude runtime
+            // can emit an unscoped request even after its successor has already started.
+            String provider = owner.getState().getProvider();
+            if (unscoped && !"dsh".equals(provider) && !"grok".equals(provider) && !"omp".equals(provider)) {
+                return;
+            }
+            if (owner == context.getSession() && owner.getState().getExecutionState() == execution.state()
+                    && execution.state().currentTurn() == execution.turn() && execution.state().hasLiveTurn()
+                    && !execution.state().isStopRequested(execution.turn())) {
+                interrupt.accept(owner);
+            }
         }
     }
 
@@ -761,6 +816,7 @@ public class PermissionHandler extends BaseMessageHandler {
      */
     public void clearPendingRequests() {
         LOG.info("[PERM_CLEAR] Clearing all pending permission requests");
+        cancelCodexFileReviews();
 
         List<Map.Entry<String, PendingDialogShow<Integer>>> permissionEntries = new ArrayList<>();
         List<Map.Entry<String, PendingLegacyPermission>> legacyEntries = new ArrayList<>();
@@ -783,7 +839,7 @@ public class PermissionHandler extends BaseMessageHandler {
             entry.getValue().future.complete(PermissionService.PermissionResponse.DENY.getValue());
         }
         for (Map.Entry<String, PendingLegacyPermission> entry : legacyEntries) {
-            resolveLegacyPermission(entry.getValue(), false, false, "Session changed");
+            resolveLegacyPermission(entry.getValue(), false, false, "Session changed", null);
         }
         for (Map.Entry<String, PendingDialogShow<JsonObject>> entry : askUserEntries) {
             entry.getValue().future.complete(null);
@@ -840,7 +896,7 @@ public class PermissionHandler extends BaseMessageHandler {
      */
     public CompletableFuture<JsonObject> showAskUserQuestionDialog(String requestId, JsonObject questionsData) {
         CompletableFuture<JsonObject> future = new CompletableFuture<>();
-        bindExecutionInteraction(SessionExecutionState.WaitReason.QUESTION, future);
+        bindExecutionInteraction(context.getSession(), SessionExecutionState.WaitReason.QUESTION, future);
 
         LOG.debug("[ASK_USER_QUESTION][SHOW_DIALOG] Starting showAskUserQuestionDialog");
         LOG.debug("[ASK_USER_QUESTION][SHOW_DIALOG] requestId=" + requestId);
@@ -956,7 +1012,7 @@ public class PermissionHandler extends BaseMessageHandler {
      */
     public CompletableFuture<JsonObject> showPlanApprovalDialog(String requestId, JsonObject planData) {
         CompletableFuture<JsonObject> future = new CompletableFuture<>();
-        bindExecutionInteraction(SessionExecutionState.WaitReason.PLAN, future);
+        bindExecutionInteraction(context.getSession(), SessionExecutionState.WaitReason.PLAN, future);
 
         LOG.debug("[PLAN_APPROVAL][SHOW_DIALOG] Starting showPlanApprovalDialog");
         LOG.debug("[PLAN_APPROVAL][SHOW_DIALOG] requestId=" + requestId);

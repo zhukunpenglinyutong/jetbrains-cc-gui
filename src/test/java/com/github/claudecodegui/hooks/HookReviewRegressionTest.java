@@ -58,6 +58,31 @@ public class HookReviewRegressionTest {
         }
     }
 
+    @Test public void disabledClaudeHooksKeepTheSameSanitizedExtensionsAndPreview() throws Exception {
+        Path home = temporary.getRoot().toPath();
+        Path source = settings(home, """
+                {"hooks":{"Stop":[{"type":"command","command":"echo token=demo; continue",
+                  "custom":[{"label":"safe","credentials":"sample"}]}]}}
+                """);
+        HookCatalogService catalog = new HookCatalogService(home);
+        HookToggleService service = new HookToggleService(home);
+        JsonObject active = item(catalog, false);
+        assertTrue(service.toggle(null, request(active, false)).get("success").getAsBoolean());
+        JsonObject disabled = item(catalog, true);
+
+        assertEquals(active.get("managedKey"), disabled.get("managedKey"));
+        assertEquals(disabled.get("sourceId"), item(catalog, true).get("sourceId"));
+        assertEquals(HookSourceRevision.read(source), disabled.get("revision").getAsString());
+        assertEquals("echo token=<redacted>; continue", disabled.get("command").getAsString());
+        assertEquals(active.get("extensions"), disabled.get("extensions"));
+        assertEquals(active.get("rawPreview"), disabled.get("rawPreview"));
+        assertEquals(JsonParser.parseString("""
+                {"custom":[{"label":"safe","credentials":"<redacted>"}]}
+                """), disabled.get("extensions"));
+        assertFalse(disabled.get("rawPreview").getAsString().contains("demo"));
+        assertFalse(disabled.get("rawPreview").getAsString().contains("sample"));
+    }
+
     @Test public void changedEventShapeCannotDiscardThePrivateRecoveryEntry() throws Exception {
         Path home = temporary.getRoot().toPath();
         Path source = settings(home, ORIGINAL);

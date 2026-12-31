@@ -11,6 +11,33 @@ function userMessage(blocks: unknown[]) {
 }
 
 describe('buildSubagentProcessModel', () => {
+  it('shows the original agy command without its task controls', () => {
+    const history = { success: true, provider: 'gemini', messages: [assistantMessage([
+      { type: 'tool_use', name: 'run_command', input: { CommandLine: 'pwd' } },
+      { type: 'tool_use', name: 'manage_task', input: { Action: 'list' } },
+    ])] };
+    expect(buildSubagentProcessModel(history).toolCalls.map(tool => tool.name)).toEqual(['run_command']);
+  });
+
+  it.each([{ completed: true }, { status: 'completed' }, { status: 'error' }] as const)(
+    'retains indeterminate checks after a Gemini child finishes with %j', terminal => {
+      const history = { success: true, provider: 'gemini', ...terminal, messages: [assistantMessage([
+        { type: 'tool_use', id: 'lost', name: 'manage_task', input: { Action: 'list' } },
+        { type: 'tool_use', id: 'empty', name: 'manage_task', input: { Action: 'status', TaskId: ' job ' } },
+      ]), userMessage([{ type: 'tool_result', tool_use_id: 'empty', content: '' }])] };
+      expect(buildSubagentProcessModel(history).toolCalls).toMatchObject([
+        { name: 'list' }, { name: 'status', detail: 'job' },
+      ]);
+    });
+
+  it.each(['codex', 'gemini'])('retains MCP task calls in %s subagent history', provider => {
+    const history = { success: true, provider, messages: [assistantMessage([
+      { type: 'tool_use', name: 'manage_task', input: { server: 'tracker', arguments: {} } },
+      { type: 'tool_use', name: 'mcp__tracker__manage_task' },
+    ])] };
+    expect(buildSubagentProcessModel(history).toolCalls.map(tool => tool.name)).toEqual(['manage_task', 'mcp__tracker__manage_task']);
+  });
+
   it('selects the latest native turn report even when only the earlier turn has final_answer phase', () => {
     const model = buildSubagentProcessModel({ success: true, completed: true, latestTurnId: 'new-turn', messages: [
       { type: 'assistant', raw: { codexTurnId: 'old-turn', codexPhase: 'final_answer', message: { content: [

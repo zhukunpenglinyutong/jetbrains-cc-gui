@@ -151,6 +151,12 @@ public class PermissionManager {
      * @param rejectMessage the reason for rejection
      */
     public void handlePermissionDecision(PermissionRequest request, boolean allow, boolean remember, String rejectMessage) {
+        handlePermissionDecision(request, allow, remember, rejectMessage, null);
+    }
+
+    /** A superseded or cancelled dialog may not interrupt the active request. */
+    public void handlePermissionDecision(PermissionRequest request, boolean allow, boolean remember,
+                                         String rejectMessage, Runnable onCurrentDenial) {
         // Superseded requests must finish their own futures without removing replacements or changing permission memory.
         boolean current = pendingRequests.remove(request.getChannelId(), request);
         if (request.getResultFuture().isDone()) {
@@ -162,7 +168,10 @@ public class PermissionManager {
         if (allow) {
             request.accept();
         } else {
-            request.reject(rejectMessage, true);
+            boolean answered = request.tryReject(rejectMessage, true);
+            if (answered && current && onCurrentDenial != null) {
+                onCurrentDenial.run();
+            }
         }
     }
 

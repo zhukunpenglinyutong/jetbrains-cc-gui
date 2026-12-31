@@ -134,6 +134,16 @@
       "on": "切到其他窗口时才响铃，留在 IDE 内保持安静。",
       "note": "只对已开启的提问或完成提示音生效。这里假设任务完成提示音已开启。"
     },
+    "selectionToolbar": {
+      "name": "选中代码时显示快捷工具栏",
+      "keywords": "悬浮弹窗 悬浮窗 浮动工具栏 悬浮工具栏 选区 编辑器 发送到 CC GUI 向 CC GUI 提问 Send to CC GUI Ask CC GUI",
+      "hint": "仅对当前项目生效",
+      "off": "选中代码后，CC GUI 工具栏不会弹出。",
+      "on": "在选区旁直接发送代码引用或向 CC GUI 提问。",
+      "note": "关闭后仍可使用编辑器右键菜单和快捷键。",
+      "send": "发送到 CC GUI",
+      "ask": "向 CC GUI 提问"
+    },
     "diff": {
       "name": "展开代码差异",
       "keywords": "默认展开差异 内联 diff",
@@ -886,7 +896,8 @@
     "codexCompactUsage": "请直接使用 /compact，无需参数",
     "codexCompactStarted": "Codex 正在压缩会话上下文",
     "codexReviewUsage": "请直接使用 /review，无需参数",
-    "codexReviewStarted": "Codex 正在审查工作区改动",
+    "codexReviewFailed": "Codex 审查失败",
+    "codexSupplierSwitchPending": "Codex 正在检查所选供应商，请在检查完成后重新发送。",
     "codexDiffUsage": "请直接使用 /diff，无需参数",
     "codexApprovalsUsage": "请直接使用 /approvals，无需参数",
     "codexCliOutdated": "Codex CLI {{version}} 版本较旧，部分模型和权限模式可能无法正常使用，请升级到 {{minimumVersion}} 或更高版本。",
@@ -904,7 +915,15 @@
     "backgroundTasksActive_one": "{{count}} 个运行中",
     "backgroundTasksActive_other": "{{count}} 个运行中",
     "backgroundTasksStopAfterAnswer": "回答结束后可停止",
+    "backgroundTaskActions": {
+      "kill": "停止任务",
+      "send_input": "发送输入",
+      "status": "任务状态",
+      "list": "任务列表"
+    },
     "backgroundTaskDetails": {
+      "waiting": "等待中",
+      "background": "转入后台后经过的时间",
       "type": "类型",
       "taskId": "任务 ID",
       "runId": "运行 ID",
@@ -912,6 +931,7 @@
       "elapsed": "已运行"
     },
     "backgroundTaskTypes": {
+      "schedule": "定时任务",
       "local_bash": "命令",
       "local_agent": "子代理",
       "remote_agent": "远程代理",
@@ -2514,6 +2534,7 @@
       "queued": "排队中：{{count}}"
     },
     "timedOut": "已超时",
+    "receiptGroup": "{{count}} 条权限记录",
     "allowSession": "本次会话允许",
     "dialogTitle": "权限请求",
     "allow": "允许一次",
@@ -2527,6 +2548,9 @@
       "Read": "读取文件",
       "ReadBatch": "批量读取文件",
       "Bash": "执行命令",
+      "codexCommandExecution": "执行命令",
+      "codexFileChange": "修改文件",
+      "codexPermissions": "额外权限",
       "TodoWrite": "写入待办",
       "TodoRead": "读取待办",
       "WebSearch": "网页搜索",
@@ -2540,6 +2564,11 @@
     "requestedPermissions": "请求的原生权限",
     "allowWithRule": "允许并添加此命令规则",
     "allowWithNetworkRule": "允许并添加此网络规则",
+    "denyWithNetworkRule": "拒绝并添加此网络规则",
+    "scopeNetwork": "网络",
+    "scopeRead": "文件系统（读取）",
+    "scopeWrite": "文件系统（写入）",
+    "scopeNone": "无额外权限",
     "codexDeliveryRetry": "Codex 没有收到你的选择（{{error}}），请重新选择。",
     "codexDeliveryFailed": "Codex 没有收到你的选择（{{error}}）。如果对话没有继续，请点击停止后重新发送。",
     "codexDeliveryUnconfirmed": "Codex 还没有确认收到你的选择（{{error}}）。它可能仍会生效，请不要重复作答；如果对话没有继续，请点击停止后重新发送。"
@@ -2598,6 +2627,9 @@
     "copySuccess": "{{label}}已复制到剪切板",
     "copyFailed": "复制失败",
     "newSessionCreatedReady": "新会话已创建，可以开始提问",
+    "codexSupplierSwitchUnsupported": "此 Codex 会话无法使用所选供应商。请保留当前供应商，或新建会话。",
+    "codexSupplierHeadersConflict": "切换会沿用原供应商的请求头，Codex 已保留当前供应商。请新建会话来使用所选供应商。",
+    "codexSupplierCheckFailed": "Codex 无法完成供应商检查，已保留当前供应商。请重试。",
     "providerSwitchSuccess": "供应商切换成功！",
     "providerSwitchFailed": "切换供应商失败",
     "operationSuccess": "操作成功",
@@ -3634,6 +3666,8 @@
     "tooltipFull": "重写提示词以提供更多上下文并改善 AI 响应",
     "shortcut": "⌘/",
     "enhancing": "正在增强提示词...",
+    "failed": "提示词增强失败",
+    "partialResult": "增强后的提示词不完整。",
     "originalPrompt": "原始提示词",
     "enhancedPrompt": "增强后的提示词",
     "useEnhanced": "使用增强版本",

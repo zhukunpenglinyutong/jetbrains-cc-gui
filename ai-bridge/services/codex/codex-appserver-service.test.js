@@ -191,6 +191,33 @@ test('a thread recorded under a reserved built-in provider keeps the bound suppl
   } finally { await service.resetRuntime(); }
 });
 
+test('a reserved-provider mismatch preserves the history and explains recovery', async () => {
+  const rejectedError = new ClassifiedError('RPC_ERROR', 'Provider mismatch', {
+    method: 'thread/resume', rpcCode: -32600, data: { type: 'modelProviderMismatch',
+      modelProvider: 'openai', currentModelProvider: 'ccgui_session' },
+  });
+  const { service, clients, dispatchCounts } = legacyProviderFixture({ recordedProvider: 'openai', rejectedError });
+  try {
+    await assert.rejects(service.preconnect({ threadId: THREAD_ID }), {
+      code: 'CODEX_PROVIDER_SWITCH_UNSUPPORTED',
+      message: /Keep its current supplier, or start a new conversation/,
+    });
+    assert.equal(clients.length, 1);
+    assert.equal(dispatchCounts.get('turn/start') ?? 0, 0);
+  } finally { await service.resetRuntime(); }
+});
+
+test('an alias with inherited headers is rejected before opening a replacement writer', async () => {
+  const { service, clients, resumes } = legacyProviderFixture({ recordedProvider: 'OpenAI' });
+  try {
+    await service.ensureRuntime();
+    service.activeConfig = { model_providers: { OpenAI: { http_headers: { 'X-Old-Route': 'fixture' } } } };
+    await assert.rejects(service.preconnect({ threadId: THREAD_ID }), { code: 'CODEX_PROVIDER_HEADERS_CONFLICT' });
+    assert.equal(clients.length, 1);
+    assert.equal(resumes.length, 0);
+  } finally { await service.resetRuntime(); }
+});
+
 test('a provider mismatch reported only in the Codex 0.169 message still resumes the legacy thread', async () => {
   // 0.169 moved the check into config loading and no longer attaches the structured mismatch data.
   const fixture = legacyProviderFixture({ rejectedError: new ClassifiedError('RPC_ERROR',
@@ -405,6 +432,7 @@ test('idle deletion preserves a running verified child after its approval and pa
     assert.equal(service.pendingInteractions.size, 0);
     assert.equal(service.operations.size, 0);
     const client = getClient();
+    assert.equal(service.canChangeRoute(), false, 'a running child still owns the current route');
     await assert.rejects(service.releaseThread(THREAD_ID, { onlyIfIdle: true }), { code: 'SESSION_RUNNING' });
     assert.equal(client.alive, true);
     assert.equal(child.state, 'running');
@@ -412,6 +440,7 @@ test('idle deletion preserves a running verified child after its approval and pa
     assert.equal(dispatchCounts.get('turn/interrupt') ?? 0, 0);
     notify(childTerminal);
     await waitFor(() => child.state === 'idle');
+    assert.equal(service.canChangeRoute(), true);
     assert.deepEqual(await service.releaseThread(THREAD_ID, { onlyIfIdle: true }), { released: THREAD_ID });
     assert.equal(client.alive, false);
   } finally { await service.resetRuntime(); }
@@ -2069,8 +2098,104 @@ test('native token snapshots keep context and turn accounting separate', async (
     const result = markers.find((marker) => String(marker).includes('"type":"result"'));
     const context = markers.find((marker) => String(marker).includes('token_count'));
     assert.match(result, /"input_tokens":120/);
+    assert.equal(JSON.parse(result.slice('[MESSAGE]'.length)).last_token_usage.input_tokens, 50);
     assert.match(context, /"input_tokens":50/);
     assert.match(context, /"model_context_window":1000/);
+  } finally { await service.resetRuntime(); }
+});
+
+test('native token results preserve per-call writes and effective service tier without replaying old usage', async () => {
+  const results = [];
+  const { service, getPeer } = makeService({ scenario: 'never-respond', serviceOpts: {
+    emitMarker: (_operation, marker) => {
+      if (String(marker).startsWith('[MESSAGE]')) {
+        const message = JSON.parse(marker.slice('[MESSAGE]'.length));
+        if (message.type === 'result') results.push(message);
+      }
+    },
+  } });
+  try {
+    const operation = service.enqueueOperation({ kind: 'send', settings: { serviceTier: 'fast' } });
+    await waitFor(() => operation.nativeTurnId);
+    const { threadId, nativeTurnId: turnId } = operation;
+    service.updateSettings({ serviceTier: null });
+    const notify = (tokenUsage, id = turnId) => getPeer().notify({ method: 'thread/tokenUsage/updated',
+      params: { threadId, turnId: id, tokenUsage } });
+    const first = { inputTokens: 150000, cacheWriteInputTokens: 10000, cachedInputTokens: 20000, outputTokens: 100 };
+    const last = { input_tokens: 150000, cache_write_input_tokens: 30000, cached_input_tokens: 10000, output_tokens: 200 };
+    const total = { inputTokens: 300000, cacheWriteInputTokens: 40000, cachedInputTokens: 30000, outputTokens: 300 };
+    notify({ total: first, last: first });
+    notify({ total, last });
+    notify({ total, last, serviceTier: 'default' });
+    notify({ total, last, serviceTier: 'default' });
+    notify({ total: first, last: first });
+    notify({ total: first, last: first }, 'prior-turn');
+    getPeer().notify({ method: 'turn/completed', params: { threadId,
+      turn: { id: turnId, status: 'completed', usage: { outputTokens: 305 } } } });
+    await operation.promise;
+    assert.deepEqual(results.map(result => [result.usage.input_tokens, result.usage.cache_write_input_tokens,
+      result.last_token_usage?.cache_write_input_tokens, result.service_tier, result.requested_service_tier]),
+      [[150000, 10000, 10000, undefined, 'fast'], [300000, 40000, 30000, undefined, 'fast'],
+        [300000, 40000, 30000, 'default', 'fast'],
+        [300000, 40000, undefined, undefined, 'fast']]);
+    assert.equal(results.at(-1).usage.output_tokens, 305);
+
+    const next = service.enqueueOperation({ kind: 'send', threadId, settings: { serviceTier: null } });
+    await waitFor(() => next.nativeTurnId);
+    notify({ total: { ...total, inputTokens: 310000, cacheWriteInputTokens: 42000, outputTokens: 305 } }, next.nativeTurnId);
+    assert.equal(results.at(-1).usage.output_tokens, 0);
+    assert.equal(results.at(-1).usage.cache_read_input_tokens, 0);
+    assert.equal(results.at(-1).usage.input_tokens, 10000);
+    assert.equal(results.at(-1).usage.cache_write_input_tokens, 2000);
+    assert.equal(results.at(-1).requested_service_tier, 'default');
+    getPeer().notify({ method: 'thread/settings/updated', params: { threadId, threadSettings: { serviceTier: 'priority' } } });
+    notify({ total: { ...total, inputTokens: 320000, cacheWriteInputTokens: 43000, outputTokens: 305 },
+      last: { inputTokens: 10000, cacheWriteInputTokens: 1000 } }, next.nativeTurnId);
+    assert.equal(results.at(-1).requested_service_tier, 'fast');
+  } finally { await service.resetRuntime(); }
+});
+
+test('last-only calls accumulate even when identical and reconcile with thread totals and the served tier', async () => {
+  const markers = [];
+  const { service, getPeer } = makeService({ scenario: 'never-respond',
+    serviceOpts: { emitMarker: (_operation, marker) => markers.push(marker) } });
+  try {
+    const operation = service.enqueueOperation({ kind: 'send', settings: { serviceTier: 'fast' } });
+    await waitFor(() => operation.nativeTurnId);
+    const { threadId, nativeTurnId: turnId } = operation;
+    const last = { inputTokens: 150000, cacheWriteInputTokens: 5000 };
+    const total = { inputTokens: 450000, cacheWriteInputTokens: 15000 };
+    for (const tokenUsage of [{ last }, { last }, { last, total }]) {
+      getPeer().notify({ method: 'thread/tokenUsage/updated', params: { threadId, turnId, tokenUsage } });
+    }
+    getPeer().notify({ method: 'turn/completed', params: { threadId,
+      turn: { id: turnId, status: 'completed', usage: { ...total, service_tier: 'default' } } } });
+    await operation.promise;
+    const results = markers.filter(marker => String(marker).includes('"type":"result"'))
+      .map(marker => JSON.parse(marker.slice('[MESSAGE]'.length)));
+    assert.deepEqual(results.map(result => [result.usage.input_tokens, result.usage.cache_write_input_tokens,
+      result.last_token_usage?.input_tokens, result.service_tier ?? result.requested_service_tier]), [
+      [150000, 5000, 150000, 'fast'], [300000, 10000, 150000, 'fast'],
+      [450000, 15000, 150000, 'fast'], [450000, 15000, undefined, 'default'],
+    ]);
+  } finally { await service.resetRuntime(); }
+});
+
+test('completion-only usage carries the served tier and no invented request breakdown', async () => {
+  const markers = [];
+  const { service, getPeer } = makeService({ scenario: 'never-respond',
+    serviceOpts: { emitMarker: (_operation, marker) => markers.push(marker) } });
+  try {
+    const operation = service.enqueueOperation({ kind: 'send', settings: { serviceTier: 'fast' } });
+    await waitFor(() => operation.nativeTurnId);
+    getPeer().notify({ method: 'turn/completed', params: { threadId: operation.threadId,
+      turn: { id: operation.nativeTurnId, status: 'completed', serviceTier: null,
+        usage: { input_tokens: 30000, cache_write_input_tokens: 5000 } } } });
+    await operation.promise;
+    const result = JSON.parse(markers.find(marker => marker.includes('"type":"result"')).slice('[MESSAGE]'.length));
+    assert.equal(result.service_tier, 'default');
+    assert.equal(result.usage.cache_write_input_tokens, 5000);
+    assert.equal(result.last_token_usage, undefined);
   } finally { await service.resetRuntime(); }
 });
 
@@ -2576,6 +2701,23 @@ test('after a disconnect the next send resumes the thread without resending task
     if (service.client) {
       service.client.close();
     }
+  }
+});
+
+test('reset during a route rebuild does not restart a released runtime', async () => {
+  const { service } = makeService({ scenario: 'early-notification' });
+  try {
+    await service.ensureRuntime();
+    const generation = service.runtimeGeneration;
+    const change = service.notifyLaunchConfigChange({}, 'replacement', { routeChanged: true });
+    assert.equal(change.rebuild, 'immediate');
+    await service.resetRuntime();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(service.runtimeGeneration, generation);
+    assert.equal(service.state, 'stopped');
+    assert.equal(service.client, null);
+  } finally {
+    await service.resetRuntime();
   }
 });
 
@@ -4413,5 +4555,149 @@ for (const reply of ['timeout', 'wrong turn', 'refusal']) {
       assert.ok((await readCodexSteerIds(op.threadId)).has(steerUuid));
       assert.equal(service.pendingSteerReceipts.size, 0);
     } finally { await service.resetRuntime(); }
+  });
+}
+
+test('late binding migrates contextCompaction state and keeps one display identity', async () => {
+  const markers = [];
+  const fixture = makeService({ scenario: 'silent-start',
+    serviceOpts: { emitMarker: (_operation, marker) => markers.push(marker) } });
+  const { service, getPeer, getClient } = fixture;
+  try {
+    await service.ensureRuntime();
+    const operation = service.enqueueOperation({ kind: 'send',
+      markerPayload: { input: [{ type: 'text', text: 'late compact' }] } });
+    await waitFor(() => operation.threadId && getPeer().pendingAcks.size > 0, 1000, 'silent turn start');
+    const threadId = operation.threadId;
+    const client = getClient();
+    client.emit('notification', { method: 'item/started', params: { threadId,
+      item: { id: 'late-compact', type: 'contextCompaction', summary: 'started' } } });
+    getPeer().ackPending(operation.rpcId, { turn: { id: 'late-turn-compact' } });
+    await waitFor(() => operation.nativeTurnId === 'late-turn-compact', 1000, 'late compaction binding');
+    client.emit('notification', { method: 'item/completed', params: { threadId, turnId: 'late-turn-compact',
+      item: { id: 'late-compact', type: 'contextCompaction', summary: 'final summary' } } });
+    client.emit('notification', { method: 'turn/completed', params: { threadId,
+      turn: { id: 'late-turn-compact', status: 'completed' } } });
+    await operation.promise;
+    const messages = markers.filter(marker => typeof marker === 'string' && marker.startsWith('[MESSAGE] '))
+      .map(marker => JSON.parse(marker.slice('[MESSAGE] '.length)))
+      .filter(message => message.codexItemId === 'late-compact');
+    assert.ok(messages.length >= 1);
+    assert.equal(new Set(messages.map(message => message.uuid)).size, 1, 'one logical message identity');
+    assert.equal(messages.at(-1).codexAuthoritative, true);
+    assert.equal(messages.at(-1).message.content[0].text, 'final summary');
+    assert.equal(service.streamBuffers.size, 0);
+  } finally { await service.resetRuntime(); }
+});
+
+test('late binding migrates reasoning buffers and cancels the old flush timer', async () => {
+  const markers = [];
+  const fixture = makeService({ scenario: 'silent-start',
+    serviceOpts: { emitMarker: (_operation, marker) => markers.push(marker) } });
+  const { service, getPeer, getClient } = fixture;
+  try {
+    await service.ensureRuntime();
+    const operation = service.enqueueOperation({ kind: 'send',
+      markerPayload: { input: [{ type: 'text', text: 'late reasoning' }] } });
+    await waitFor(() => operation.threadId && getPeer().pendingAcks.size > 0, 1000, 'silent reasoning start');
+    const threadId = operation.threadId;
+    const client = getClient();
+    client.emit('notification', { method: 'item/started', params: { threadId,
+      item: { id: 'late-reasoning', type: 'reasoning', summary: [], content: [] } } });
+    client.emit('notification', { method: 'item/reasoning/summaryTextDelta', params: {
+      threadId, itemId: 'late-reasoning', delta: 'sum',
+    } });
+    client.emit('notification', { method: 'item/reasoning/textDelta', params: {
+      threadId, itemId: 'late-reasoning', delta: 'con',
+    } });
+    getPeer().ackPending(operation.rpcId, { turn: { id: 'late-turn-reasoning' } });
+    await waitFor(() => operation.nativeTurnId === 'late-turn-reasoning', 1000, 'late reasoning binding');
+    client.emit('notification', { method: 'item/completed', params: { threadId, turnId: 'late-turn-reasoning',
+      item: { id: 'late-reasoning', type: 'reasoning', summary: ['summary'], content: ['content'] } } });
+    client.emit('notification', { method: 'turn/completed', params: { threadId,
+      turn: { id: 'late-turn-reasoning', status: 'completed' } } });
+    await operation.promise;
+    const messages = () => markers.filter(marker => typeof marker === 'string' && marker.startsWith('[MESSAGE] '))
+      .map(marker => JSON.parse(marker.slice('[MESSAGE] '.length)))
+      .filter(message => message.codexItemId === 'late-reasoning');
+    const beforeWait = messages();
+    assert.equal(new Set(beforeWait.map(message => message.uuid)).size, 1);
+    assert.equal(beforeWait.at(-1).codexAuthoritative, true);
+    assert.deepEqual(beforeWait.at(-1).message.content.map(block => block.thinking), ['summary', 'content']);
+    await new Promise(resolve => setTimeout(resolve, 650));
+    assert.equal(messages().length, beforeWait.length, 'the pre-bind timer must not emit another draft');
+    assert.equal(service.streamBuffers.size, 0);
+  } finally { await service.resetRuntime(); }
+});
+
+test('a non-terminal update without a body preserves the buffered answer tail', async () => {
+  const markers = [];
+  const fixture = makeService({ scenario: 'never-respond',
+    serviceOpts: { emitMarker: (_operation, marker) => markers.push(marker) } });
+  const { service, getClient } = fixture;
+  try {
+    const { send, identity } = await beginStreamingTurn(fixture);
+    const itemId = 'missing-body-update';
+    getClient().emit('notification', { method: 'item/started', params: { ...identity,
+      item: { id: itemId, type: 'agentMessage', content: [] } } });
+    getClient().emit('notification', { method: 'item/agentMessage/delta', params: { ...identity, itemId, delta: 'first' } });
+    getClient().emit('notification', { method: 'item/agentMessage/delta', params: { ...identity, itemId, delta: ' tail' } });
+    getClient().emit('notification', { method: 'item/updated', params: { ...identity,
+      item: { id: itemId, type: 'agentMessage' } } });
+    getClient().emit('notification', { method: 'turn/completed', params: { threadId: identity.threadId,
+      turn: { id: identity.turnId, status: 'interrupted' } } });
+    await send;
+    const messages = markers.filter(marker => typeof marker === 'string' && marker.startsWith('[MESSAGE] '))
+      .map(marker => JSON.parse(marker.slice('[MESSAGE] '.length)))
+      .filter(message => message.codexItemId === itemId);
+    assert.equal(messages.at(-1).message.content[0].text, 'first tail');
+  } finally { await service.resetRuntime(); }
+});
+
+test('a late item/updated cannot overwrite an authoritatively completed item', async () => {
+  const markers = [];
+  const fixture = makeService({ scenario: 'never-respond',
+    serviceOpts: { emitMarker: (_operation, marker) => markers.push(marker) } });
+  const { service, getClient } = fixture;
+  try {
+    const { send, identity } = await beginStreamingTurn(fixture);
+    const itemId = 'completed-then-update';
+    getClient().emit('notification', { method: 'item/started', params: { ...identity,
+      item: { id: itemId, type: 'agentMessage', content: [] } } });
+    getClient().emit('notification', { method: 'item/agentMessage/delta', params: { ...identity, itemId, delta: 'first' } });
+    getClient().emit('notification', { method: 'item/agentMessage/delta', params: { ...identity, itemId, delta: ' tail' } });
+    getClient().emit('notification', { method: 'item/completed', params: { ...identity,
+      item: { id: itemId, type: 'agentMessage', text: 'final' } } });
+    getClient().emit('notification', { method: 'item/updated', params: { ...identity,
+      item: { id: itemId, type: 'agentMessage', text: 'late-update' } } });
+    getClient().emit('notification', { method: 'turn/completed', params: { threadId: identity.threadId,
+      turn: { id: identity.turnId, status: 'completed' } } });
+    await send;
+    const messages = markers.filter(marker => typeof marker === 'string' && marker.startsWith('[MESSAGE] '))
+      .map(marker => JSON.parse(marker.slice('[MESSAGE] '.length)))
+      .filter(message => message.codexItemId === itemId);
+    assert.equal(messages.at(-1).message.content[0].text, 'final');
+    assert.equal(messages.some(message => message.message.content[0].text.includes('late-update')), false);
+  } finally { await service.resetRuntime(); }
+});
+
+for (const authMode of ['managed', 'cli_login']) {
+  test('restores a bound thread with native OpenAI authentication under ' + authMode, async () => {
+    const { service, clients, resumes } = legacyProviderFixture({
+      recordedProvider: 'ccgui_session', acceptedProvider: 'ccgui_session',
+    });
+    service.launchOptions = { authMode };
+    try {
+      await service.ensureRuntime();
+      service.activeConfig = { model_provider: 'openai', openai_base_url: 'https://native.example.invalid/v1' };
+      await service.preconnect({ threadId: THREAD_ID });
+      assert.equal(resumes.length, 1);
+      assert.equal(clients.length, 2);
+      assert.deepEqual(clients[1].options.nativeConfig.model_providers.ccgui_session,
+        { name: 'OpenAI', requires_openai_auth: true, wire_api: 'responses',
+          base_url: 'https://native.example.invalid/v1' });
+    } finally {
+      await service.resetRuntime();
+    }
   });
 }

@@ -48,6 +48,9 @@ const THREAD_RESUME_RETRY_DELAYS_MS = [250, 750];
 // replacement process aliasing a supplier onto them could never start.
 const RESERVED_PROVIDER_IDS = new Set(['openai', 'ollama', 'lmstudio']);
 
+const UNSUPPORTED_PROVIDER_SWITCH = 'This Codex CLI cannot switch the provider for this conversation. '
+  + 'Keep its current supplier, or start a new conversation with the selected supplier.';
+
 const PROVIDER_MISMATCH_MESSAGE = /Cannot change this thread's model provider from `([^`]+)` to `([^`]+)` on resume/;
 
 // Process-local metadata for interaction events emitted to the daemon layer.
@@ -67,6 +70,43 @@ function resumeProviderMismatch(error) {
   if (error?.data?.type === 'modelProviderMismatch') return error.data;
   const match = PROVIDER_MISMATCH_MESSAGE.exec(error?.message ?? '');
   return match ? { type: 'modelProviderMismatch', modelProvider: match[1], currentModelProvider: match[2] } : null;
+}
+
+function isAgentMessageItemType(type) {
+  return type === 'agentMessage' || type === 'agent_message';
+}
+
+function isEmptyAgentBodyPlaceholder(item) {
+  if (!item || typeof item !== 'object') return false;
+  const hasText = Object.hasOwn(item, 'text');
+  const hasContent = Object.hasOwn(item, 'content');
+  if (!hasText && !hasContent) return false;
+  const emptyText = !hasText || item.text == null
+    || (typeof item.text === 'string' && item.text.length === 0);
+  const emptyContent = !hasContent || item.content == null
+    || (Array.isArray(item.content) && item.content.length === 0)
+    || (typeof item.content === 'string' && item.content.length === 0);
+  return emptyText && emptyContent;
+}
+
+function withoutAgentBodyFields(item) {
+  if (!item || typeof item !== 'object') return item;
+  const copy = { ...item };
+  delete copy.text;
+  delete copy.content;
+  return copy;
+}
+
+function assertProviderHeaders(providerId, requested, effective) {
+  const selected = requested?.model_providers?.[providerId];
+  const inherited = effective?.model_providers?.[providerId];
+  const names = provider => Object.keys(provider ?? {}).map(name => name.toLowerCase());
+  const allowed = new Set([...names(selected?.http_headers), ...names(selected?.env_http_headers)]);
+  const inheritedNames = [...names(inherited?.http_headers), ...names(inherited?.env_http_headers)];
+  if (inheritedNames.some(name => !allowed.has(name))) {
+    throw new ClassifiedError('CODEX_PROVIDER_HEADERS_CONFLICT',
+      'Codex would inherit headers from the previous provider. Keep the current supplier or start a new conversation.');
+  }
 }
 
 export const SERVICE_STATES = Object.freeze([
@@ -166,6 +206,7 @@ export class CodexAppServerService extends EventEmitter {
 
     this.state = 'stopped';
     this.idleReleaseInProgress = false;
+    this.retired = false;
     this.runtimeGeneration = 0;
     this.client = null;
     this.runtimeResetPromise = null;
@@ -183,6 +224,7 @@ export class CodexAppServerService extends EventEmitter {
     // in the reverse request. Keep the latest native item so the UI can show
     // the exact proposed changes without reading the workspace itself.
     this.itemSnapshots = new Map();
+    this.itemSnapshotOwners = new WeakMap();
     this.streamBuffers = new Map();
     // clientOperationId → operation
     this.operations = new Map();
@@ -212,6 +254,7 @@ export class CodexAppServerService extends EventEmitter {
     // Launch-config rebuild (2.4/4.6): a fingerprint change rebuilds the child
     // at the next idle boundary, then cold-resumes the root thread.
     this.pendingRebuild = false;
+    this.runtimeRestart = null;
 
     // Total stop/settings confirmation budget (D3). Production keeps the
     // 10s contract; tests may shorten it for deterministic coverage.
@@ -241,7 +284,7 @@ export class CodexAppServerService extends EventEmitter {
 
   /** Lazily start the runtime and perform the handshake. Idempotent. */
   async ensureRuntime() {
-    if (this.idleReleaseInProgress) {
+    if (this.retired || this.idleReleaseInProgress) {
       throw new ClassifiedError('THREAD_RELEASING', 'Codex thread is being released for deletion');
     }
     if (this.state === 'ready' && this.client?.alive) {
@@ -293,6 +336,12 @@ export class CodexAppServerService extends EventEmitter {
           const configuration = await this.client.request('config/read', {
             includeLayers: false, cwd: this.desiredSettings?.cwd ?? this.launchOptions?.cwd ?? undefined,
           });
+          this.activeConfig = configuration?.config;
+          const selectedProvider = this.launchOptions?.modelProvider;
+          if (selectedProvider) {
+            assertProviderHeaders(
+              selectedProvider, this.launchOptions?.nativeConfig, this.activeConfig);
+          }
           const fallbackNames = configuration?.config?.project_doc_fallback_filenames;
           this.launchOptions = { ...this.launchOptions, nativeConfig: buildProjectDocFallbackConfig({
             ...this.launchOptions?.nativeConfig,
@@ -729,16 +778,18 @@ export class CodexAppServerService extends EventEmitter {
   async #recoverResumeProvider(error, client, params, entry, launchOptions, clientFactory) {
     const mismatch = resumeProviderMismatch(error);
     if (error?.code !== 'RPC_ERROR' || error?.rpcCode !== -32600 || error?.method !== 'thread/resume'
-        || mismatch?.type !== 'modelProviderMismatch' || mismatch.currentModelProvider !== params.modelProvider) {
+        || mismatch?.type !== 'modelProviderMismatch'
+        || mismatch.currentModelProvider !== (params.modelProvider ?? this.activeConfig?.model_provider ?? 'openai')) {
       return null;
+    }
+    if (RESERVED_PROVIDER_IDS.has(mismatch.modelProvider)) {
+      throw new ClassifiedError('CODEX_PROVIDER_SWITCH_UNSUPPORTED', UNSUPPORTED_PROVIDER_SWITCH);
     }
     return this.#replaceProviderRuntime(mismatch.modelProvider, client, params, entry, launchOptions, clientFactory);
   }
 
   /** Reads the provider id the thread was recorded with, without loading it. */
   async #aliasRecordedProvider(client, params, entry, launchOptions, clientFactory) {
-    // Only a managed supplier has a provider table to alias; CLI login resumes as before.
-    if (!params.config?.model_providers?.[params.modelProvider]) return null;
     let recorded;
     try {
       const response = await client.request('thread/read',
@@ -750,25 +801,64 @@ export class CodexAppServerService extends EventEmitter {
     return this.#replaceProviderRuntime(recorded, client, params, entry, launchOptions, clientFactory);
   }
 
-  /**
-   * Restarts the runtime with the historical provider id mapped to this conversation's
-   * captured supplier, so the CLI never sees a provider change and history is not rewritten.
-   */
-  async #replaceProviderRuntime(modelProvider, client, params, entry, launchOptions, clientFactory) {
-    const provider = params.config?.model_providers?.[params.modelProvider];
-    if (typeof modelProvider !== 'string' || !modelProvider.trim() || modelProvider === params.modelProvider
-        || RESERVED_PROVIDER_IDS.has(modelProvider)
-        || !provider || typeof provider !== 'object' || Array.isArray(provider)
-        || !clientFactory || this.pendingInteractions.size > 0
-        || [...this.threadResumes.keys()].some(threadId => threadId !== params.threadId)
-        || [...this.operations.values()].some(op => !op.settled && op.dispatchPhase !== 'notWritten')
-        || [...this.threads.values()].some(thread => !['unloaded', 'loading'].includes(thread.state))) {
-      return null;
+  /** Check the same provider mapping used by resume, without opening a second writer. */
+  async checkResumeProvider(threadId) {
+    await this.ensureRuntime();
+    const { thread } = await this.client.request('thread/read',
+      { threadId, includeTurns: false, excludeTurns: true }, { timeoutMs: 10_000 });
+    const recorded = thread?.modelProvider;
+    if (thread?.id !== threadId || typeof recorded !== 'string' || !recorded.trim()) {
+      throw new ClassifiedError('CODEX_PROVIDER_CHECK_FAILED', 'Could not read the conversation provider.');
     }
+    const { modelProvider, nativeConfig: config } = this.launchOptions;
+    if (recorded === (modelProvider ?? this.activeConfig?.model_provider ?? 'openai')) return;
+    if (this.#providerAlias(recorded, { modelProvider, config })) return;
+    // Before 0.166 the native CLI accepted a direct provider change on resume.
+    // Unknown builds must not confirm an unverified change to a reserved id.
+    const version = parseCodexCliVersion(this.client.userAgent)?.split('.').map(Number);
+    if (version?.[0] === 0 && version[1] < 166) return;
+    throw new ClassifiedError('CODEX_PROVIDER_SWITCH_UNSUPPORTED', UNSUPPORTED_PROVIDER_SWITCH);
+  }
+
+  #providerAlias(modelProvider, params) {
+    if (typeof modelProvider !== 'string' || !modelProvider.trim() || modelProvider === params.modelProvider
+        || RESERVED_PROVIDER_IDS.has(modelProvider)) return null;
+    let provider = params.config?.model_providers?.[params.modelProvider];
+    if (!provider) {
+      // Only restore plugin aliases from the current native profile. Never copy
+      // the recorded provider's auth, or redefine a reserved built-in provider.
+      if (modelProvider !== 'ccgui_session' && modelProvider !== 'codemoss_session') return null;
+      const id = this.activeConfig?.model_provider ?? 'openai';
+      const native = this.activeConfig?.model_providers?.[id] ?? (id === 'openai'
+        ? { name: 'OpenAI', wire_api: 'responses', requires_openai_auth: true,
+          base_url: this.activeConfig?.openai_base_url } : null);
+      // A local native Responses server can run without an authentication key.
+      if (!native || (!native.env_key && !native.requires_openai_auth && !native.base_url)) return null;
+      provider = Object.fromEntries(Object.entries(native).filter(([, value]) => value != null));
+    }
+    if (!provider || typeof provider !== 'object' || Array.isArray(provider)) return null;
     const nativeConfig = { ...params.config, model_provider: modelProvider,
-      model_providers: { ...params.config.model_providers, [modelProvider]: structuredClone(provider) } };
+      model_providers: { ...params.config?.model_providers, [modelProvider]: structuredClone(provider) } };
+    // Codex merges provider tables with the user-config layer. Reject an alias
+    // that would give the selected supplier another provider's headers.
+    assertProviderHeaders(modelProvider, nativeConfig, this.activeConfig);
+    return nativeConfig;
+  }
+
+  #canReplaceProvider(threadId) {
+    return !this.#hasPendingInteraction()
+      && ![...this.threadResumes.keys()].some(id => id !== threadId)
+      && ![...this.operations.values()].some(op => !op.settled && op.dispatchPhase !== 'notWritten')
+      && ![...this.threads.values()].some(thread => !['unloaded', 'loading'].includes(thread.state));
+  }
+
+  /** Start under the historical id without rewriting the thread or changing its selected supplier. */
+  async #replaceProviderRuntime(modelProvider, client, params, entry, launchOptions, clientFactory) {
+    if (!clientFactory || !this.#canReplaceProvider(params.threadId)) return null;
+    const nativeConfig = this.#providerAlias(modelProvider, params);
+    if (!nativeConfig) return null;
     const replacement = await clientFactory({ nativeConfig, modelProvider });
-    if (this.client !== client || !client.alive
+    if (this.client !== client || !client.alive || !this.#canReplaceProvider(params.threadId)
         || ![...entry.consumers].some(consumer => !consumer || (!consumer.cancelRequested && !consumer.settled))) {
       replacement.close();
       await replacement.waitForExit();
@@ -790,6 +880,10 @@ export class CodexAppServerService extends EventEmitter {
       await client.waitForExit();
       if (this.client !== replacement) throw new ClassifiedError('RUNTIME_RESET', 'Codex runtime changed during provider recovery');
       await replacement.ensureInitialized();
+      const configuration = await replacement.request('config/read', {
+        includeLayers: false, cwd: this.desiredSettings?.cwd ?? launchOptions?.cwd ?? undefined,
+      });
+      assertProviderHeaders(modelProvider, nativeConfig, configuration?.config);
       if (this.client !== replacement || !replacement.alive) {
         throw new ClassifiedError('RUNTIME_RESET', 'Codex runtime changed during provider recovery');
       }
@@ -888,8 +982,8 @@ export class CodexAppServerService extends EventEmitter {
    * promise (optionally awaited by the daemon) settles with the operation
    * outcome exactly once at the native terminal.
    */
-  enqueueOperation({ kind, threadId, clientMessageId = null, settings = undefined, markerPayload = null }) {
-    if (this.idleReleaseInProgress) {
+  enqueueOperation({ kind, threadId, clientMessageId = null, settings = undefined, markerPayload = null, confirmOnResume = false }) {
+    if (this.retired || this.idleReleaseInProgress) {
       throw new ClassifiedError('THREAD_RELEASING', 'Codex thread is being released for deletion');
     }
     if (!OPERATION_KINDS.includes(kind)) {
@@ -909,12 +1003,29 @@ export class CodexAppServerService extends EventEmitter {
     // Snapshot the payload at enqueue time so later caller mutations cannot
     // leak into a queued turn (additionalContext holds changing editor state).
     const operation = this.#createOperation({ kind, threadId, clientMessageId, markerPayload: structuredClone(markerPayload) });
-    // Freeze the latest desired settings revision at enqueue time (D8).
+    // A queued send owns its desired settings immediately. An older compact
+    // may still be running, but must not replace that newer selection.
+    if (settings !== undefined && kind === 'send') this.settingsRevision += 1;
+    operation.settingsRevision = this.settingsRevision;
+    operation.confirmOnResume = confirmOnResume;
     operation.frozenSettings = settings !== undefined
       ? structuredClone({ ...(this.desiredSettings || {}), ...settings })
       : this.#freezeDesiredSettings();
+    const modeSettings = operation.frozenSettings?.collaborationMode?.settings;
+    if (modeSettings) {
+      if (!operation.frozenSettings.model && modeSettings.model) {
+        operation.frozenSettings.model = modeSettings.model;
+      }
+      if (operation.frozenSettings.model) modeSettings.model = operation.frozenSettings.model;
+      if (operation.frozenSettings.effort === undefined && modeSettings.reasoning_effort != null) {
+        operation.frozenSettings.effort = modeSettings.reasoning_effort;
+      }
+      if (operation.frozenSettings.effort !== undefined) {
+        modeSettings.reasoning_effort = operation.frozenSettings.effort;
+      }
+    }
     if (settings !== undefined && kind === 'send') {
-      this.desiredSettings = { ...(this.desiredSettings || {}), ...structuredClone(settings) };
+      this.desiredSettings = { ...structuredClone(operation.frozenSettings), revision: this.settingsRevision };
     }
     const promise = new Promise((resolvePromise) => {
       operation.settlePromise = resolvePromise;
@@ -932,7 +1043,7 @@ export class CodexAppServerService extends EventEmitter {
 
   /** Session FIFO: one active operation; messages sent during a turn queue. */
   #drainQueue() {
-    if (this.busy || this.queue.length === 0 || this.state === 'draining') {
+    if (this.retired || this.busy || this.queue.length === 0 || this.state === 'draining') {
       // A launch-config change recorded while draining is applied when the
       // settled operation's idle boundary runs #maybeRebuildAtIdleBoundary().
       return;
@@ -1007,16 +1118,27 @@ export class CodexAppServerService extends EventEmitter {
         return;
       }
 
+      if (operation.confirmOnResume) {
+        const model = this.effectiveSettings?.model;
+        if (threadId !== this.rootThreadId || typeof model !== 'string' || !model.trim()) {
+          throw new ClassifiedError('CODEX_COMPACT_MODEL_REQUIRED', 'Select a model before compacting this conversation.');
+        }
+      }
       const mode = operation.frozenSettings?.collaborationMode;
       if (operation.frozenSettings && !operation.frozenSettings.cwdExplicit && this.effectiveSettings?.cwd) {
         operation.frozenSettings.cwd = this.effectiveSettings.cwd;
         if (this.desiredSettings && !this.desiredSettings.cwdExplicit) this.desiredSettings.cwd = this.effectiveSettings.cwd;
       }
-      if (mode?.settings && !mode.settings.model && this.effectiveSettings?.model) {
-        // A mode-only UI selection inherits the active model and effort before confirmation.
-        mode.settings.model = operation.frozenSettings.model || this.effectiveSettings.model;
-        if (mode.settings.reasoning_effort == null) {
-          mode.settings.reasoning_effort = operation.frozenSettings.effort ?? this.effectiveSettings.effort ?? null;
+      if (mode?.settings) {
+        // A cold, mode-only selection can learn the active settings on resume.
+        if (!mode.settings.model && this.effectiveSettings?.model) {
+          mode.settings.model = this.effectiveSettings.model;
+        }
+        if (operation.frozenSettings.effort === undefined && mode.settings.reasoning_effort == null) {
+          mode.settings.reasoning_effort = this.effectiveSettings?.effort ?? null;
+          if (mode.settings.reasoning_effort != null) {
+            operation.frozenSettings.effort = mode.settings.reasoning_effort;
+          }
         }
       }
 
@@ -1084,6 +1206,8 @@ export class CodexAppServerService extends EventEmitter {
 
   #writeOperationRpc(operation) {
     const threadId = operation.threadId;
+    operation.serviceTier = usageTier(operation.frozenSettings,
+      threadId === this.rootThreadId ? this.effectiveSettings : null);
     if (operation.kind === 'send') {
       const params = {
         threadId,
@@ -1152,7 +1276,9 @@ export class CodexAppServerService extends EventEmitter {
     if (operation.settled) {
       return;
     }
-    if (result?.turn?.id) this.#bindOperationByTurn(operation.threadId, result.turn.id);
+    if (result?.turn?.id && this.#bindOperationByTurn(operation.threadId, result.turn.id) === operation) {
+      operation.serviceTier = usageTier(result.turn, result, operation);
+    }
     this.emit('codex_event', this.#envelope({
       kind: 'operationAcked',
       clientOperationId: operation.clientOperationId,
@@ -1270,6 +1396,12 @@ export class CodexAppServerService extends EventEmitter {
     }
     operation.outcome = outcome;
     operation.dispatchPhase = 'terminal';
+    if (outcome === 'completed' && operation.frozenSettings?.model && operation.kind === 'compact'
+        && this.settingsRevision === operation.settingsRevision) {
+      const { model, effort, collaborationMode } = operation.frozenSettings;
+      this.desiredSettings = { ...this.desiredSettings, model, ...(effort ? { effort } : {}) };
+      if (collaborationMode) this.desiredSettings.collaborationMode = structuredClone(collaborationMode);
+    }
     for (const [key, item] of this.itemSnapshots) {
       if (item.threadId !== operation.threadId) continue;
       const sameTurn = operation.nativeTurnId != null
@@ -1316,21 +1448,46 @@ export class CodexAppServerService extends EventEmitter {
   // Launch-config rebuild at idle boundaries (2.4 / 4.6)
   // ==========================================================================
 
+  #hasPendingInteraction() {
+    // The transport owns a request while ancestry and file previews are still being read.
+    return this.pendingInteractions.size > 0 || this.client?.serverRequests?.size > 0;
+  }
+
+  // The child captures its environment before the initialization handshake.
+  // Never replace its factory or publish another route until it can be retired.
+  canChangeRoute() {
+    // Child turns and approvals can outlive the parent's FIFO operation.
+    return !this.retired && !this.idleReleaseInProgress && !this.busy && !this.queue.length && !this.startupInFlight
+      && !this.#hasPendingInteraction()
+      && ![...this.threads.values()].some(thread => thread.state === 'running' || thread.state === 'loading')
+      && !this.bootstrapInFlight && !this.threadResumes.size
+      && !['starting', 'initializing', 'draining'].includes(this.state);
+  }
+
   /**
    * Record new launch inputs. A fingerprint change rebuilds the child at the
    * next idle boundary (queue empty, no active turn, no bootstrap), then
    * cold-resumes the root thread. Ordinary model/effort changes never reach
    * here — they travel through turn settings.
    */
-  notifyLaunchConfigChange(launchOptions, fingerprint) {
-    if (this.runtimeFingerprint && this.runtimeFingerprint === fingerprint) {
+  notifyLaunchConfigChange(launchOptions, fingerprint, { routeChanged = false } = {}) {
+    if (routeChanged && !this.canChangeRoute()) {
+      throw new ClassifiedError('CODEX_ROUTE_BUSY', 'Wait for the current Codex operation before changing the supplier.');
+    }
+    if (!routeChanged && this.runtimeFingerprint && this.runtimeFingerprint === fingerprint) {
       return { rebuild: 'none' };
     }
     this.runtimeFingerprint = fingerprint;
     this.launchOptions = launchOptions ?? this.launchOptions;
+    if (routeChanged && this.desiredSettings) {
+      delete this.desiredSettings.model;
+      if (this.desiredSettings.collaborationMode?.settings) {
+        delete this.desiredSettings.collaborationMode.settings.model;
+      }
+      this.settingsRevision += 1;
+    }
     this.pendingRebuild = true;
-    const idle = !this.busy && this.queue.length === 0 && !this.bootstrapInFlight
-      && this.state === 'ready';
+    const idle = this.canChangeRoute() && this.state === 'ready';
     this.#maybeRebuildAtIdleBoundary();
     return { rebuild: idle ? 'immediate' : 'deferred' };
   }
@@ -1339,26 +1496,34 @@ export class CodexAppServerService extends EventEmitter {
     if (!this.pendingRebuild) {
       return;
     }
-    if (this.busy || this.bootstrapInFlight || this.queue.length > 0
-        || this.state !== 'ready') {
+    if (!this.canChangeRoute() || this.state !== 'ready') {
       // Busy or non-empty queue: the rebuild happens at the next empty-queue
       // boundary (D3); queued operations keep their dispatch order.
       return;
     }
     this.pendingRebuild = false;
-    this.#rebuildRuntime().then(() => this.#drainQueue())
-      .catch(() => { /* surfaced via runtimeFailed */ });
+    const restart = this.runtimeRestart = this.#rebuildRuntime();
+    restart.then(() => this.#drainQueue())
+      .catch(() => { /* surfaced via runtimeFailed */ })
+      .finally(() => {
+        if (this.runtimeRestart === restart) this.runtimeRestart = null;
+      });
   }
 
   async #rebuildRuntime() {
-    await this.resetRuntime({ reason: 'launch-config-change' });
+    const rebuild = {};
+    await this.resetRuntime({ reason: 'launch-config-change', rebuild });
+    if (this.pendingRuntimeRestart !== rebuild) return;
     await this.ensureRuntime();
+    if (this.pendingRuntimeRestart !== rebuild) return;
+    this.pendingRuntimeRestart = null;
     // Cold resume applies new developer instructions and clears temporary
     // acceptForSession/session grants (upper layer listens for threadResumed).
     const resumeTarget = this.desiredThreadId ?? this.rootThreadId;
     if (resumeTarget && !this.#isThreadLoaded(resumeTarget)) {
       await this.#resumeThread(resumeTarget, { bootstrap: true });
     }
+    return this.client;
   }
 
   // ==========================================================================
@@ -1384,6 +1549,7 @@ export class CodexAppServerService extends EventEmitter {
         watermark: this.interactionSequence,
       });
       this.emit('codex_event', event);
+      this.#maybeRebuildAtIdleBoundary();
       return;
     }
     switch (method) {
@@ -1484,6 +1650,7 @@ export class CodexAppServerService extends EventEmitter {
     for (const operation of this.operations.values()) {
       if (operation.threadId === threadId && !operation.nativeTurnId
           && operation.dispatchPhase === 'writtenUnconfirmed') {
+        this.#migrateUnboundOperationState(operation, turnId);
         operation.nativeTurnId = turnId;
         operation.dispatchPhase = 'nativeTurnKnown';
         if (operation.cancelTimer && !operation.cancelRequested) {
@@ -1498,6 +1665,50 @@ export class CodexAppServerService extends EventEmitter {
       }
     }
     return null;
+  }
+
+  #migrateUnboundOperationState(operation, turnId) {
+    if (!operation || !operation.threadId || !turnId) return;
+    const threadId = operation.threadId;
+    const now = Date.now();
+    for (const [key, buffer] of [...this.streamBuffers.entries()]) {
+      if (buffer.operation !== operation || buffer.threadId !== threadId || buffer.turnId != null) continue;
+      const targetKey = this.#itemSnapshotKey(threadId, turnId, buffer.itemId);
+      if (targetKey === key) continue;
+      const hadTimer = buffer.flushTimer != null;
+      if (buffer.flushTimer) {
+        clearTimeout(buffer.flushTimer);
+        buffer.flushTimer = null;
+      }
+      this.streamBuffers.delete(key);
+      if (this.streamBuffers.has(targetKey)) continue;
+      buffer.turnId = turnId;
+      this.streamBuffers.set(targetKey, buffer);
+      if (hadTimer && buffer.version > buffer.sentVersion) {
+        this.#scheduleStreamFlush(targetKey, buffer, now);
+      }
+    }
+    for (const [key, item] of [...this.itemSnapshots.entries()]) {
+      if (item.threadId !== threadId || item.turnId != null) continue;
+      const owned = this.itemSnapshotOwners.get(item) === operation
+        || operation.itemDisplayIdentities?.has(item.id);
+      if (!owned) continue;
+      const targetKey = this.#itemSnapshotKey(threadId, turnId, item.id);
+      if (targetKey === key) continue;
+      this.itemSnapshots.delete(key);
+      if (this.itemSnapshots.has(targetKey)) continue;
+      const migrated = { ...item, turnId };
+      this.itemSnapshots.set(targetKey, migrated);
+      this.itemSnapshotOwners.set(migrated, operation);
+    }
+    if (operation.completedItems?.size) {
+      const unboundPrefix = `${threadId}::`;
+      for (const key of [...operation.completedItems]) {
+        if (!key.startsWith(unboundPrefix)) continue;
+        operation.completedItems.delete(key);
+        operation.completedItems.add(`${threadId}:${turnId}:${key.slice(unboundPrefix.length)}`);
+      }
+    }
   }
 
   #handleTurnStarted(params) {
@@ -1524,6 +1735,7 @@ export class CodexAppServerService extends EventEmitter {
     }
     const operation = this.#bindOperationByTurn(threadId, turnId);
     if (operation) {
+      operation.serviceTier = usageTier(params.turn, params, operation);
       this.#emitOperationMarker(operation, `[THREAD_ID] ${threadId}`);
       this.#emitOperationMarker(operation, '[STREAM_START]');
     }
@@ -1556,10 +1768,18 @@ export class CodexAppServerService extends EventEmitter {
     if (operation) {
       if (!operation.settled) this.#finalizeOperationMessages(operation, outcome);
       this.#emitOperationMarker(operation, '[STREAM_END]');
-      if (params?.turn?.usage) {
+      const usage = params.turn.usage ?? params.usage;
+      const served = usageTier(usage, params.turn, params);
+      if (usage || (served && operation.turnUsage)) {
+        const terminal = usage ? normalizeUsage(usage, operation.turnUsage) : operation.turnUsage;
+        // A turn total can only advance a known thread baseline.
+        const baseline = operation.usageBaseline ?? this.threadTokenTotals.get(threadId);
+        if (baseline) this.threadTokenTotals.set(threadId, addUsage(baseline, terminal));
         this.#emitOperationMarker(operation, `[MESSAGE] ${JSON.stringify({
           type: 'result',
-          usage: normalizeUsage(params.turn.usage),
+          usage: terminal,
+          service_tier: served,
+          requested_service_tier: operation.serviceTier,
           session_id: threadId,
         })}`);
       }
@@ -1576,6 +1796,7 @@ export class CodexAppServerService extends EventEmitter {
         payload: { status },
       }));
     }
+    this.#maybeRebuildAtIdleBoundary();
     // The browser and native rollout own the transcript. Keeping completed
     // output here would make a persistent chat retain every past tool result.
     for (const [key, item] of this.itemSnapshots) {
@@ -1632,6 +1853,7 @@ export class CodexAppServerService extends EventEmitter {
     if (operation && !operation.settled) {
       this.#settleOperation(operation, { outcome: 'interrupted' });
     }
+    this.#maybeRebuildAtIdleBoundary();
   }
 
   #handleItemEvent(method, params) {
@@ -1659,16 +1881,31 @@ export class CodexAppServerService extends EventEmitter {
         && steer.threadId === threadId && steer.turnId === nativeTurnId);
       if (attempt && !attempt.settled) this.#finalizeSteerReceipt(attempt, true);
     }
+    const completedItemKey = itemId && operation
+      ? this.#itemSnapshotKey(threadId, turnId ?? operation.nativeTurnId, itemId)
+      : null;
+    const unboundItemKey = itemId ? this.#itemSnapshotKey(threadId, null, itemId) : null;
+    const alreadyCompleted = !!(operation && itemId && (
+      operation.completedItems?.has(completedItemKey)
+      || (turnId != null && operation.completedItems?.has(unboundItemKey))
+    ));
+    if (alreadyCompleted && method !== 'item/completed') {
+      return;
+    }
+    const placeholder = method !== 'item/completed'
+      && isAgentMessageItemType(itemType)
+      && isEmptyAgentBodyPlaceholder(params?.item);
     let safeItem = this.privacyIndex?.redact(params?.item, { threadId, turnId, itemId }) ?? params?.item;
     if (['contextCompaction', 'reasoning'].includes(itemType) && safeItem && !safeItem.status) {
       safeItem = { ...safeItem, status: method === 'item/completed' ? 'completed' : 'inProgress' };
     }
     const snapshotKey = itemId ? this.#itemSnapshotKey(threadId, turnId, itemId) : null;
-    if (itemId && !completedTurn && (method === 'item/completed' || method === 'item/updated')) {
+    if (itemId && !completedTurn && !placeholder && (method === 'item/completed' || method === 'item/updated')) {
       this.#flushStreamBuffer(threadId, turnId, itemId);
     }
     if (!completedTurn) {
-      this.#rememberItemSnapshot(threadId, turnId, safeItem);
+      this.#rememberItemSnapshot(threadId, turnId,
+        placeholder ? withoutAgentBodyFields(safeItem) : safeItem, operation);
     }
     if (method === 'item/completed' && operation && itemId) {
       const completedTurnId = turnId ?? operation.nativeTurnId;
@@ -1678,7 +1915,7 @@ export class CodexAppServerService extends EventEmitter {
         && ['item/completed', 'item/updated'].includes(method)) {
       this.#publishAsyncQuestions(threadId, turnId, safeItem);
     }
-    if (!completedTurn && operation && (method === 'item/completed' || method === 'item/updated'
+    if (!completedTurn && !placeholder && operation && (method === 'item/completed' || method === 'item/updated'
         || method === 'item/started' && ['reasoning', 'commandExecution', 'mcpToolCall', 'fileChange', 'contextCompaction',
           'dynamicToolCall', 'collabAgentToolCall', 'subAgentActivity', 'imageView', 'imageGeneration', 'webSearch'].includes(itemType))) {
       this.#emitItemMarkers(operation, (snapshotKey ? this.itemSnapshots.get(snapshotKey) : null) ?? safeItem, {
@@ -1726,33 +1963,9 @@ export class CodexAppServerService extends EventEmitter {
     if (operation && method === 'turn/plan/updated') {
       this.#emitPlanMarker(operation, params?.plan ?? []);
     }
-    if (method === 'thread/tokenUsage/updated') {
+    if (operation && method === 'thread/tokenUsage/updated') {
       const usage = params?.tokenUsage ?? params?.token_usage ?? params?.usage;
-      if (usage) {
-        const last = normalizeUsage(usage.last ?? usage);
-        const total = usage.total ? normalizeUsage(usage.total) : null;
-        if (operation) {
-          if (total) {
-            operation.usageBaseline ??= this.threadTokenTotals.get(threadId)
-              ?? subtractUsage(total, last);
-            operation.turnUsage = subtractUsage(total, operation.usageBaseline);
-          } else {
-            operation.turnUsage = last;
-          }
-          this.#emitOperationMarker(operation, `[MESSAGE] ${JSON.stringify({
-            type: 'event_msg', payload: { type: 'token_count', info: {
-              last_token_usage: last,
-              model_context_window: usage.modelContextWindow ?? usage.model_context_window,
-            } },
-          })}`);
-          this.#emitOperationMarker(operation, `[MESSAGE] ${JSON.stringify({
-            type: 'result',
-            usage: operation.turnUsage,
-            session_id: threadId,
-          })}`);
-        }
-        if (total && threadId) this.threadTokenTotals.set(threadId, total);
-      }
+      if (usage) this.#emitTokenUsage(operation, usage, params);
     }
     this.emit('codex_event', this.#envelope({
       kind: method,
@@ -1760,6 +1973,55 @@ export class CodexAppServerService extends EventEmitter {
       turnId,
       payload: params ?? {},
     }));
+  }
+
+  #emitTokenUsage(operation, usage, params) {
+    const { threadId } = operation;
+    const last = usage.last ? normalizeUsage(usage.last) : undefined;
+    const previous = this.threadTokenTotals.get(threadId);
+    const served = usageTier(usage.last, usage, params);
+    let tierCorrection = false;
+    if (usage.total) {
+      const total = normalizeUsage(usage.total);
+      // Only the bound turn can advance the baseline. Ignore delayed snapshots
+      // after a newer call, including a replay of the same cumulative figures.
+      if (operation.usageBaseline && previous && Object.keys(total).every(key => total[key] <= previous[key])) {
+        // A replay may be the first confirmation of the last request's actual tier.
+        if (!last || !served || served === operation.lastServedTier
+            || Object.keys(total).some(key => total[key] !== previous[key])) return;
+        tierCorrection = true;
+      }
+      if (!previous && !last) return;
+      operation.usageBaseline ??= previous ?? subtractUsage(total, addUsage(operation.turnUsage, last));
+      operation.turnUsage = subtractUsage(total, operation.usageBaseline);
+      this.threadTokenTotals.set(threadId, total);
+    } else if (last) {
+      // Without cumulative counters, equally sized requests are still separate calls.
+      operation.turnUsage = addUsage(operation.turnUsage, last);
+      if (previous) {
+        operation.usageBaseline ??= previous;
+        this.threadTokenTotals.set(threadId, addUsage(previous, last));
+      }
+    } else {
+      operation.turnUsage = normalizeUsage(usage);
+    }
+    operation.lastServedTier = served;
+    if (!tierCorrection && (last || !usage.total)) {
+      this.#emitOperationMarker(operation, `[MESSAGE] ${JSON.stringify({
+        type: 'event_msg', payload: { type: 'token_count', info: {
+          last_token_usage: last ?? operation.turnUsage,
+          model_context_window: usage.modelContextWindow ?? usage.model_context_window,
+        } },
+      })}`);
+    }
+    this.#emitOperationMarker(operation, `[MESSAGE] ${JSON.stringify({
+      type: 'result',
+      usage: operation.turnUsage,
+      last_token_usage: last,
+      service_tier: served,
+      requested_service_tier: operation.serviceTier,
+      session_id: threadId,
+    })}`);
   }
 
   #handleThreadCompacted(params) {
@@ -1782,7 +2044,7 @@ export class CodexAppServerService extends EventEmitter {
       const item = { ...canonical, id: canonical?.id ?? params?.itemId ?? `codex-compaction-${operation.clientOperationId}:${turnId ?? ''}`,
         type: 'contextCompaction', status: 'completed',
         text: summary || canonical?.text || '', trigger: operation.kind === 'compact' ? 'manual' : 'auto' };
-      this.#rememberItemSnapshot(threadId, turnId, item);
+      this.#rememberItemSnapshot(threadId, turnId, item, operation);
       this.#emitItemMarkers(operation, item, { authoritative: true });
     }
     this.emit('codex_event', this.#envelope({
@@ -1826,7 +2088,7 @@ export class CodexAppServerService extends EventEmitter {
         id: params.itemId,
         type: 'fileChange',
         changes: params.changes ?? [],
-      });
+      }, operation);
     }
     if (method.includes('plan') && params?.itemId) {
       const key = `${threadId ?? ''}:${params.itemId}`;
@@ -1961,7 +2223,7 @@ export class CodexAppServerService extends EventEmitter {
     const item = this.#materializeStreamBuffer(buffer);
     buffer.lastEmitAt = now;
     buffer.sentVersion = buffer.version;
-    this.#rememberItemSnapshot(buffer.threadId, buffer.turnId, item);
+    this.#rememberItemSnapshot(buffer.threadId, buffer.turnId, item, buffer.operation);
     this.#emitItemMarkers(buffer.operation, item);
     return true;
   }
@@ -2015,8 +2277,19 @@ export class CodexAppServerService extends EventEmitter {
         || buffer.itemId !== itemId) return null;
     this.#clearStreamBuffer(key);
     const item = this.#materializeStreamBuffer(buffer);
-    this.#rememberItemSnapshot(buffer.threadId, buffer.turnId, item);
+    this.#rememberItemSnapshot(buffer.threadId, buffer.turnId, item, buffer.operation);
     return item;
+  }
+
+  #flushPendingStreamText(threadId, turnId = null) {
+    if (!threadId) return;
+    const now = Date.now();
+    for (const [key, buffer] of [...this.streamBuffers.entries()]) {
+      if (buffer.threadId !== threadId) continue;
+      if (turnId != null && buffer.turnId != null && buffer.turnId !== turnId) continue;
+      if (buffer.version <= buffer.sentVersion) continue;
+      this.#emitStreamBuffer(key, now);
+    }
   }
 
   #takeStreamBuffer(key, { outcome = null } = {}) {
@@ -2044,7 +2317,7 @@ export class CodexAppServerService extends EventEmitter {
       }
       const item = this.#takeStreamBuffer(key, { outcome });
       if (!item) continue;
-      this.#rememberItemSnapshot(buffer.threadId, buffer.turnId, item);
+      this.#rememberItemSnapshot(buffer.threadId, buffer.turnId, item, operation);
       this.#emitItemMarkers(operation, item, { authoritative: true });
       this.itemSnapshots.delete(this.#itemSnapshotKey(buffer.threadId, buffer.turnId, buffer.itemId));
     }
@@ -2064,7 +2337,7 @@ export class CodexAppServerService extends EventEmitter {
       if (!sameTurn || ['completed', 'failed', 'declined', 'interrupted'].includes(item.status)) continue;
       if (outcome === 'completed' && item.type !== 'reasoning') continue;
       const terminal = { ...item, status: outcome === 'cancelled' ? 'interrupted' : outcome };
-      this.#rememberItemSnapshot(item.threadId, item.turnId, terminal);
+      this.#rememberItemSnapshot(item.threadId, item.turnId, terminal, operation);
       this.#emitItemMarkers(operation, terminal, { authoritative: true });
     }
   }
@@ -2137,6 +2410,10 @@ export class CodexAppServerService extends EventEmitter {
     const pending = this.pendingSettingsApplication;
     if (threadId && threadId !== (pending?.threadId ?? this.rootThreadId ?? this.desiredThreadId)) return;
     this.effectiveSettings = params?.threadSettings ?? params ?? {};
+    const active = this.operations.get(this.activeOperationId);
+    if (active?.nativeTurnId && active.threadId === threadId && (!params.turnId || params.turnId === active.nativeTurnId)) {
+      active.serviceTier = usageTier(this.effectiveSettings, active);
+    }
     if (this.pendingSettingsApplication) {
       if (this.settingsMatchesEffective(pending.settings)) {
         this.pendingSettingsApplication = null;
@@ -2358,14 +2635,17 @@ export class CodexAppServerService extends EventEmitter {
       // The approval reason belongs to this native item, never to the preceding
       // commentary or an unrelated command in the same turn.
       if (!item || item.type === 'commandExecution' && (requestTurnId == null || item.turnId === requestTurnId)) {
-        this.#rememberItemSnapshot(threadId, requestTurnId, { ...item,
-          id: requestParams.itemId, type: 'commandExecution', approvalReason: requestParams.reason });
         const operation = this.#bindOperationByTurn(threadId, requestParams.turnId);
+        this.#rememberItemSnapshot(threadId, requestTurnId, { ...item,
+          id: requestParams.itemId, type: 'commandExecution', approvalReason: requestParams.reason }, operation);
         if (operation && item?.command) {
           this.#emitItemMarkers(operation, this.#findItemSnapshot(threadId, requestParams.itemId, { turnId: requestTurnId }));
         }
       }
     }
+    // Surface accumulated answer/reasoning text before a blocking interaction.
+    // This is a non-terminal flush: the buffer stays open for further deltas.
+    this.#flushPendingStreamText(threadId, requestParams?.turnId ?? null);
     const thread = threadId ? this.threads.get(threadId) : null;
     const interaction = {
       method,
@@ -2467,13 +2747,14 @@ export class CodexAppServerService extends EventEmitter {
     return matches.length === 1 ? matches[0] : null;
   }
 
-  #rememberItemSnapshot(threadId, turnId, item) {
+  #rememberItemSnapshot(threadId, turnId, item, owner = null) {
     if (!threadId || !item || typeof item !== 'object' || !item.id) {
       return;
     }
     const key = this.#itemSnapshotKey(threadId, turnId, item.id);
     item = this.privacyIndex?.redact(item, { threadId, turnId, itemId: item.id }) ?? item;
     const stored = this.itemSnapshots.get(key);
+    const previousOwner = stored ? this.itemSnapshotOwners.get(stored) : null;
     const previous = stored ?? {};
     const snapshot = {
       ...previous,
@@ -2500,6 +2781,8 @@ export class CodexAppServerService extends EventEmitter {
           && !Object.hasOwn(item, 'text')) delete snapshot.text;
     }
     this.itemSnapshots.set(key, snapshot);
+    const snapshotOwner = owner ?? previousOwner;
+    if (snapshotOwner) this.itemSnapshotOwners.set(snapshot, snapshotOwner);
   }
 
   #fileChangePreview(item) {
@@ -2541,7 +2824,8 @@ export class CodexAppServerService extends EventEmitter {
           if (cursor != null && seen.has(cursor)) break;
           seen.add(cursor);
         } while (!item && cursor != null && seen.size < 5 && Date.now() < deadline);
-        this.#rememberItemSnapshot(params.threadId, requestTurnId, item);
+        this.#rememberItemSnapshot(params.threadId, requestTurnId, item,
+          this.#bindOperationByTurn(params.threadId, requestTurnId));
         preview = this.#fileChangePreview(item);
       } catch {
         // A missing or unavailable preview must keep the approval deny-only.
@@ -2606,6 +2890,7 @@ export class CodexAppServerService extends EventEmitter {
     }
     this.client.replyServerRequest(rpcId, validation.result);
     this.pendingInteractions.delete(rpcId);
+    this.#maybeRebuildAtIdleBoundary();
     return true;
   }
 
@@ -2619,6 +2904,7 @@ export class CodexAppServerService extends EventEmitter {
     }
     this.client?.replyServerError(rpcId, code, message);
     this.pendingInteractions.delete(rpcId);
+    this.#maybeRebuildAtIdleBoundary();
     return true;
   }
 
@@ -2764,15 +3050,17 @@ export class CodexAppServerService extends EventEmitter {
     steer.settled = true;
     if (steer.turnEnded) this.#removeSteerAttempt(steer);
     if (delivered) steer.recorded = recordCodexSteer(steer);
+    const payload = Object.freeze(delivered
+      ? { steerId: steer.steerUuid, status: 'folded', atResult: false }
+      : { steerId: steer.steerUuid, status: 'undelivered', atResult: false, reason: 'delivery_unknown' });
+    steer.terminalReceipt = payload;
     this.emit('codex_event', this.#envelope({
       kind: 'steerResult',
       threadId: steer.threadId,
       turnId: steer.turnId,
       clientOperationId: steer.clientOperationId,
       sessionId: steer.threadId,
-      payload: delivered
-        ? { steerId: steer.steerUuid, status: 'folded', atResult: false }
-        : { steerId: steer.steerUuid, status: 'undelivered', atResult: false, reason: 'delivery_unknown' },
+      payload,
     }));
   }
 
@@ -2958,14 +3246,7 @@ export class CodexAppServerService extends EventEmitter {
 
   /** Refuse deletion while any work still belongs to this channel runtime. */
   assertIdleForRelease() {
-    // Native descendants do not own FIFO operations. Their turns and resumes
-    // must finish before a release can retire the entire channel runtime.
-    if (this.busy || this.bootstrapInFlight || this.pendingInteractions.size > 0
-        || this.threadResumes.size > 0
-        || [...this.threads.values()].some(thread => thread.state === 'running' || thread.state === 'loading')
-        || this.queue.some(operation => !operation.settled)
-        || [...this.operations.values()].some(operation => !operation.settled)
-        || !['ready', 'stopped', 'failed'].includes(this.state) || this.idleReleaseInProgress) {
+    if (!this.canChangeRoute() || [...this.operations.values()].some(operation => !operation.settled)) {
       throw new ClassifiedError('SESSION_RUNNING', 'Codex session has pending work and cannot be deleted');
     }
   }
@@ -3023,7 +3304,17 @@ export class CodexAppServerService extends EventEmitter {
   /**
    * Tear the runtime down: drain operations, close the child, confirm exit.
    */
-  async resetRuntime({ reason = 'reset', failure = null } = {}) {
+  async resetRuntime({ reason = 'reset', failure = null, rebuild = null, dispose = false } = {}) {
+    if (dispose) {
+      // A shared reset only captured operations present when it began. Retire
+      // before cancelling late arrivals so settlement cannot dispatch a sibling.
+      this.retired = true;
+      this.pendingRebuild = false;
+      for (const operation of [...this.queue]) this.stopOperation(operation.clientOperationId);
+    }
+    // A release can join a route change while the previous child is exiting.
+    // Share the shutdown, but cancel the scheduled restart in that case.
+    this.pendingRuntimeRestart = rebuild;
     if (this.runtimeResetPromise) return this.runtimeResetPromise;
     // Bypassing controls can share one retiring writer; only its owner may detach it.
     const resetting = this.#retireRuntime({ reason, failure });
@@ -3061,6 +3352,7 @@ export class CodexAppServerService extends EventEmitter {
     this.pendingSettingsApplication = null;
     this.effectiveSettings = null;
     this.client = null;
+    this.threadTokenTotals.clear();
     this.threadResumes.clear();
     // The new child owns no loaded threads; ids survive for cold resume.
     for (const thread of this.threads.values()) {
@@ -3109,20 +3401,38 @@ function summarizeNotification(params) {
   }
 }
 
-function normalizeUsage(usage) {
+function usageTier(...sources) {
+  for (const source of sources) {
+    const tier = source?.serviceTier !== undefined ? source.serviceTier : source?.service_tier;
+    if (tier === null) return 'default';
+    if (tier === 'priority') return 'fast';
+    if (typeof tier === 'string' && tier) return tier;
+  }
+}
+
+function normalizeUsage(usage, previous) {
   if (!usage || typeof usage !== 'object') {
     return {};
   }
+  const input = usage.input_tokens ?? usage.inputTokens ?? previous?.input_tokens ?? 0;
+  // A completion may only correct the output. Keep the known cache split for the same prompt.
+  const prior = input === previous?.input_tokens ? previous : null;
+  const read = usage.cache_read_input_tokens ?? usage.cacheReadInputTokens
+    ?? usage.cached_input_tokens ?? usage.cachedInputTokens ?? prior?.cache_read_input_tokens ?? 0;
   return {
-    input_tokens: usage.input_tokens ?? usage.inputTokens ?? 0,
-    output_tokens: usage.output_tokens ?? usage.outputTokens ?? 0,
-    cached_input_tokens: usage.cached_input_tokens ?? usage.cachedInputTokens ?? 0,
-    cache_read_input_tokens: usage.cache_read_input_tokens
-      ?? usage.cacheReadInputTokens
-      ?? usage.cached_input_tokens
-      ?? usage.cachedInputTokens
-      ?? 0,
+    input_tokens: input,
+    output_tokens: usage.output_tokens ?? usage.outputTokens ?? previous?.output_tokens ?? 0,
+    cached_input_tokens: read,
+    cache_write_input_tokens: usage.cache_write_input_tokens ?? usage.cacheWriteInputTokens
+      ?? usage.cache_creation_input_tokens ?? usage.cacheCreationInputTokens ?? prior?.cache_write_input_tokens ?? 0,
+    cache_read_input_tokens: read,
   };
+}
+
+function addUsage(previous, last) {
+  return Object.fromEntries(Object.entries(last).map(([key, value]) => [key,
+    (previous?.[key] ?? 0) + value,
+  ]));
 }
 
 function subtractUsage(total, baseline) {

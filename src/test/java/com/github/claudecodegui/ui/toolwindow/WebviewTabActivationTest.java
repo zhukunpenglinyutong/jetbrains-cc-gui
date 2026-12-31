@@ -122,6 +122,70 @@ public class WebviewTabActivationTest {
         assertTrue(frontendRepainted.get());
     }
 
+    @Test
+    public void windowedRepaintReshowsNativeChildAfterRemappingAndStopsAfterOneHeartbeat() {
+        List<Runnable> queue = new ArrayList<>();
+        List<Integer> delays = new ArrayList<>();
+        WindowedTabRepaint retry = new WindowedTabRepaint((task, delay) -> {
+            queue.add(task);
+            delays.add(delay);
+        }, queue::remove);
+        List<String> calls = new ArrayList<>();
+        CefBrowser browser = createCefBrowser(new RecordingComponent(), calls, new int[1][]);
+        AtomicBoolean painted = new AtomicBoolean();
+        Runnable repaint = () -> WindowedTabRepaint.restore(browser, () -> calls.add("refresh"));
+
+        retry.start(() -> true, painted::get, repaint);
+        assertTrue(calls.isEmpty());
+        queue.remove(0).run();
+        assertTrue(delays.get(0) > 0 && delays.get(0) < 1000);
+        assertTrue(delays.get(1) >= 5000);
+        assertTrue(calls.indexOf("show") >= 0 && calls.indexOf("show") < calls.indexOf("refresh"));
+        queue.remove(0).run();
+        assertEquals(2, calls.stream().filter("show"::equals).count());
+        assertEquals(2, calls.stream().filter("refresh"::equals).count());
+        assertFalse(calls.contains("hide"));
+        assertFalse(calls.contains("reload"));
+        assertTrue(queue.isEmpty());
+
+        calls.clear();
+        retry.start(() -> true, painted::get, repaint);
+        queue.remove(0).run();
+        painted.set(true);
+        queue.remove(0).run();
+        assertEquals(1, calls.stream().filter("refresh"::equals).count());
+        assertTrue(queue.isEmpty());
+    }
+
+    @Test
+    public void windowedRepaintRejectsStaleActivationAndInactiveOrReplacedPage() {
+        List<Runnable> queue = new ArrayList<>();
+        WindowedTabRepaint retry = new WindowedTabRepaint((task, delay) -> queue.add(task), queue::remove);
+        AtomicInteger refreshes = new AtomicInteger();
+        AtomicBoolean current = new AtomicBoolean(true);
+
+        retry.start(current::get, () -> false, refreshes::incrementAndGet);
+        Runnable stale = queue.get(0);
+        retry.start(current::get, () -> false, refreshes::incrementAndGet);
+        stale.run();
+        assertEquals(0, refreshes.get());
+        assertEquals(1, queue.size());
+        queue.remove(0).run();
+        assertEquals(1, refreshes.get());
+        current.set(false);
+        queue.remove(0).run();
+        assertEquals(1, refreshes.get());
+        assertTrue(queue.isEmpty());
+
+        current.set(true);
+        retry.start(current::get, () -> false, refreshes::incrementAndGet);
+        Runnable disposed = queue.get(0);
+        retry.cancel();
+        disposed.run();
+        assertTrue(queue.isEmpty());
+        assertEquals(1, refreshes.get());
+    }
+
     /** Verifies an OSR resize kick explicitly invalidates CEF without hiding its component. */
     @Test
     public void reappliesOsrNativeBoundsWithoutVisibilityRemapping() {
@@ -700,6 +764,9 @@ public class WebviewTabActivationTest {
                     }
                     if ("wasResized".equals(method.getName())) {
                         resized[0] = new int[]{(int) args[0], (int) args[1]};
+                    }
+                    if ("setWindowVisibility".equals(method.getName())) {
+                        calls.add(Boolean.TRUE.equals(args[0]) ? "show" : "hide");
                     }
                     return defaultValue(method.getReturnType());
                 }

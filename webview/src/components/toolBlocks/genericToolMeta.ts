@@ -38,8 +38,7 @@ const CODICON_MAP: Record<string, string> = {
   search_web: 'codicon-search',
   read_url: 'codicon-globe',
   read_url_content: 'codicon-globe',
-  // Background task control (list/kill/status/send_input), not a plan step.
-  manage_task: 'codicon-tools',
+  schedule: 'codicon-clock',
 };
 
 export const getToolDisplayName = (t: TFunction, name?: string, input?: ToolInput) => {

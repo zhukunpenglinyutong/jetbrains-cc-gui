@@ -1,6 +1,6 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from 'react';
 import type { TFunction } from 'i18next';
-import type { ToastAction } from '../components/Toast';
+import type { AddToast } from '../components/Toast';
 import type { MutableRefObject, RefObject } from 'react';
 import type { ReplaySnapshotState } from './useStreamingMessages';
 import type { CodexCollaborationMode } from './modelProviderStateHelpers';
@@ -44,8 +44,11 @@ export interface ContextInfo {
 
 export interface UseWindowCallbacksOptions {
   t: TFunction;
-  addToast: (message: string, type?: 'info' | 'success' | 'warning' | 'error', action?: ToastAction) => void;
+  addToast: AddToast;
   clearToasts: () => void;
+
+  /** Schedule history cleanup after the provider commits its queued messages. */
+  historyTools?: { schedule: () => void; request?: object; afterCommit: () => 'ready' | 'pending' | 'stale' };
 
   // State setters
   setMessages: React.Dispatch<React.SetStateAction<ClaudeMessage[]>>;
@@ -135,10 +138,10 @@ export interface UseWindowCallbacksOptions {
   syncActiveProviderModelMapping: (provider: ProviderConfig) => void;
 
   // Permission dialog handlers from useDialogManagement
-  openPermissionDialog: (request: PermissionRequest) => void;
-  openAskUserQuestionDialog: (request: AskUserQuestionRequest) => void;
+  openPermissionDialog: (request: PermissionRequest, onAccepted?: () => void) => void;
+  openAskUserQuestionDialog: (request: AskUserQuestionRequest, onAccepted?: () => void) => void;
   openPlanApprovalDialog: (request: PlanApprovalRequest) => void;
-  forceClosePermissionDialog: (channelId?: string | null, dialogToken?: string) => void;
+  forceClosePermissionDialog: (channelId?: string | null, dialogToken?: string, resolvedIdentity?: string) => void;
   forceCloseAskUserQuestionDialog: (requestId?: string | null, dialogToken?: string) => void;
   forceClosePlanApprovalDialog: (requestId?: string | null, dialogToken?: string) => void;
   openContextUsageDialog: (requestId?: string | null, loading?: boolean) => void;
@@ -201,6 +204,10 @@ export function useWindowCallbacks(options: UseWindowCallbacksOptions): void {
   const { t } = options;
   const [historyRenderCommitEpoch, setHistoryRenderCommitEpoch] = useState(0);
 
+  const historyRequest = options.historyTools?.request;
+  const finishHistoryTools = useEffectEvent(() => options.historyTools?.afterCommit() ?? 'ready');
+  const processedEpoch = useRef(0);
+
   // Store t in ref to avoid stale closures
   const tRef = useRef(t);
   useEffect(() => {
@@ -220,12 +227,14 @@ export function useWindowCallbacks(options: UseWindowCallbacksOptions): void {
   // This signal means only that React committed the restored message tree. Native OSR
   // publication is fenced separately by Java using real OnPaint callbacks.
   useLayoutEffect(() => {
+    const state = finishHistoryTools();
     if (
-      historyRenderCommitEpoch > 0
+      state !== 'pending' && historyRenderCommitEpoch > processedEpoch.current
       && window.__historySurfaceRefreshEpoch === historyRenderCommitEpoch
     ) {
-      sendBridgeEvent('history_dom_committed', String(historyRenderCommitEpoch));
+      processedEpoch.current = historyRenderCommitEpoch;
+      if (state === 'ready') sendBridgeEvent('history_dom_committed', String(historyRenderCommitEpoch));
     }
     return undefined;
-  }, [historyRenderCommitEpoch]);
+  }, [historyRenderCommitEpoch, historyRequest]);
 }

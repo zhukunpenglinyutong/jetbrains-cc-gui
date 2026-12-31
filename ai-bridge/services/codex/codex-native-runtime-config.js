@@ -259,6 +259,7 @@ export function computeCodexRuntimeFingerprint({
   developerInstructions = null,
   providerRevision = null,
   projectDocFallbackFilenames = null,
+  reviewOverride = null,
 } = {}) {
   const material = {
     authMode: normalizeAuthMode(authMode),
@@ -272,6 +273,7 @@ export function computeCodexRuntimeFingerprint({
     cliTarget: hasValue(cliTarget) ? cliTarget : null,
     developerInstructionsHash: hashCredential(developerInstructions),
     providerRevision,
+    reviewOverride,
     projectDocFallbackFilenames: Array.isArray(projectDocFallbackFilenames)
       ? projectDocFallbackFilenames.filter((name) => typeof name === 'string').map((name) => name.trim()).filter(Boolean)
       : null,

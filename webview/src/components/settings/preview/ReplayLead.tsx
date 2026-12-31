@@ -18,7 +18,8 @@ export function ReplayLead({ id }: { id: PreviewId }) {
       return <MockWindow icon="square-terminal" title="CC GUI">
         <div className="sp-code">$ npm test<br />{t('progress')}</div>
       </MockWindow>;
-    case 'diff': case 'files': case 'status': case 'batch': case 'pet': case 'dot': case 'bubble': case 'background':
+    case 'selectionToolbar': case 'diff': case 'files': case 'status': case 'batch':
+    case 'pet': case 'dot': case 'bubble': case 'background':
       return <MockWindow icon="file-code" title="auth.ts">
         {id === 'diff' ? <div className="sp-code">return null</div> : <Editor />}
       </MockWindow>;

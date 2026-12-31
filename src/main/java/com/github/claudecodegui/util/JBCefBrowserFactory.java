@@ -398,7 +398,10 @@ public final class JBCefBrowserFactory {
 
     static Optional<Method> findIsClosedMethod(Class<?> browserClass) {
         try {
-            return Optional.of(browserClass.getMethod("isClosed"));
+            // CefBrowserWr inherits this public method from the package-private CefBrowser_N.
+            // Reflecting on the implementation makes invoke() fail even on a live window.
+            Class<?> api = CefBrowser.class.isAssignableFrom(browserClass) ? CefBrowser.class : browserClass;
+            return Optional.of(api.getMethod("isClosed"));
         } catch (NoSuchMethodException | SecurityException | LinkageError e) {
             return Optional.empty();
         }

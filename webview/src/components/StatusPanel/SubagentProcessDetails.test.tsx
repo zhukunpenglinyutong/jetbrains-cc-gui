@@ -24,6 +24,33 @@ const history: SubagentHistoryResponse = {
 afterEach(() => cleanup());
 
 describe('SubagentProcessDetails', () => {
+  it.each(['list', 'status'])('keeps failed Gemini %s checks on the right call when IDs repeat', action => {
+    const check = (task: string) => ({ type: 'assistant', message: { content: [
+      { type: 'tool_use', id: 'check', name: 'manage_task', input: { Action: action, TaskId: task } },
+    ] } });
+    const receipt = (failed: boolean) => ({ type: 'user', raw: { message: { content: [
+      { type: 'tool_result', tool_use_id: 'check', is_error: failed,
+        content: [{ type: 'text', text: failed ? 'Permission denied' : 'Running' }] },
+    ] } } });
+    const { container } = render(<SubagentProcessDetails history={{ ...history, provider: 'gemini',
+      messages: [check('first'), receipt(true), check('second'), receipt(false)] }} canLoad />);
+    const error = container.querySelector('.subagent-tool-chip');
+    expect(error?.textContent).toContain('Permission denied');
+    expect(error?.textContent).toContain('first');
+    expect(error?.textContent).not.toContain('second');
+    expect(container.querySelector('.subagent-loading-card')).toBeNull();
+  });
+
+  it('renders a Gemini action even if the task ID is malformed', () => {
+    const { container } = render(<SubagentProcessDetails history={{ ...history, provider: 'gemini', messages: [
+      { type: 'assistant', message: { content: [
+        { type: 'tool_use', id: 'stop', name: 'manage_task', input: { Action: 'kill', TaskId: { id: 'job' } } },
+      ] } },
+    ] }} canLoad />);
+    expect(container.querySelectorAll('.subagent-tool-chip')).toHaveLength(1);
+    expect(container.querySelector('.subagent-tool-chip small')).toBeNull();
+  });
+
   it('discloses bounded history while continuing to show the task and recent activity', () => {
     const { container, rerender } = render(<SubagentProcessDetails prompt="initial task"
       history={{ ...history, truncated: true, omittedRecords: 600 }} canLoad />);

@@ -1,4 +1,5 @@
 import { useRef, useCallback, useLayoutEffect } from 'react';
+import type { CodexRequestOrigin } from '../types';
 import { useTranslation } from 'react-i18next';
 import { useSheetControl } from './RequestJournal';
 import { useDialogResize } from '../hooks/useDialogResize';
@@ -54,8 +55,9 @@ export interface Question {
 
 export interface AskUserQuestionRequest {
   requestId: string;
-  /** Claude's transcript call ID survives regrouping of assistant messages. */
+  /** Provider call ID survives regrouping of assistant messages. */
   toolUseId?: string;
+  codexOrigin?: CodexRequestOrigin;
   toolName: string;
   questions: Question[];
   provider?: 'claude' | 'codex' | 'dsh' | 'grok' | 'omp';
